@@ -88,11 +88,11 @@ export function useActivityCenter() {
   return ctx;
 }
 
-function ProgressBar({ step, total }) {
+function ProgressBar({ step, total, indeterminate, label }) {
   const pct = total > 0 ? Math.min(100, Math.round((step / total) * 100)) : 0;
   return (
-    <div className="w-full h-1.5 bg-neutral-200 rounded">
-      <div className="h-1.5 bg-blue-600 rounded" style={{ width: `${pct}%` }} />
+    <div role="progressbar" aria-label={label} aria-valuenow={indeterminate ? undefined : pct} aria-valuemin={0} aria-valuemax={100} className="w-full h-1.5 bg-neutral-200 rounded overflow-hidden">
+      <div className={`h-1.5 bg-blue-600 rounded${indeterminate ? ' animate-pulse' : ''}`} style={{ width: indeterminate ? '30%' : `${pct}%` }} />
     </div>
   );
 }
@@ -155,7 +155,7 @@ export function ActivitiesButton() {
         visibleActivities
           .sort((a, b) => b[1].createdAt - a[1].createdAt)
           .map(([id, a]) => {
-            const pct = a.status === "running" && a.total > 0
+            const pct = a.status === "running" && !a.indeterminate && a.total > 0
               ? Math.min(100, Math.round((a.step / a.total) * 100))
               : null;
             return (
@@ -174,7 +174,7 @@ export function ActivitiesButton() {
                 )}
                 {a.progressLabel && <p className="mt-1 text-xs text-neutral-500">{a.progressLabel}</p>}
                 {a.status === "running" && (
-                  <div className="mt-2"><ProgressBar step={a.step} total={a.total} /></div>
+                  <div className="mt-2"><ProgressBar step={a.step} total={a.total} indeterminate={a.indeterminate || !a.total} label={a.statusLabel || a.title} /></div>
                 )}
               </div>
             );

@@ -3,10 +3,11 @@
 export const STPA_DEFAULT_COLUMNS = [
   'Operational Context', 'Guide Phrase', 'Guide Phrase Applicable',
   'Unsafe Control Action', 'Loss', 'Hazard', 'Causal Scenario', 'Safety Constraint',
-  'Software Safety Requirement', 'Verification', 'Safety Classification',
+  'Software Safety Requirement', 'Safety Classification',
 ];
 const defaultColumns = new Set(STPA_DEFAULT_COLUMNS.map(name => name.toLowerCase()));
 const internalColumns = new Set([
+  'verification', 'lifecycle phase', 'classification policy version',
   'execution dependency', 'execution evidence quote', 'operator dependency', 'operator context quote',
   'assessed control action', 'assessment basis', 'causal assessment basis',
   'guide phrase applicability review status', 'raw analysis row id', 'operational context id',

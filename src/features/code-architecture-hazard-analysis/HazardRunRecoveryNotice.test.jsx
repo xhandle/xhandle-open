@@ -29,3 +29,27 @@ test('unsaved recovery offers retry-save and reports errors without hiding resul
   expect(onRetrySave).toHaveBeenCalledWith(run);
   expect(button('Export validated partial results')).toBeTruthy();
 });
+test.each([false,true])('active progress replaces historical recovery warnings (pending attempt: %s)',pending=>{
+  const run=pending?{id:'complete',pendingAttempt:partial}:partial;
+  render(<HazardRunRecoveryNotice run={run} onExport={jest.fn()} isRunning />);
+  expect(container.textContent).toBe('');
+  render(<HazardRunRecoveryNotice run={run} onExport={jest.fn()} isRunning={false} />);
+  expect(container.querySelector('[role=alert]').textContent).toContain('Validation failed');
+});
+test.each(['','This analysis was interrupted. Continue to reuse saved assessments with matching inputs.'])('an unfinished checkpoint is resumable without inventing failure details (%s)',failureMessage=>{
+  render(<HazardRunRecoveryNotice run={{...partial,failureMessage,failedAssessments:[]}} onExport={jest.fn()} />);
+  expect(container.querySelector('[role=alert]')).toBeNull();
+  expect(container.querySelector('[role=status]').textContent).toContain('Saved analysis is unfinished: 6 of 7');
+  expect(container.textContent).toContain('resume saved work');
+  expect(container.querySelector('details')).toBeNull();
+  expect(button('Export validated partial results')).toBeTruthy();
+});
+test('a genuine save failure stays visible during generation without historical interruption text',()=>{
+  const onExport=jest.fn();
+  render(<HazardRunRecoveryNotice run={{...partial,finalSavePending:true,saveFailureMessage:'Storage unavailable'}} isRunning onExport={onExport} />);
+  expect(container.querySelector('[role=alert]').textContent).toContain('Storage unavailable');
+  expect(container.textContent).not.toContain('Validation failed');
+  expect(container.querySelector('details')).toBeNull();
+  act(()=>button('Export recovered results').click());
+  expect(onExport).toHaveBeenCalledWith(partial.generatedSheets.Summary,undefined);
+});

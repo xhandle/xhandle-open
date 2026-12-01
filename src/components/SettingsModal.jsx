@@ -1,3 +1,4 @@
+import ClaudeCodeConnectionSettings from './ClaudeCodeConnectionSettings';
 import { inventoryLogicalStorage, deleteLogicalStorageItem, logicalItemConfirmation } from './logicalStorageItems';
 import { reconcileStorageCleanup } from './storageCleanupWorkspace';
 import { readStoragePage, deleteStorageRecords, describeStorageItem } from './storageCategoryItems';
@@ -30,13 +31,14 @@ import {
   getProviderKeyPlaceholder,
   getProviderModelProfile,
   getProviderModelOptions,
+  getStoredActiveAIProvider,
   getStoredAIProviderEffortPreference,
   getStoredAIProviderModelPreference,
   normalizeAIProvider,
   normalizeProviderModel,
   saveUserAIProviderSettings,
-  storeAIProviderEffortPreference,
   storeAIProviderModelPreference,
+  storeAIProviderEffortPreference,
   supportsAIProviderEffort,
   validateProviderApiKey,
 } from "../lib/aiProviderConfig";
@@ -511,13 +513,15 @@ export default function SettingsModal({
   };
 
   // ===== AI provider integration =====
-  const [aiProvider, setAiProvider] = useState("openai");
+  const [aiProvider, setAiProvider] = useState(getStoredActiveAIProvider);
+  const [providerCustomModel, setProviderCustomModel] = useState(false);
+  const [providerKeyEditing, setProviderKeyEditing] = useState(false);
   const [providerKey, setProviderKey] = useState("");
   const [providerModel, setProviderModel] = useState(() =>
-    getStoredAIProviderModelPreference("openai", { includeDefault: true })
+    getStoredAIProviderModelPreference(getStoredActiveAIProvider(), { includeDefault: true })
   );
   const [providerEffort, setProviderEffort] = useState(() =>
-    getStoredAIProviderEffortPreference("openai")
+    getStoredAIProviderEffortPreference(getStoredActiveAIProvider())
   );
   const [providerMsg, setProviderMsg] = useState("");
   const [providerConnected, setProviderConnected] = useState(false);
@@ -590,7 +594,7 @@ export default function SettingsModal({
   const selectedModelSupportsEffort = supportsAIProviderEffort(aiProvider, providerModel);
   const providerModelOptions = (() => {
     const provider = normalizeAIProvider(aiProvider);
-    const records = providerModelsByProvider[provider] || getProviderModelOptions(provider);
+    const records = providerModelsByProvider[provider]?.length ? providerModelsByProvider[provider] : getProviderModelOptions(provider);
     const normalizedRecords = records
       .map((record) => ({
         value: record.value || record.id,
@@ -608,6 +612,9 @@ export default function SettingsModal({
     }
     return normalizedRecords;
   })();
+
+  const usingCustomProviderModel = providerCustomModel || providerModelOptions.some(option => option.value === providerModel && option.source === 'custom');
+  const providerHasSavedKey = selectedSavedProvider?.hasApiKey === true;
 
   useEffect(() => {
     let alive = true;
@@ -823,80 +830,38 @@ export default function SettingsModal({
   const saveAIProviderPrefs = async () => {
     const provider = normalizeAIProvider(aiProvider);
     const selectedModel = normalizeProviderModel(provider, providerModel);
-    const selectedEffort = providerEffort;
-    const usingSavedKey = !providerKey.trim() && !!selectedSavedProvider;
-    const isActiveSavedProvider = providerStatus?.provider === provider && !!selectedSavedProvider;
-    storeAIProviderModelPreference(provider, selectedModel);
-    storeAIProviderEffortPreference(provider, selectedEffort);
-
-    if (usingSavedKey && selectedSavedProvider?.hasApiKey === false) {
-      setProviderMsg(`⚠️ Re-enter your ${getAIProviderLabel(provider)} API key to use it locally.`);
+    const usingSavedKey = !providerKey.trim() && providerHasSavedKey;
+    if (usingCustomProviderModel && !providerModel.trim()) {
+      setProviderMsg('Enter a custom model ID.');
+      return;
+    }
+    // Model preferences also work when credentials are supplied by the backend.
+    if (!providerKey.trim() && !usingSavedKey && provider === getStoredActiveAIProvider()) {
+      storeAIProviderModelPreference(provider, selectedModel);
+      storeAIProviderEffortPreference(provider, providerEffort);
+      setProviderMsg('Model preferences saved.');
+      onAIProviderSaved?.({ ...providerStatus, provider, selectedModel, selectedEffort: providerEffort, savedProviders: providerStatus?.savedProviders || [] });
       clearProviderMsgSoon();
       return;
     }
-
-    if (isActiveSavedProvider && !providerKey.trim()) {
-      setProviderModel(selectedModel);
-      const nextSavedProviders = (providerStatus?.savedProviders || []).map((saved) =>
-        saved.provider === provider ? { ...saved, selectedModel, selectedEffort } : saved
-      );
-      const nextStatus = {
-        ...providerStatus,
-        provider,
-        selectedModel,
-        selectedEffort,
-        savedProviders: nextSavedProviders,
-      };
-      setProviderStatus(nextStatus);
-      setProviderConnected(!!nextStatus.savedProviders?.length);
-      setProviderMsg(`✅ ${getAIProviderLabel(provider)} model saved.`);
-      onAIProviderSaved && onAIProviderSaved(nextStatus);
-      clearProviderMsgSoon();
-      return;
-    }
-
     if (!usingSavedKey) {
-      const validationError = validateProviderApiKey(provider, providerKey);
-      if (validationError) {
-        setProviderMsg(`⚠️ ${validationError}`);
-        clearProviderMsgSoon();
-        return;
-      }
+      const error = validateProviderApiKey(provider, providerKey);
+      if (error) { setProviderMsg(error); return; }
     }
-
     setProviderBusy(true);
     try {
-      const result = await saveUserAIProviderSettings(
-        provider,
-        providerKey,
-        usingSavedKey ? { activateOnly: true, selectedModel, selectedEffort } : { selectedModel, selectedEffort }
-      );
-      const resultModel = normalizeProviderModel(provider, result?.selectedModel || selectedModel);
-      storeAIProviderModelPreference(provider, resultModel);
-      storeAIProviderEffortPreference(provider, result?.selectedEffort || selectedEffort);
-      const nextStatus = {
-        provider,
-        last4: result?.last4 || selectedSavedProvider?.last4 || null,
-        verified: !!result?.verified,
-        selectedModel: resultModel,
-        selectedEffort: result?.selectedEffort || selectedEffort,
-        savedProviders: result?.savedProviders || providerStatus?.savedProviders || [],
-      };
-      setProviderStatus(nextStatus);
-      setProviderConnected(!!nextStatus.savedProviders?.length);
-      setProviderKey("");
-      setProviderMsg(
-        usingSavedKey
-          ? `✅ Switched to ${getAIProviderLabel(provider)}.`
-          : `✅ ${getAIProviderLabel(provider)} key saved.`
-      );
-      onAIProviderSaved && onAIProviderSaved(nextStatus);
-    } catch (e) {
-      setProviderMsg(`❌ ${e?.message || e}`);
-    } finally {
-      setProviderBusy(false);
+      const result = await saveUserAIProviderSettings(provider, providerKey, {
+        activateOnly: usingSavedKey, selectedModel, selectedEffort: providerEffort,
+      });
+      setProviderStatus({ ...result, selectedModel });
+      setProviderConnected(!!result.savedProviders?.length);
+      setProviderKey('');
+      setProviderKeyEditing(false);
+      setProviderMsg('Settings saved.');
+      onAIProviderSaved?.(result);
       clearProviderMsgSoon();
-    }
+    } catch (error) { setProviderMsg(error.message || 'Unable to save settings.'); }
+    finally { setProviderBusy(false); }
   };
 
   const clearAIProviderKey = async () => {
@@ -921,6 +886,7 @@ export default function SettingsModal({
       setProviderStatus(nextStatus);
       setProviderConnected(!!nextStatus?.savedProviders?.length);
       setProviderKey("");
+      setProviderKeyEditing(false);
       setProviderMsg(`✅ Cleared ${getAIProviderLabel(provider)} key.`);
       onAIProviderSaved && onAIProviderSaved(nextStatus);
     } catch (e) {
@@ -1578,205 +1544,75 @@ export default function SettingsModal({
         )}
 
         {tab === "openai" && (
-          <section className="space-y-3">
-            <div className="text-sm text-gray-600">
-              Choose one AI provider at a time. Your API key is saved encrypted to your user profile and used by the backend for all model requests.
-            </div>
-            <div className="space-y-1">
-              <label className="block text-sm font-medium text-gray-700">AI Provider</label>
-              <select
-                className="w-full border rounded px-3 py-2 text-sm bg-white"
-                value={aiProvider}
-                onChange={(e) => setAiProvider(e.target.value)}
-                disabled={providerBusy}
-              >
-                {AI_PROVIDER_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>{option.label}</option>
-                ))}
-              </select>
-            </div>
-            <div className="space-y-1">
-              <div className="flex items-center justify-between gap-2">
-                <label className="block text-sm font-medium text-gray-700">Model</label>
-                <button
-                  type="button"
-                  className="rounded border border-gray-200 px-2 py-1 text-xs text-gray-600 hover:bg-gray-50 disabled:opacity-50"
-                  onClick={() => loadProviderModels(aiProvider, { refresh: true })}
-                  disabled={providerBusy || providerModelsBusy}
-                >
-                  {providerModelsBusy ? "Refreshing..." : "Refresh models"}
-                </button>
+          <section className="space-y-3" aria-label="AI provider settings">
+            <div className="space-y-3 rounded-xl border border-gray-200 p-4">
+              <div className="flex items-center justify-between gap-3">
+                <h3 className="font-semibold">AI connection</h3>
+                <span className="text-xs text-gray-500">{providerHasSavedKey ? 'API key saved' : 'API key not saved'}</span>
               </div>
-              <select
-                className="w-full border rounded px-3 py-2 text-sm bg-white"
-                value={normalizeProviderModel(aiProvider, providerModel)}
-                onChange={(e) => {
-                  const provider = normalizeAIProvider(aiProvider);
-                  const nextModel = normalizeProviderModel(provider, e.target.value);
-                  setProviderModel(nextModel);
-                  storeAIProviderModelPreference(provider, nextModel, {
-                    setActive: providerStatus?.provider === provider,
-                  });
-                }}
-                disabled={providerBusy || providerModelsBusy}
-              >
-                {providerModelOptions.map((option) => (
-                  <option key={`${option.source}:${option.value}`} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-              <input
-                className="w-full border rounded px-3 py-2 text-sm bg-white"
-                value={providerModel}
-                onChange={(e) => setProviderModel(e.target.value)}
-                placeholder="Custom model ID"
-                disabled={providerBusy}
-              />
-              <p className="text-xs text-gray-500">
-                {selectedModelProfile?.description ||
-                  providerModelsMsg ||
-                  `Defaults to ${getDefaultProviderModel(aiProvider)}.`}
-              </p>
-            </div>
-            <div className="space-y-1">
-              <label className="block text-sm font-medium text-gray-700" htmlFor="ai-provider-effort">
-                Effort
-              </label>
-              {selectedModelSupportsEffort ? (
-                <>
-                  <select
-                    id="ai-provider-effort"
-                    aria-label="AI provider reasoning effort"
-                    className="w-full rounded border bg-white px-3 py-2 text-sm"
-                    value={providerEffort}
-                    onChange={(event) => {
-                      const effort = event.target.value;
-                      setProviderEffort(effort);
-                      storeAIProviderEffortPreference(aiProvider, effort);
-                    }}
-                    disabled={providerBusy}
-                  >
-                    {AI_PROVIDER_EFFORT_OPTIONS.map((option) => (
-                      <option key={option.value} value={option.value}>{option.label}</option>
-                    ))}
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <label htmlFor="ai-provider" className="block text-sm font-medium">Provider</label>
+                  <select id="ai-provider" className="w-full rounded border bg-white px-3 py-2 text-sm" value={aiProvider} disabled={providerBusy}
+                    onChange={event => { setAiProvider(event.target.value); setProviderKey(''); setProviderCustomModel(false); setProviderKeyEditing(false); setProviderMsg(''); }}>
+                    {AI_PROVIDER_OPTIONS.map(option => {
+                      const saved = providerStatus?.savedProviders?.find(row => row.provider === option.value);
+                      return <option key={option.value} value={option.value}>{option.label}{saved ? option.value === providerStatus.provider ? ' · Active' : ' · Saved' : ''}</option>;
+                    })}
                   </select>
-                  <p className="text-xs text-gray-500">
-                    {AI_PROVIDER_EFFORT_OPTIONS.find((option) => option.value === providerEffort)?.description} This preference applies to Collaborator, hazard analysis, and other AI workflows using this provider.
-                  </p>
-                </>
-              ) : (
-                <>
-                  <select id="ai-provider-effort" className="w-full rounded border bg-gray-50 px-3 py-2 text-sm text-gray-500" disabled value="automatic">
-                    <option value="automatic">Automatic (model default)</option>
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="ai-provider-model" className="block text-sm font-medium">Model</label>
+                  <select id="ai-provider-model" className="w-full rounded border bg-white px-3 py-2 text-sm" value={usingCustomProviderModel ? '__custom__' : normalizeProviderModel(aiProvider, providerModel)} disabled={providerBusy}
+                    onChange={event => { const custom = event.target.value === '__custom__'; setProviderCustomModel(custom); setProviderModel(custom ? '' : event.target.value); }}>
+                    {providerModelOptions.filter(option => option.source !== 'custom').map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                    <option value="__custom__">Custom model…</option>
                   </select>
-                  <p className="text-xs text-gray-500">
-                    This model does not expose a configurable reasoning-effort control through its API.
-                  </p>
-                </>
-              )}
+                </div>
+              </div>
+              {usingCustomProviderModel && <div className="space-y-1">
+                <label htmlFor="ai-custom-model" className="block text-sm font-medium">Custom model ID</label>
+                <input id="ai-custom-model" className="w-full rounded border px-3 py-2 text-sm" value={providerModel} placeholder="Enter the provider's model ID" disabled={providerBusy} onChange={event => setProviderModel(event.target.value)}/>
+              </div>}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <label htmlFor="ai-provider-effort" className="text-sm font-medium">Reasoning</label>
+                <select id="ai-provider-effort" aria-label="AI provider reasoning effort" className="w-40 rounded border bg-white px-3 py-2 text-sm" disabled={providerBusy || !selectedModelSupportsEffort} value={selectedModelSupportsEffort ? providerEffort : 'automatic'} onChange={event => setProviderEffort(event.target.value)}>
+                  {selectedModelSupportsEffort ? AI_PROVIDER_EFFORT_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>) : <option value="automatic">Automatic</option>}
+                </select>
+              </div>
+              {providerHasSavedKey ? <div className="border-t pt-3">
+                <div className="flex items-center justify-between gap-3 text-sm"><span>API key <span className="text-gray-500">•••• {selectedSavedProvider.last4}</span></span>
+                  <button type="button" className="text-blue-700 underline" disabled={providerBusy} onClick={() => { if (providerKeyEditing) setProviderKey(''); setProviderKeyEditing(value => !value); }}>{providerKeyEditing ? 'Cancel key change' : 'Manage key'}</button>
+                </div>
+                {providerKeyEditing && <div className="mt-3 space-y-2">
+                  <label htmlFor="ai-provider-key" className="block text-sm font-medium">Replace API key</label>
+                  <input id="ai-provider-key" type="password" autoComplete="off" className="w-full rounded border px-3 py-2 text-sm" value={providerKey} placeholder={getProviderKeyPlaceholder(aiProvider)} disabled={providerBusy} onChange={event => setProviderKey(event.target.value)}/>
+                  <button type="button" className="text-sm text-red-600 underline" disabled={providerBusy} onClick={clearAIProviderKey}>Clear saved key</button>
+                </div>}
+              </div> : <div className="space-y-1">
+                <label htmlFor="ai-provider-key" className="block text-sm font-medium">API key</label>
+                <input id="ai-provider-key" type="password" autoComplete="off" className="w-full rounded border px-3 py-2 text-sm" value={providerKey} placeholder={getProviderKeyPlaceholder(aiProvider)} disabled={providerBusy} onChange={event => setProviderKey(event.target.value)}/>
+                <p className="text-xs text-gray-500">{selectedSavedProvider ? 'Re-enter the full key to use this saved connection.' : getProviderKeyHelpText(aiProvider)}</p>
+              </div>}
+              <details className="text-sm">
+                <summary className="cursor-pointer text-gray-600">Model details & options</summary>
+                <div className="mt-3 space-y-3 text-gray-600">
+                  <p>{selectedModelProfile?.description || `Default: ${getDefaultProviderModel(aiProvider)}.`}</p>
+                  {selectedModelProfile && <><div className="flex gap-2"><MetricPill label="Speed" value={selectedModelProfile.speed}/><MetricPill label="Intelligence" value={selectedModelProfile.intelligence}/></div><p>{selectedModelProfile.bestFor}</p></>}
+                  <p>{selectedModelSupportsEffort ? AI_PROVIDER_EFFORT_OPTIONS.find(option => option.value === providerEffort)?.description : 'This model uses automatic reasoning.'}</p>
+                  <button type="button" className="rounded border px-3 py-1" onClick={() => loadProviderModels(aiProvider, { refresh: true })} disabled={providerBusy || providerModelsBusy}>{providerModelsBusy ? 'Refreshing models…' : 'Refresh models'}</button>
+                  {providerModelsMsg && <p className="text-xs">{providerModelsMsg}</p>}
+                  <p className="text-xs">API keys are stored in this browser and sent to the local backend for requests.</p>
+                </div>
+              </details>
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
+                <span className="text-xs text-gray-500">{providerStatus?.provider ? `Active: ${getAIProviderLabel(providerStatus.provider)}` : 'Save to start using this connection.'}</span>
+                <button type="button" className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50" onClick={saveAIProviderPrefs} disabled={providerBusy}>{providerBusy ? 'Saving…' : 'Save settings'}</button>
+              </div>
+              {providerMsg && <p role="status" className="text-sm">{providerMsg}</p>}
             </div>
-            {selectedModelProfile && (
-              <div className="rounded-lg border border-gray-200 bg-gray-50 p-3 text-sm text-gray-700">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <div className="text-xs font-medium uppercase tracking-wide text-gray-500">Selected model guide</div>
-                    <div className="font-semibold text-gray-900">{selectedModelProfile.label}</div>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    <MetricPill label="Speed" value={selectedModelProfile.speed} />
-                    <MetricPill label="Intelligence" value={selectedModelProfile.intelligence} />
-                  </div>
-                </div>
-                <div className="mt-2 text-xs leading-5 text-gray-600">
-                  <span className="font-medium text-gray-700">Best for:</span> {selectedModelProfile.bestFor}
-                </div>
-              </div>
-            )}
-            <Field
-              label={`${getAIProviderLabel(aiProvider)} API Key`}
-              placeholder={getProviderKeyPlaceholder(aiProvider)}
-              type="password"
-              value={providerKey}
-              onChange={setProviderKey}
-              helper={
-                selectedSavedProvider && !providerKey.trim()
-                  ? selectedSavedProvider.hasApiKey === false
-                    ? `${getProviderKeyHelpText(aiProvider)} Re-enter the full key to use it locally.`
-                    : `${getProviderKeyHelpText(aiProvider)} Saved key on file ends in ${selectedSavedProvider.last4}. Leave this blank to switch back to it.`
-                  : getProviderKeyHelpText(aiProvider)
-              }
-            />
-
-            {providerStatus?.last4 && (
-              <div className="text-xs text-gray-500">
-                Active provider: <b>{getAIProviderLabel(providerStatus.provider)}</b> • Model: <b>{normalizeProviderModel(providerStatus.provider, providerStatus.selectedModel)}</b>
-                {supportsAIProviderEffort(providerStatus.provider, providerStatus.selectedModel) && <> • Effort: <b>{providerStatus.selectedEffort || getStoredAIProviderEffortPreference(providerStatus.provider)}</b></>}
-                {' '}• Last 4: <b>{providerStatus.last4}</b> • {providerStatus.verified ? "Verified ✓" : "Saved, not yet verified"}
-              </div>
-            )}
-
-            {!!providerStatus?.savedProviders?.length && (
-              <div className="space-y-2">
-                <div className="text-xs font-medium text-gray-600">Saved providers</div>
-                <div className="flex flex-wrap gap-2">
-                  {providerStatus.savedProviders.map((saved) => {
-                    const isActive = saved.provider === providerStatus.provider;
-                    return (
-                      <button
-                        key={saved.provider}
-                        type="button"
-                        className={`rounded-full border px-3 py-1 text-xs ${
-                          isActive
-                            ? "border-emerald-300 bg-emerald-50 text-emerald-700"
-                            : "border-gray-200 bg-gray-50 text-gray-700 hover:bg-gray-100"
-                        }`}
-                        onClick={() => {
-                          setAiProvider(saved.provider);
-                          setProviderKey("");
-                        }}
-                        disabled={providerBusy}
-                        title={`Last 4: ${saved.last4}`}
-                      >
-                        {getAIProviderLabel(saved.provider)} • {normalizeProviderModel(saved.provider, saved.selectedModel)}
-                        {supportsAIProviderEffort(saved.provider, saved.selectedModel) ? ` • ${saved.selectedEffort || getStoredAIProviderEffortPreference(saved.provider)} effort` : ""}
-                        {` • •••• ${saved.last4} ${isActive ? "• Active" : ""}`}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            <div className="flex items-center gap-2 pt-1">
-              <button
-                className="bg-gray-100 hover:bg-gray-200 rounded px-3 py-2"
-                onClick={saveAIProviderPrefs}
-                disabled={providerBusy}
-              >
-                {providerBusy ? "Saving…" : (!providerKey.trim() && selectedSavedProvider ? "Switch Provider" : "Save")}
-              </button>
-              {selectedSavedProvider && (
-                <button
-                  type="button"
-                  className="rounded px-3 py-2 text-sm font-medium text-red-600 hover:bg-red-50 disabled:opacity-50"
-                  onClick={clearAIProviderKey}
-                  disabled={providerBusy}
-                >
-                  Clear Key
-                </button>
-              )}
-              {providerConnected ? (
-                <span className="text-xs text-emerald-600">Configured ✓</span>
-              ) : (
-                <span className="text-xs text-gray-500">Not configured</span>
-              )}
-              <button className="ml-auto px-3 py-2" onClick={onClose}>
-                Close
-              </button>
-            </div>
-
-            {!!providerMsg && <div className="mt-1 text-sm">{providerMsg}</div>}
+            <ClaudeCodeConnectionSettings backendURL={backendURL}/>
+            <div className="flex justify-end"><button type="button" className="rounded-lg border px-4 py-2 text-sm" onClick={onClose}>Done</button></div>
           </section>
         )}
 

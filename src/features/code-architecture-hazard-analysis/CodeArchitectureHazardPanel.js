@@ -200,12 +200,13 @@ export function PreparedCodeArchitectureHazardPanel({
     [latestRun, cbaRows, operationalContexts, selectedOperationalContextId, organizationContext, preparedView]
   );
   const summaryCount = tablePage?.unfilteredTotal ?? Math.max(0, (Array.isArray(summarySheet) ? summarySheet.length : 1) - 1);
-  const statusMessage = isStale ? "Architecture, operational context or organization guidance changed since this run. Re-run before generating new remediation findings." : tablePage ? `${summaryCount} saved rows. Scroll to explore the complete table.` : latestRun?.runState === 'incomplete' ? 'Incomplete analysis; validated rows are available for inspection. Continue to finish.' : latestRun
+  const reviewPending=latestRun?.runState==='reviewing';
+  const statusMessage = reviewPending ? 'Automatic Claude Code review is pending. Final results will appear after review.' : isStale ? "Architecture, operational context or organization guidance changed since this run. Re-run before generating new remediation findings." : tablePage ? `${summaryCount} saved rows. Scroll to explore the complete table.` : latestRun?.runState === 'incomplete' ? 'Incomplete analysis; validated rows are available for inspection. Continue to finish.' : latestRun
     ? isStale
       ? "Architecture, operational context or organization guidance changed since this run. Re-run before generating new remediation findings."
       : `Latest ${latestRun.hazardMethod || "hazard"} run has ${summaryCount} summary row${summaryCount === 1 ? "" : "s"}.`
     : "Run hazard analysis first for grounded remediation recommendations.";
-  const statusTone = latestRun && latestRun.runState !== 'incomplete' && !isStale ? "success" : "default";
+  const statusTone = latestRun && latestRun.runState !== 'incomplete' && !reviewPending && !isStale ? "success" : "default";
 
   useEffect(() => {
     if (forceSummaryOpenKey) setShowSummary(true);
@@ -354,7 +355,7 @@ export function PreparedCodeArchitectureHazardPanel({
               collapsed={toolbarCollapsed}
               tone="primary"
               onClick={() => onRunAnalysis?.(method)}
-              disabled={isRunning || importing || eligibilitySummary.include === 0}
+              disabled={reviewPending || isRunning || importing || eligibilitySummary.include === 0}
             />
           )}
           {latestRun && !isRunning && !reviewMode && (
@@ -384,16 +385,16 @@ export function PreparedCodeArchitectureHazardPanel({
             collapsed={toolbarCollapsed}
             tone="success"
             onClick={exportCsv}
-            disabled={!hasSummary}
+            disabled={!hasSummary || reviewPending}
           />
           {!reviewMode && <>
             <ProjectTabToolbarButton
               icon={<Upload size={17} />} label="Import CSV…" collapsed={toolbarCollapsed}
               tone="success" onClick={() => csvInputRef.current?.click()}
-              disabled={!hasSummary || isRunning || importing || !onImportSummary}
+              disabled={!hasSummary || reviewPending || isRunning || importing || !onImportSummary}
             />
             <input ref={element => { csvInputRef.current = element; if (importInputRef) importInputRef.current = element; }} type="file" accept=".csv,text/csv" className="hidden"
-              disabled={!hasSummary || isRunning || importing || !onImportSummary}
+              disabled={!hasSummary || reviewPending || isRunning || importing || !onImportSummary}
               aria-label="Import code architecture hazard CSV"
               onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; importCsv(file); }} />
             {(latestRun?.csvImportPreviousSummary || tablePage?.hasCsvUndo) && <ProjectTabToolbarButton
@@ -414,9 +415,9 @@ export function PreparedCodeArchitectureHazardPanel({
             label={allGroupsCollapsed ? "Expand all groups" : "Collapse all groups"}
             collapsed={toolbarCollapsed}
             onClick={toggleAllGroups}
-            disabled={!hasSummary}
+            disabled={!hasSummary || reviewPending}
           />
-          {latestRun && (
+          {latestRun && !reviewPending && (
             <ProjectTabToolbarButton
               icon={showSummary ? <ChevronsUp size={17} /> : <ChevronsDown size={17} />}
               label={showSummary ? "Hide results" : "Show results"}
@@ -444,7 +445,7 @@ export function PreparedCodeArchitectureHazardPanel({
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <HazardClearRecoveryNotice status={clearStatus} busy={isResetting} onRestore={onRestoreCleared} />
-        {tablePage?.controls}
+        {!reviewPending && tablePage?.controls}
         {showDraftPreparation && <TablePreparationProgress label="Preparing hazard analysis" progress={draftProgress} />}
         {draftError && <div role="alert" className="p-3">Unable to prepare hazard table: {draftError} <button onClick={onRetryDraft}>Retry preparation</button></div>}
         <HazardRunRecoveryNotice run={latestRun} onExport={tablePage ? tablePage.exportCsv : downloadSummaryCsv} onRetrySave={onRetrySave} isRunning={isRunning} />
@@ -463,7 +464,11 @@ export function PreparedCodeArchitectureHazardPanel({
             <span className="shrink-0 font-semibold text-amber-800">Add context</span>
           </button>
         )}
-        {(isRunning || showSummary) ? (
+        {reviewPending ? <div role="status" className="m-3 rounded border border-blue-200 p-4 text-sm">
+          <p>{isRunning ? progress?.message || 'Reviewing STPA with Claude Code…' : latestRun.reviewMessage || 'Automatic STPA review is pending and will resume automatically.'}</p>
+          {isRunning && progress?.progressLabel && <p className="mt-2 text-slate-500">{progress.progressLabel}</p>}
+          <p className="mt-2 text-slate-500">Corrections are applied automatically. Final results will appear when review and validation finish.</p>
+        </div> : (isRunning || showSummary) ? (
           <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-3">
             {isRunning && <TablePreparationProgress label={progress?.message || "Running code architecture hazard analysis"} />}
             {SHOW_TABLE_REVIEW_NOTICES && unresolvedApplicabilityCount > 0 && (

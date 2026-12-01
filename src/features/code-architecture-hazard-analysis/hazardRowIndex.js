@@ -4,6 +4,7 @@ export const PAGED_HAZARD = '__xhandlePagedHazard';
 const containers=new Set(['object','array','string','map','set','binary']);
 const fields=new Set(['id','projectId','repoId','repoName','hazardMethod','runState','totalAssessments','validatedAssessments','failureMessage','pipelineVersion','architectureSnapshotHash','functionalModelSnapshotHash','analysisAbstraction','createdAt','updatedAt','reviewStatus','finalSavePending','finalSaveStatus','organizationProfileProvenance','operationalContexts','selectedOperationalContextId']);
 const detailFields=new Set(['csvImportPreviousSummary','csvImportPreviousPreprocessing','userPreprocessing','narrativeReview','failedAssessments']);
+for(const name of ['reviewMessage','reviewRetryAt'])fields.add(name);
 const digest=value=>sha256().update(JSON.stringify(value)).digest('hex');
 // Retain coordinates, never result cells. Only the header and small scalar
 // metadata fields are assembled while traversing the authoritative stream.

@@ -1,4 +1,6 @@
 import {runFastCodeArchitectureHazardAnalysis} from './fastHazardRunner';
+import {isClaudeCodeEnabled} from '../../lib/claudeCodeConnection';
+import {prepareStpaCliReview,reviewCompletedStpaRun} from './claudeCodeStpaReview';
 import {fastMethod} from './fastHazardSchema';
 import { organizationProfileContextIdentity } from '../organization-profile/organizationProfile';
 import { screenCodeHazardApplicability } from './codeHazardApplicabilityScreening';
@@ -18,14 +20,26 @@ import {
   makeCodeArchitectureHazardId,
   normalizeCodeArchitectureHazardRun,
   normalizeRepoId,
+  isCodeArchitectureHazardAnalysisStale,
 } from "./codeArchitectureHazardUtils";
 
 // Keep the legacy implementation callable for comparison and rollback.
 export async function runCodeArchitectureHazardAnalysis(options = {}) {
   if(options.previousRun?.__xhandleHazardWorkingSet || options.previousRun?.__xhandlePagedHazard) options={...options,previousRun:await resolveCodeArchitectureHazardRun(options.previousRun,{signal:options.signal})};
-  return fastMethod(options.method || 'STPA-Textbook')
-    ? runFastCodeArchitectureHazardAnalysis(options)
-    : runLegacyCodeArchitectureHazardAnalysis(options);
+  const reviewEnabled=fastMethod(options.method || 'STPA-Textbook')==='STPA' && isClaudeCodeEnabled();
+  const pending=fastMethod(options.method || 'STPA-Textbook')==='STPA' && options.previousRun?.runState==='reviewing' && !options.regenerate;
+  if(pending){
+    if(isCodeArchitectureHazardAnalysisStale({...options,run:options.previousRun}))throw new Error('The STPA inputs changed. Generate an analysis from the current architecture before review.');
+    return reviewCompletedStpaRun(options.previousRun,options);
+  }
+  const generationOptions=reviewEnabled?{...options,prepareCompletedRun:prepareStpaCliReview,
+    setProgress:patch=>options.setProgress?.({...patch,step:Math.min(80,(patch.step||0)*0.8),total:100}),
+    onActivityUpdate:patch=>options.onActivityUpdate?.({...patch,step:Math.min(80,(patch.step||0)*0.8),total:100}),
+  }:options;
+  const run=await (fastMethod(options.method || 'STPA-Textbook')
+    ? runFastCodeArchitectureHazardAnalysis(generationOptions)
+    : runLegacyCodeArchitectureHazardAnalysis(generationOptions));
+  return reviewEnabled?reviewCompletedStpaRun(run,options):run;
 }
 
 export async function runLegacyCodeArchitectureHazardAnalysis({

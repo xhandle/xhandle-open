@@ -90,3 +90,17 @@ describe("ActivitiesButton", () => {
     expect(document.activeElement).toBe(button);
   });
 });
+
+test('review activity shows its stage and elapsed label without a percentage or numeric progress value',()=>{
+ let api;function Capture(){api=useActivityCenter();return <ActivitiesButton/>;}
+ const host=document.createElement('div');document.body.appendChild(host);const root=createRoot(host);
+ try{
+  act(()=>root.render(<ActivityProvider><Capture/></ActivityProvider>));
+  act(()=>api.startActivity('review',{title:'STPA review'}));
+  act(()=>api.updateActivity('review',{step:90,total:100,indeterminate:true,statusLabel:'Analyzing',message:'Inspecting the complete dataset.',progressLabel:'Elapsed 2m 5s · Last recorded activity 35s ago'}));
+  act(()=>host.querySelector('button').click());const dropdown=document.getElementById('activities-dropdown');
+  expect(dropdown.textContent).toContain('Analyzing');expect(dropdown.textContent).toContain('Elapsed 2m 5s');expect(dropdown.textContent).not.toContain('90%');expect(dropdown.querySelector('[role="progressbar"]').hasAttribute('aria-valuenow')).toBe(false);
+  act(()=>api.updateActivity('review',{step:1,total:2,indeterminate:false,statusLabel:undefined,progressLabel:undefined}));
+  expect(dropdown.textContent).toContain('50%');expect(dropdown.querySelector('[role="progressbar"]').getAttribute('aria-valuenow')).toBe('50');
+ }finally{act(()=>root.unmount());host.remove();}
+});

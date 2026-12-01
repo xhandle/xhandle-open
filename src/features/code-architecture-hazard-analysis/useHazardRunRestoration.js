@@ -81,8 +81,11 @@ export default function useHazardRunRestoration(options) {
       const registry = config.registry.current;
       const revision = registry.revision(registryScope);
       const retained = registry.get(registryScope);
-      if (retained?.run) {
-        config.publish(retained.run);
+      if (retained?.running || retained?.run) {
+        // A live run owns this view even before its first result is published.
+        // Returning to the window must not replace progress with its saved
+        // recovery checkpoint or introduce a storage-read error into the run.
+        if (retained.run) config.publish(retained.run);
         set({ status: 'loaded' });
         return;
       }

@@ -92,3 +92,9 @@ test('Haiku 5.5 supports effort while Haiku 4.5 keeps legacy behavior',()=>{
  expect(supportsAIProviderEffort('claude','claude-haiku-5-5')).toBe(true);
  expect(supportsAIProviderEffort('anthropic','claude-haiku-4-5')).toBe(false);
 });
+
+test('a legacy active model is not reused as another provider’s default',()=>{
+ localStorage.clear();localStorage.setItem('xhandle.aiProvider.active','anthropic');localStorage.setItem('xhandle.aiProvider.activeModel','claude-synthetic-custom');
+ expect(getStoredAIProviderModelPreference('anthropic')).toBe('claude-synthetic-custom');
+ expect(getStoredAIProviderModelPreference('openai',{includeDefault:true})).toBe(getDefaultProviderModel('openai'));
+});

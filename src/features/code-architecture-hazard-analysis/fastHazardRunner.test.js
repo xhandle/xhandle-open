@@ -321,13 +321,15 @@ test.each([false,true])('standalone runner retires checkpoint work on completion
  }finally{generate.mockRestore();}
 });
 
-test('durable interrupted-run record exists before provider work and final result replaces its id',async()=>{
+test('durable recovery checkpoint exists before provider work without claiming a failure',async()=>{
  let manifest;
  fetchLLMResponse.mockImplementation(async prompt=>{
    manifest=saveCodeArchitectureHazardRun.mock.calls[0][0];
    expect(manifest).toMatchObject({projectId:'project-A',repoId:'repo-A',runState:'incomplete',totalAssessments:7});
    expect(manifest.generatedSheets).toEqual({});
    expect(manifest.architectureRowsSnapshot).toEqual([]);
+   expect(manifest.failureMessage).toBe('');
+   expect(manifest.failedAssessments).toEqual([]);
    const reloaded=normalizeCodeArchitectureHazardRun(JSON.parse(JSON.stringify(manifest)));
    expect(reloaded.runState).toBe('incomplete');
    return JSON.stringify(JSON.parse(prompt.split('\nRows: ')[1]).map(({id})=>answer('STPA',id)));
@@ -344,7 +346,7 @@ test('startup lookup discovers an unfinished attempt before any assessment is re
  fetchLLMResponse.mockImplementation(async prompt=>{
    const recovered=await store.getLatestCodeArchitectureHazardRun({projectId,repoId:'repo-A'});
    expect(recovered).toMatchObject({runState:'incomplete',totalAssessments:7});
-   expect(recovered.failureMessage).toContain('Continue');
+   expect(recovered.failureMessage).toBe('');
    return JSON.stringify(JSON.parse(prompt.split('\nRows: ')[1]).map(({id})=>answer('STPA',id)));
  });
  const run=await runCodeArchitectureHazardAnalysis({...base,projectId});

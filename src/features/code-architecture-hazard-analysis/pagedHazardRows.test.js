@@ -155,3 +155,9 @@ test('retired status columns are omitted from paged display, filters and exports
  expect((await queryHazardRows(descriptor,{raw:true})).rows).toEqual(run.generatedSheets.Summary.slice(1));
  expect((await getCodeArchitectureHazardRunById(run.id)).generatedSheets.Summary).toEqual(run.generatedSheets.Summary);
 });
+
+test('cold paged STPA restoration retains automatic-review status and resolves the complete review checkpoint',async()=>{
+ const run={...fixture(),pendingAttempt:undefined,runState:'reviewing',reviewMessage:'Automatic CLI review pending.',reviewRetryAt:12345,postProcessingReview:{version:'stpa-cli-review-v1',phase:'verify',remaining:['HA-999'],dirty:false}};
+ await saveCodeArchitectureHazardRun(run);const descriptor=await read();expect(descriptor.runState).toBe('reviewing');expect(descriptor.reviewRetryAt).toBe(12345);expect(descriptor.generatedSheets).toBeUndefined();
+ const full=await resolveCodeArchitectureHazardRun(descriptor);expect(full.postProcessingReview).toEqual(run.postProcessingReview);expect(full.generatedSheets.Summary).toHaveLength(1001);
+});

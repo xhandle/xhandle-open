@@ -1,0 +1,36 @@
+#!/usr/bin/env node
+// Isolated synthetic Electron workspace; no model prompts are sent.
+const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),assert=require('node:assert/strict');
+const {fingerprint,cleanEnvironment,electronFixtureMain,killTree}=require('./electron-regression-support.cjs');
+const option=name=>{const index=process.argv.indexOf(name);return index<0?null:process.argv[index+1];},root=path.resolve(__dirname,'../..'),desktop=path.resolve(option('--desktop')||path.join(root,'../xhandle-desktop')),live=process.argv.includes('--live');
+const playwright=require(option('--playwright')||'playwright-core'),directory=fs.mkdtempSync(path.join(os.tmpdir(),'xhandle-cli-connection-')),stage=path.join(directory,'app'),shell=path.join(directory,'shell');
+const result={ok:false,live,modelRequests:0,source:fingerprint(root),checks:[]};let app;
+(async()=>{try{
+ fs.mkdirSync(path.join(stage,'stage'),{recursive:true});fs.mkdirSync(shell);for(const name of ['profile','session','downloads'])fs.mkdirSync(path.join(shell,name));
+ fs.cpSync(path.join(desktop,'electron'),path.join(stage,'electron'),{recursive:true});fs.copyFileSync(path.join(desktop,'package.json'),path.join(stage,'package.json'));fs.symlinkSync(path.join(desktop,'node_modules'),path.join(stage,'node_modules'),'dir');
+ require(path.join(desktop,'scripts/stage-backend-runtime.cjs')).stageBackendRuntime(root,path.join(stage,'stage/backend'));fs.copyFileSync(path.join(desktop,'electron/backend.cjs'),path.join(stage,'stage/backend/desktop-backend.cjs'));fs.symlinkSync(path.join(root,'node_modules'),path.join(stage,'stage/backend/node_modules'),'dir');fs.cpSync(path.join(root,'build'),path.join(stage,'stage/renderer'),{recursive:true});
+ fs.writeFileSync(path.join(stage,'build-metadata.json'),JSON.stringify({regressionSource:result.source}));fs.writeFileSync(path.join(shell,'package.json'),JSON.stringify({name:'synthetic-cli-connection',version:'1.0.0',main:'main.cjs'}));
+ fs.writeFileSync(path.join(shell,'main.cjs'),electronFixtureMain(stage,shell).replace("app.setPath('userData'","app.on('browser-window-created',(_event,win)=>{win.hide();win.on('show',()=>win.hide());});\napp.setPath('userData'"));
+ const executable=path.join(directory,'synthetic-claude');if(!live){fs.writeFileSync(executable,`#!${process.execPath}\nrequire(${JSON.stringify(path.join(root,'server/__fixtures__/claudeCodeConnection.cjs'))});\n`,{mode:0o700});fs.writeFileSync(path.join(shell,'profile/fixture-mode'),'ready');}
+ const env=cleanEnvironment({...(!live?{HOME:path.join(shell,'profile')} : {}),XHANDLE_CLAUDE_CODE_EXECUTABLE:live?option('--cli')||path.join(os.homedir(),'.local/bin/claude'):executable});delete env.ELECTRON_RUN_AS_NODE;
+ app=await playwright._electron.launch({executablePath:require(path.join(desktop,'node_modules/electron')),args:[shell],env});
+ const page=await app.firstWindow();page.setDefaultTimeout(30000);const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ page.on('request',request=>{if(/\/(?:api\/)?(?:chat|chatgpt|openai)(?:[/?]|$)/.test(new URL(request.url()).pathname))result.modelRequests++;});
+ await page.getByRole('button',{name:'Settings',exact:true}).waitFor();
+ await page.evaluate(()=>{localStorage.setItem('xhandle.aiProvider.active','openai');localStorage.setItem('xhandle.aiProviderModel.openai','gpt-5.4');localStorage.setItem('xhandle.aiProvider.activeModel','gpt-5.4');localStorage.setItem('xhandle.aiProviderEffort.openai','high');});
+ const apiState=()=>page.evaluate(()=>Object.fromEntries(['xhandle.aiProvider.active','xhandle.aiProviderModel.openai','xhandle.aiProvider.activeModel','xhandle.aiProviderEffort.openai','xhandle.localAIProviderSettings','xhandle.aiProvider.keys'].map(key=>[key,localStorage.getItem(key)])));
+ await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].setContentSize(1000,800));
+ const before=await apiState(),open=async()=>{await page.getByRole('button',{name:'Settings',exact:true}).click();await page.getByRole('button',{name:'AI Provider',exact:true}).click();};await open();
+ await page.getByRole('button',{name:'Save settings',exact:true}).waitFor();assert.equal(await page.locator('#ai-custom-model').count(),0);
+ const details=page.getByText('Model details & options',{exact:true});assert.equal(await details.evaluate(e=>e.closest('details').open),false);
+ const fits=await page.evaluate(()=>['#ai-provider','#ai-provider-model','#ai-provider-effort'].every(id=>{const box=document.querySelector(id).getBoundingClientRect();return box.x>=0&&box.right<=innerWidth;}));assert.equal(fits,true);
+ await page.locator('.xhandle-modal-viewport > .relative').screenshot({path:path.join(directory,'ai-settings.png')});result.checks.push('Streamlined provider, model, reasoning and save controls retain on-demand custom IDs and model options');
+ const checkbox=page.getByLabel('Enable Claude Code CLI',{exact:true});assert.equal(await checkbox.isChecked(),false);await checkbox.check();await page.waitForFunction(()=>localStorage.getItem('xhandle.claudeCode.enabled')==='true');assert.deepEqual(await apiState(),before);result.checks.push('Enabling CLI through production AI settings leaves API provider, model, effort and credentials unchanged');
+ const status=await page.evaluate(async()=>{const response=await fetch('/api/claude-code/status?refresh=1');return {status:response.status,value:await response.json()};});assert.equal(status.status,200);assert.equal(status.value.ready,true);assert.deepEqual(Object.keys(status.value).sort(),['ready','state','version']);result.checks.push('Native token proxy and shared backend return sanitized CLI readiness');
+ await page.reload();await page.getByRole('button',{name:'Settings',exact:true}).waitFor();await open();assert.equal(await checkbox.isChecked(),true);await checkbox.uncheck();assert.equal(await page.evaluate(()=>localStorage.getItem('xhandle.claudeCode.enabled')),'false');assert.deepEqual(await apiState(),before);result.checks.push('Preference survives reload and disabling preserves the API configuration');
+ if(!live){fs.writeFileSync(path.join(shell,'profile/fixture-mode'),'logged-out');await checkbox.check();await page.waitForFunction(()=>localStorage.getItem('xhandle.claudeCode.enabled')==='false');await page.getByText(/Run claude auth login/).waitFor();assert.equal(await checkbox.isChecked(),false);assert.deepEqual(await apiState(),before);result.checks.push('Missing CLI sign-in cannot enable the integration or change the API');}
+ assert.equal(result.modelRequests,0);assert.deepEqual(errors,[]);assert.equal(fingerprint(root).sha256,result.source.sha256);result.ok=true;
+}catch(error){result.failure=error.message;process.exitCode=1;}finally{
+ if(app){let timer;const closed=await Promise.race([app.close().then(()=>true).catch(()=>true),new Promise(resolve=>{timer=setTimeout(()=>resolve(false),8000);})]);clearTimeout(timer);if(!closed)killTree(app.process(),'SIGKILL');}
+ fs.writeFileSync(path.join(directory,'result.json'),JSON.stringify(result,null,2),{mode:0o600});console.log(JSON.stringify({ok:result.ok,live,checks:result.checks.length,modelRequests:result.modelRequests,failure:result.failure}));console.log('RESULT '+path.join(directory,'result.json'));
+}})();

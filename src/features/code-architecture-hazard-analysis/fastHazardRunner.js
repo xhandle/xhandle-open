@@ -116,7 +116,7 @@ export function fastHazardSheets(method,input,assessments) {
   return method==='HARA'?finalizeCodeHaraSheets(sheets):sheets;
 }
 
-export async function runFastCodeArchitectureHazardAnalysis({previousRun=null,regenerate=false,cbaRows=[],method='STPA-Textbook',repoMeta={},projectId='',operationalContexts=[],selectedOperationalContextId='all',organizationContext='',organizationProfileProvenance=null,setProgress=()=>{},onActivityUpdate=()=>{},onPartialRunUpdate=()=>{},signal}={}) {
+export async function runFastCodeArchitectureHazardAnalysis({previousRun=null,regenerate=false,cbaRows=[],method='STPA-Textbook',repoMeta={},projectId='',operationalContexts=[],selectedOperationalContextId='all',organizationContext='',organizationProfileProvenance=null,setProgress=()=>{},onActivityUpdate=()=>{},onPartialRunUpdate=()=>{},prepareCompletedRun=run=>run,signal}={}) {
   setProgress=safeHazardObserver(setProgress);onActivityUpdate=safeHazardObserver(onActivityUpdate);onPartialRunUpdate=safeHazardObserver(onPartialRunUpdate);
   const normalizedMethod=fastMethod(method);
   if(!normalizedMethod)throw new Error('Unsupported compact hazard method');
@@ -171,7 +171,8 @@ export async function runFastCodeArchitectureHazardAnalysis({previousRun=null,re
     id:attemptId,sourceRunId:attemptId,projectId,repoId:input.repoId,repoName:repoMeta.repoName || input.repoId,
     pipelineVersion:FAST_HAZARD_VERSION,hazardMethod:method,runState:'incomplete',
     totalAssessments:sources.length,validatedAssessments:0,
-    failureMessage:'This analysis was interrupted. Continue to reuse saved assessments with matching inputs.',
+    // This is a recovery checkpoint, not evidence of an interruption or failure.
+    failureMessage:'',
     architectureSnapshotHash:input.architectureSnapshotHash,analysisAbstraction:input.analysisAbstraction,
     functionalModelSnapshotHash:input.functionalModelSnapshotHash,
     operationalContexts:input.configuredOperationalContexts,analysisOperationalContexts:input.analysisOperationalContexts,
@@ -286,7 +287,7 @@ hazardMethod:method,hazardGenerationMode:'compact',
     throw error;
   }finally{generating=false;}
   check();progress({step:96,message:'Preparing traceable hazard results...'});
-  const run=await buildRun(assessments);
+  const run=prepareCompletedRun(await buildRun(assessments));
   check();progress({step:98,message:'Saving hazard results...'});
   onPartialRunUpdate({...run,finalSavePending:true,finalSaveStatus:'saving'});
   try{await waitForHazardSave(saveCodeArchitectureHazardRun(run,{onSaveState:({status,message})=>{if(!signal?.aborted && status!=='saved')onPartialRunUpdate({...run,finalSavePending:true,finalSaveStatus:status,saveFailureMessage:message});}}));}catch(cause){run.finalSavePending=true;run.finalSaveStatus='failed';run.saveFailureMessage=cause.message;onPartialRunUpdate(run);}

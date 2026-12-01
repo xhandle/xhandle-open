@@ -128,7 +128,7 @@ export function getStoredAIProviderModelPreference(provider, options = {}) {
   }
   const stored =
     localStorage.getItem(`xhandle.aiProviderModel.${normalizedProvider}`) ||
-    localStorage.getItem("xhandle.aiProvider.activeModel");
+    (getStoredActiveAIProvider() === normalizedProvider ? localStorage.getItem("xhandle.aiProvider.activeModel") : null);
   if (!stored) return options.includeDefault ? getDefaultProviderModel(normalizedProvider) : null;
   return normalizeProviderModel(normalizedProvider, stored);
 }
@@ -412,10 +412,17 @@ export async function saveUserAIProviderSettings(provider, apiKey, options = {})
 
 export async function clearUserAIProviderSettings(provider) {
   const normalizedProvider = normalizeAIProvider(provider);
+  try {
+    const legacy = JSON.parse(localStorage.getItem('xhandle.aiProvider.keys') || '{}');
+    for (const key of Object.keys(legacy)) if (normalizeAIProvider(key) === normalizedProvider) delete legacy[key];
+    localStorage.setItem('xhandle.aiProvider.keys', JSON.stringify(legacy));
+  } catch { /* Leave malformed legacy data unused. */ }
   const rows = readLocalProviderRows().filter((row) => normalizeAIProvider(row?.provider || "openai") !== normalizedProvider);
   const normalizedRows = rows.map((row, index) => ({ ...row, is_active: index === 0 }));
   localStorage.setItem("xhandle.localAIProviderSettings", JSON.stringify(normalizedRows));
   const settings = buildProviderSettings(normalizedRows);
   if (settings?.provider) localStorage.setItem("xhandle.aiProvider.active", settings.provider);
+  else { localStorage.removeItem('xhandle.aiProvider.active'); localStorage.removeItem('xhandle.aiProvider.activeModel'); }
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(AI_PROVIDER_PREFERENCE_CHANGED_EVENT));
   return settings;
 }

@@ -109,6 +109,9 @@ app.options("/api/*", cors(corsOptions));
 // Local archive writes have their own small request limits and private disk spool.
 app.use("/api/project-transfer-files", require("./server/projectTransferFiles.cjs").createProjectTransferRouter());
 
+app.use("/api/claude-code", require("./server/claudeCodeConnection").createClaudeCodeConnectionRouter());
+app.use("/api/claude-code", require("./server/claudeCodeStpaReview").createClaudeCodeStpaReviewRouter());
+
 /* ----------------------------- Minimal GitHub diagnostics ----------------------------- */
 app.get("/api/github/status", (req, res) => {
   res.status(200).json({

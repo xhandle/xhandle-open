@@ -69,7 +69,7 @@ If this is your first time using GitHub on Windows or macOS, this section will g
 ### What you need
 
 * Git
-* Node.js and npm
+* Node.js 22 (latest patch release) and npm
 * A local clone of this repository
 
 ### Basic workflow
@@ -202,15 +202,25 @@ After the app starts:
 2. Open the `AI Provider` tab.
 3. Choose `OpenAI`, `Claude`, or `Gemini`.
 4. Paste your provider secret key.
-5. Click `Save Key`.
+5. Choose a model and reasoning level, then click `Save settings`.
 
 Notes:
 
 * Keys are stored locally in your browser in this open-source release.
-* You can save more than one provider key and use `Switch Provider` to change the active one.
+* You can save more than one provider key and choose a saved provider in the Provider menu and click `Save settings` to activate it.
 * Model preferences are also stored locally and sent through the local API proxy.
 * GitHub tokens for repo import go in the `GitHub` tab, not the `AI Provider` tab.
 * Provider billing and quota errors come from the selected provider account. xHandle does not include hosted billing, license enforcement, or paid SaaS gates.
+
+The same `AI Provider` tab has a separate **Enable Claude Code CLI** toggle. Install the [official CLI](https://code.claude.com/docs/en/setup) and run `claude auth login` on the backend computer, then enable the toggle or use **Check CLI connection**. The setting is off by default and persists locally. Enabling it checks installation and sign-in; disabling it does not sign the CLI out. Connection checks return only readiness and CLI version, never account details or credentials.
+
+This setting leaves the selected API provider, model and reasoning active for generation. When enabled at the start of a Code-Based Architecture STPA run, xHandle automatically reviews and corrects the completed analysis through the signed-in CLI. One whole-dataset job uses controlled local SQL tools to inspect the complete structured JSON export, operating context and available source evidence, and applies corrections automatically on the same run. The user reviews the correctness and acceptability of the finished results. There are no approval steps, per-assessment semantic sign-offs, safety-certification gates, change logs or permanent original-version archives.
+
+Generic recovery templates and possible interface/consistency mismatches are advisory review cues. The CLI uses engineering judgment to correct them and performs a practical cross-row consistency check. Completion checks required fields, formatting, references, modeled-case coverage and protected identity; it does not require proof that every assessment is correct or a zero advisory-finding count. Full source evidence remains accessible through indexed fields and deduplicated text parts within query output limits. General shell/network/file tools are disabled. Private working corrections, investigation notes and the job handle support interruption and backend-restart recovery. Progress reports stages, elapsed time, last recorded tool activity and saved updates without estimating a completion percentage. Temporary CLI outages, sign-in expiry and rate limits retain a pending review that resumes automatically when the analysis is open; API generation is not repeated. Other hazard methods and functional-decomposition generation retain their API workflows. Native installs are discovered in the user's local bin directory and the backend's PATH; an optional absolute `XHANDLE_CLAUDE_CODE_EXECUTABLE` overrides discovery.
+
+Corrections reconcile the complete assessment and its related rows: requirements and proposed tests must agree, protections must address the stated failure mechanism, and classification narratives must use compatible system boundaries. Advisory findings also identify exclusion explanations that claim applicable sibling coverage where none exists. Correction tools refresh affected-interface concerns, and final validation returns a whole-dataset advisory summary for the consistency review.
+
+The review also indexes before/after clauses to investigate execution dependencies, checks whether timing tests control total elapsed time, and selects fault stimuli and expected outputs from each callable's actual contract. It does not prescribe a shared geometry test recipe. Newly excluded assessments return their previous causal mechanism to the reviewer so that exclusions do not silently remove relevant failure coverage.
 
 ### GitHub repository analysis
 
@@ -284,7 +294,7 @@ dir package.json
 
 #### Node or npm version issues
 
-If you run into version issues, use Node `20`.
+Use the latest patch release of Node `22`, matching CI. Claude Code STPA review requires its built-in SQLite support.
 
 Check your version:
 

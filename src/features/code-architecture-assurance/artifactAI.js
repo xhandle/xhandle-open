@@ -675,7 +675,7 @@ function getSheetCellText(cell) {
 }
 
 function summaryRowsFromHazardAnalysis(hazardAnalysis = null) {
-  if(hazardAnalysis?.runState === 'incomplete' || hazardAnalysis?.finalSavePending) throw new Error('Complete and save the hazard analysis before using it to derive software requirements.');
+  if(['incomplete','reviewing'].includes(hazardAnalysis?.runState) || hazardAnalysis?.finalSavePending) throw new Error('Complete and save the hazard analysis, including its automatic review, before using it to derive software requirements.');
   const summary = hazardAnalysis?.generatedSheets?.Summary || hazardAnalysis?.analysisResult?.Summary;
   if (!Array.isArray(summary) || !Array.isArray(summary[0])) {
     const records = Array.isArray(hazardAnalysis?.summaryRows) ? hazardAnalysis.summaryRows : [];

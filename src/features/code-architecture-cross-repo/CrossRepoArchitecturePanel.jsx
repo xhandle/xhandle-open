@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
+import useAutomaticStpaReview from '../code-architecture-hazard-analysis/useAutomaticStpaReview';
+import {isCodeArchitectureHazardAnalysisStale} from '../code-architecture-hazard-analysis/codeArchitectureHazardUtils';
 import { GitBranch } from "lucide-react";
 import { useActivityCenter } from "../../components/activity/ActivityCenter";
 import { FunctionalDecompositionTable } from "../../components/generateFunctionalDecompositionFromGitHub";
@@ -753,7 +755,7 @@ export default function CrossRepoArchitecturePanel({
     }
   };
 
-  const runHazardAnalysis = async (selectedMethod = hazardMethod) => {
+  const runHazardAnalysis = async (selectedMethod = hazardMethod, options = {}) => {
     const activityId = `cross-repo-hazard:${folderId}`;
     setHazardMethod(selectedMethod);
     setIsRunningHazard(true);
@@ -766,6 +768,7 @@ export default function CrossRepoArchitecturePanel({
     });
     try {
       const run = await runCodeArchitectureHazardAnalysis({
+        previousRun:hazardRun,regenerate:Boolean(options.regenerate),
         cbaRows: functionalRows,
         method: selectedMethod,
         repoMeta: virtualRepo,
@@ -788,7 +791,7 @@ export default function CrossRepoArchitecturePanel({
         },
       });
       setHazardRun(run);
-      finishActivity(activityId, "success", "Cross-repo hazard analysis complete");
+      finishActivity(activityId, "success", run?.runState==='reviewing'?'STPA saved; automatic Claude Code review is pending.':"Cross-repo hazard analysis complete");
     } catch (error) {
       const errorMessage = error?.message || "Cross-repo hazard analysis failed";
       finishActivity(activityId, "error", errorMessage);
@@ -796,6 +799,8 @@ export default function CrossRepoArchitecturePanel({
       setIsRunningHazard(false);
     }
   };
+
+  useAutomaticStpaReview({run:hazardRun,isRunning:isRunningHazard,enabled:!isCodeArchitectureHazardAnalysisStale({run:hazardRun,cbaRows:functionalRows}),onContinue:()=>runHazardAnalysis(hazardRun.hazardMethod)});
 
   const clearHazardContents = async () => {
     const summaryCount = Math.max(0, (hazardRun?.generatedSheets?.Summary?.length || 1) - 1);

@@ -1675,6 +1675,7 @@ export function normalizeCodeArchitectureHazardRun(raw = {}, context = {}) {
     ...(raw.pipelineVersion ? {pipelineVersion:raw.pipelineVersion,runState:raw.runState || "complete",userPreprocessing:raw.userPreprocessing || {},userPreprocessingConflicts:raw.userPreprocessingConflicts || []} : {}),
     ...(!raw.pipelineVersion && raw.userPreprocessing ? {userPreprocessing:raw.userPreprocessing,userPreprocessingConflicts:raw.userPreprocessingConflicts || []} : {}),
     ...(raw.pendingAttempt ? {pendingAttempt:raw.pendingAttempt} : {}),
+    ...(raw.postProcessingReview ? {postProcessingReview:raw.postProcessingReview,runState:raw.runState,reviewMessage:raw.reviewMessage || '',reviewRetryAt:raw.reviewRetryAt || 0} : {}),
     ...(raw.runState === 'incomplete' ? {runState:'incomplete',totalAssessments:raw.totalAssessments,validatedAssessments:raw.validatedAssessments,failedAssessments:raw.failedAssessments || [],failureMessage:raw.failureMessage || ''} : {}),
     ...(raw.finalSavePending ? {finalSavePending:true,finalSaveStatus:raw.finalSaveStatus || 'failed',saveFailureMessage:raw.saveFailureMessage || ''} : {}),
     hazardGenerationMode: raw.hazardGenerationMode || context.hazardGenerationMode || raw.fhaGenerationMode || context.fhaGenerationMode || "",

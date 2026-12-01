@@ -49,7 +49,7 @@ export default function ColumnVisibilityMenu({
         <span>{buttonLabel}</span>
         {hiddenSet.size > 0 && (
           <span className="rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600">
-            {columns.length - hiddenSet.size}/{columns.length}
+            {visibleCount}/{columns.length}
           </span>
         )}
       </button>

@@ -252,3 +252,12 @@ it('keeps a validated import visible when the draft temporarily reloads, and wai
   await act(async()=>root.render(<Workspace/>));expect(apply().disabled).toBe(false);
  }finally{await act(async()=>{root.unmount();await new Promise(resolve=>setTimeout(resolve,10));});host.remove();factory.mockRestore();}
 });
+
+it('shows automatic review progress and withholds the unfinished table and export until review completes',()=>{
+ const latestRun={id:'synthetic-review',hazardMethod:'STPA-Textbook',runState:'reviewing',reviewMessage:'CLI usage limit reached. Retrying automatically.',generatedSheets:{Summary:[['Raw Analysis Row ID','Hazard'],['row-1','Synthetic hazard']]}};
+ const {host,root}=renderPanel({latestRun});try{
+  expect(host.textContent).toContain('Corrections are applied automatically.');expect(host.textContent).toContain('Retrying automatically.');expect(host.textContent).not.toContain('Summary');
+  expect([...host.querySelectorAll('button')].find(b=>b.textContent==='Export CSV').disabled).toBe(true);
+  act(()=>root.render(<CodeArchitectureHazardPanel method="STPA-Textbook" cbaRows={[]} operationalContexts={[]} latestRun={{...latestRun,runState:'complete'}}/>));expect(host.textContent).toContain('Summary');
+ }finally{act(()=>root.unmount());host.remove();}
+});

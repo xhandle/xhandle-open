@@ -131,6 +131,26 @@ test('focus revalidates changes from another window and disabled tabs wait for r
  await settle(()=>window.dispatchEvent(new Event('focus')));
  expect(config.read).toHaveBeenCalledTimes(2);
 });
+test('focus and visibility leave live generation in charge before its first result exists',async()=>{
+ await render();
+ const live=config.registry.current.start('p:c');
+ live.progress={step:3,total:10,message:'Preparing evidence'};
+ config.read.mockRejectedValue(Error('Saved-data read unavailable'));
+ await settle(()=>{
+  window.dispatchEvent(new Event('blur'));
+  window.dispatchEvent(new Event('focus'));
+  document.dispatchEvent(new Event('visibilitychange'));
+ });
+ expect(config.read).toHaveBeenCalledTimes(1);
+ expect(live.controller.signal.aborted).toBe(false);
+ expect(live.running).toBe(true);
+ expect(live.progress.message).toBe('Preparing evidence');
+ expect(api.status).toBe('loaded');expect(api.error).toBe('');
+ live.run={id:'live-result'};
+ await settle(()=>window.dispatchEvent(new Event('focus')));
+ expect(visible).toBe(live.run);
+ expect(live.controller.signal.aborted).toBe(false);
+});
 test('focus and visibility preserve in-flight progress and coalesce a follow-up revision check',async()=>{
  const initial=deferred(),check=deferred(),saved={id:'saved'};
  config.read.mockReturnValueOnce(initial.promise).mockReturnValueOnce(check.promise);

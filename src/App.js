@@ -17,6 +17,8 @@ import { exportProjectArchive, importProjectArchive } from './features/code-arch
 import { readProjectWithRecovery } from './features/code-architecture-assurance/projectReadRecovery';
 import { architectureDashboardColumns, groupArchitectureDashboard } from './features/code-architecture-assurance/architectureDashboardGroups';
 import useHazardRunRestoration from './features/code-architecture-hazard-analysis/useHazardRunRestoration';
+import {codeHazardActivityDetail} from './features/code-architecture-hazard-analysis/stpaReviewProgress';
+import useAutomaticStpaReview from './features/code-architecture-hazard-analysis/useAutomaticStpaReview';
 import { createHazardReviewRowIndex } from './features/code-architecture-hazard-analysis/hazardReviewRowIndex';
 import useHazardDraft from './features/code-architecture-hazard-analysis/useHazardDraft';
 import {useHazardCsvImportOwner} from './features/code-architecture-hazard-analysis/useHazardCsvImport';
@@ -14669,38 +14671,40 @@ Rules:
         setProgress: (nextProgress) => {
           if(abortController.signal.aborted)return;
           const step = nextProgress?.step || 0;
-          const total = nextProgress?.total || stepDescriptionsMap[selectedMethod]?.total || 9;
+          const total = nextProgress?.indeterminate ? 0 : nextProgress?.total || stepDescriptionsMap[selectedMethod]?.total || 9;
           const message = nextProgress?.message
             || stepDescriptionsMap[selectedMethod]?.steps?.[step]
             || "Running code architecture hazard analysis...";
-          record.progress={step,total,message};
+          record.progress={step,total,message,...codeHazardActivityDetail(nextProgress)};
           if (isCurrentRun()) setCodeArchitectureHazardProgress(record.progress);
           reportUpdate(actId, {
             step,
             total,
             message,
             completed: nextProgress?.completed,
+            ...codeHazardActivityDetail(nextProgress),
           });
         },
         onActivityUpdate: (patch) => {
           if(abortController.signal.aborted)return;
           const step = patch?.step ?? 0;
-          const total = patch?.total || stepDescriptionsMap[selectedMethod]?.total || 9;
+          const total = patch?.indeterminate ? 0 : patch?.total || stepDescriptionsMap[selectedMethod]?.total || 9;
           const message = patch?.message || "Running code architecture hazard analysis...";
-          record.progress={step,total,message};
+          record.progress={step,total,message,...codeHazardActivityDetail(patch)};
           if (isCurrentRun()) setCodeArchitectureHazardProgress(record.progress);
           reportUpdate(actId, {
             step,
             total,
             message,
             completed: patch?.completed,
+            ...codeHazardActivityDetail(patch),
           });
         },
       })),abortController.signal);
       record.run=run;
       if (isCurrentRun()) setCodeArchitectureHazardRun(run);
-      reportFinish(actId, "success", "Code architecture hazard analysis complete");
-      if (resultsReview.legacyReviewEnabled && Array.isArray(run?.generatedSheets?.Summary) && run.generatedSheets.Summary.length > 1) {
+      reportFinish(actId, "success", run?.runState==='reviewing' ? 'STPA saved; automatic Claude Code review is pending.' : "Code architecture hazard analysis complete");
+      if (run?.runState!=='reviewing' && resultsReview.legacyReviewEnabled && Array.isArray(run?.generatedSheets?.Summary) && run.generatedSheets.Summary.length > 1) {
         try {
           const [columns, ...rows] = run.generatedSheets.Summary;
           void boundedHazardStorage(Promise.resolve().then(()=>resultsReview.createReviewItems(createReviewItemsFromGeneratedTable({
@@ -14740,6 +14744,10 @@ Rules:
       }
     }
   };
+
+  useAutomaticStpaReview({run:codeArchitectureHazardRun,isRunning:isRunningCodeArchitectureHazard,
+    enabled:hazardRestoration.status==='loaded' && codeArchitectureHazardRun?.projectId===activeCodeArchitectureProjectId && !isCodeArchitectureHazardAnalysisStale({run:codeArchitectureHazardRun,cbaRows:cbaTableData,operationalContexts:codeArchitectureHazardContexts,organizationContext:getProjectOrganizationCalibration(activeCodeArchitectureProjectId).context}),
+    onContinue:()=>handleRunCodeArchitectureHazardAnalysis(codeArchitectureHazardRun.hazardMethod)});
 
   const handleClearCodeArchitectureHazardContents = async () => {
     if (isRunningCodeArchitectureHazard || codeHazardResetBusyRef.current || !codeArchitectureHazardRunRef.current) return;
