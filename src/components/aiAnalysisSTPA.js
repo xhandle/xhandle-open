@@ -213,7 +213,11 @@ for (let attempt = 1; attempt <= 5; attempt++) {
       });
       // Retain the shared permit and deadline until the body is consumed.
       const payload = response.ok ? await response.json() : null;
-      const detail = response.ok ? '' : await response.text();
+      // Rate-limit admission depends on headers, never an error body that may
+      // hang while the provider is throttling. Preserve the bounded legacy
+      // retry path and let adaptive callers share the same cooldown headers.
+      const detail = response.ok || response.status === 429 ? '' : await response.text();
+      if (response.status === 429) timeoutController.abort();
       return { response, payload, detail };
 
     } catch (error) {

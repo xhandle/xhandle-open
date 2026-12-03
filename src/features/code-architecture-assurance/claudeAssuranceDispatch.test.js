@@ -114,3 +114,17 @@ test('parallel batches preserve source order when later batches finish first', a
   expect(rows.map(row => row.requirementText)).toEqual(sourceRows(20).map((_, i) =>
     `The software shall validate telemetry record ${i + 1} before publication.`));
 });
+
+test('adaptive hazard throttling uses headers without waiting for an error body', async () => {
+  const { fetchLLMResponse } = require('../../components/aiAnalysisSTPA');
+  const text = jest.fn(() => new Promise(() => {}));
+  global.fetch = jest.fn(async () => ({ ok: false, status: 429,
+    headers: { get: key => key.toLowerCase() === 'retry-after' ? '0' : null }, text }));
+  const outcome = fetchLLMResponse('assess', {}, [], '', {
+    workflow: 'hazard-row-generation', codeArchitectureWorkflow: true, timeoutMs: 50,
+  }).catch(error => error);
+  for (let i = 0; i < 200; i++) { await flush(); jest.advanceTimersByTime(100); }
+  expect(await outcome).toMatchObject({ status: 429, code: 'HAZARD_RATE_LIMIT_EXHAUSTED' });
+  expect(global.fetch).toHaveBeenCalledTimes(5);
+  expect(text).not.toHaveBeenCalled();
+});
