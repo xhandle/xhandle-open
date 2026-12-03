@@ -44,6 +44,11 @@ function assessment(input,action='Brake command') {
  };
 }
 function respond(prompt) {
+ if(prompt.startsWith('Identify the HARA Item represented by the FULL functional decomposition below.'))return {
+  name:'Automated braking item',
+  definition:'The vehicle controller and brake actuator together provide commanded stopping before occupied crossings. The item includes brake-command generation and execution; pedestrians and the crossing environment are external.',
+  rationale:'The supplied synthetic decomposition links the vehicle controller brake command to the actuator stopping behavior.',
+ };
  if(prompt.includes('Return ONLY one JSON object with arrays losses and hazards'))return {losses:[{id:'L1',statement:'Fatal injury to pedestrians.'}],hazards:[{id:'H1',statement:'The vehicle enters an occupied crossing without stopping.'}]};
  const inputs=inputsFromPrompt(prompt);
  const results=inputs.map(input=>assessment(input));

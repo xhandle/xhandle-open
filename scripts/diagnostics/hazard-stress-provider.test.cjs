@@ -22,3 +22,8 @@ test('screening and canonical catalogs use their distinct response schemas',()=>
  assert.deepEqual(respond('First-pass screening\nRows: [{"id":"raw-1"}]').map(row=>({id:row.id,applicable:row.applicable})),[{id:'raw-1',applicable:'Yes'}]);
  const catalog=respond('Return ONLY one JSON object with arrays losses and hazards');assert.equal(catalog.losses[0].id,'L1');assert.equal(catalog.hazards[0].id,'H1');
 });
+
+test('HARA item identification uses the item schema rather than row assessment ids',()=>{
+ const item=respond('Identify the HARA Item represented by the FULL functional decomposition below.\nFunctional decomposition:\n[{"relationship":"relation-1","from":"Vehicle controller","action":"Brake command","to":"Brake actuator"}]');
+ assert.equal(item.name,'Automated braking item');assert.match(item.definition,/vehicle controller and brake actuator/);assert.ok(item.rationale);assert.equal(item.id,undefined);
+});

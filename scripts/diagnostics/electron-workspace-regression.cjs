@@ -39,7 +39,7 @@ async function project(name, area = 'Projects') {
   await page.getByRole('button',{name,exact:true}).first().click();
 }
 const designObject = async id => { await nav('Design Management');await page.locator(`[data-library-id="${id}"] button`).first().click(); };
-async function closeDialog() {const dialog=page.getByRole('dialog');await dialog.getByRole('button',{name:/^Close/}).first().click();}
+async function closeDialog() {const dialog=page.getByRole('dialog');await dialog.getByRole('button',{name:/^Close/}).first().click({timeout:60000});await dialog.waitFor({state:'hidden'});}
 (async()=>{try{
   for(const name of ['profile','session','downloads'])fs.mkdirSync(path.join(root,name));
   fs.writeFileSync(path.join(root,'package.json'),JSON.stringify({name:'xhandle-workspace-regression',version:'1.0.0',main:'main.cjs'}));
@@ -88,10 +88,10 @@ async function closeDialog() {const dialog=page.getByRole('dialog');await dialog
     const filters=page.locator('thead button[aria-haspopup="dialog"]');assert(await filters.count()>=3);
     for(let i=0;i<await filters.count();i++){await filters.nth(i).click();const dialog=page.getByRole('dialog');await dialog.getByRole('searchbox').fill('');assert(await dialog.getByRole('checkbox').count()>0);if(themeAudit&&i===0)await themeSnapshot('Column filter dialog');await dialog.getByRole('button',{name:'Done',exact:true}).click();}
     await page.getByRole('button',{name:'Filter Description',exact:true}).click();const dialog=page.getByRole('dialog');await dialog.getByRole('searchbox').fill('command 1999');await dialog.getByRole('button',{name:'Select matching',exact:true}).click();await dialog.getByRole('button',{name:'Done',exact:true}).click();
-    await page.getByText('The controller shall reject command 1999 when the command validity interval has expired.',{exact:true}).waitFor();assert(!await page.getByText('The controller shall reject command 1998 when the command validity interval has expired.',{exact:true}).count());await page.getByRole('button',{name:'Clear filters',exact:true}).click();
+    await page.getByText('The controller shall reject command 1999 when the command validity interval has expired.',{exact:true}).waitFor();assert(!await page.getByText('The controller shall reject command 1998 when the command validity interval has expired.',{exact:true}).count());await page.getByRole('button',{name:'Clear filters',exact:true}).click({timeout:60000});
   });
   await step('Table history, Outline, Traceability and Document views work on a populated specification',async()=>{
-    await designObject('audit-req');await page.getByTitle('Table view',{exact:true}).click();await page.locator('.requirements-table-scroll tbody tr').first().click();await page.getByTitle('History',{exact:true}).click();await page.getByRole('dialog',{name:'Object history',exact:true}).waitFor();await closeDialog();
+    await designObject('audit-req');await page.getByTitle('Table view',{exact:true}).click();const row=page.locator('[data-artifact-object-id="audit-req:r-0"]');await row.click();await page.waitForFunction(()=>document.querySelector('[data-artifact-object-id="audit-req:r-0"]')?.getAttribute('aria-selected')==='true');await page.getByTitle('History',{exact:true}).click();await page.getByRole('dialog',{name:'Object history',exact:true}).waitFor();await closeDialog();
     for(const [view,selector]of [['Outline','.requirements-outline-scroll'],['Traceability','.design-view-scroll[data-view="trace"]'],['Document','.artifact-document-reader']]){await page.getByTitle(view+' view',{exact:true}).click();await page.locator(selector).first().waitFor();}
   });
   await step('HTL multiselect filtering, assessment expansion and column resizing work across 8,000 assessments',async()=>{
@@ -117,7 +117,7 @@ async function closeDialog() {const dialog=page.getByRole('dialog');await dialog
   });
   await step('Help, provider settings and activities open without obscured action controls',async()=>{
     await page.getByRole('button',{name:'README',exact:true}).click();await page.getByRole('button',{name:'Close guide',exact:true}).click();
-    await page.getByRole('button',{name:'Settings',exact:true}).click();await page.getByRole('button',{name:'AI Provider',exact:true}).waitFor();await page.getByText('Effort',{exact:true}).waitFor();if(themeAudit)await themeSnapshot('AI provider settings');await page.getByRole('button',{name:'Close',exact:true}).last().click();
+    await page.getByRole('button',{name:'Settings',exact:true}).click();await page.getByRole('button',{name:'AI Provider',exact:true}).waitFor();await page.getByRole('combobox',{name:'AI provider reasoning effort',exact:true}).waitFor();if(themeAudit)await themeSnapshot('AI provider settings');await page.getByRole('button',{name:'Done',exact:true}).last().click();
     await page.getByRole('button',{name:/^Activities/}).click();await page.getByText('No active activities.',{exact:true}).waitFor();await page.keyboard.press('Escape');
   });
   await step('SysML starter model supports diagram, table, text, validation and persisted reload',async()=>{
