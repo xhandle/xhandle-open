@@ -179,13 +179,38 @@ export async function screenFastApplicability({method,sources,context,checkpoint
     evidenceGroups.get(key).push(item);
     await cooperate();
   }
-  for(const group of evidenceGroups.values()){chunker.plan?.(applicabilityPrompt(method,group.map(x=>x.source),context,{includeEvidence:true,questions:group.map(x=>({phrase:x.source.phrase,question:x.question}))}),{maxTokens:8000,inputByteLimit:SCREEN_BYTES});await cooperate();}
-  // One evidence group at a time; its chunk extractor has at most three workers.
-  // This keeps extraction plus screening within the same three-request ceiling.
+  // STPA evidence questions used to serialize one request per interface. Pack
+  // complete small interfaces losslessly; oversized groups retain chunking.
+  // Questions carry row IDs because identical phrases can ask different things.
+  const questionsFor=group=>group.map(x=>({...(method==='STPA'?{id:x.source.id}:{}),phrase:x.source.phrase,question:x.question}));
+  const evidenceBatches=[];let evidenceBatch=[];
+  const fitsEvidence=group=>{
+    const prompt=applicabilityPrompt(method,group.map(x=>x.source),context,{includeEvidence:true,questions:questionsFor(group)});
+    return hazardPromptBytes(prompt)<=SCREEN_BYTES && hazardPromptFits(prompt,{maxTokens:8000});
+  };
   for(const group of evidenceGroups.values()){
-    check(signal);
-    await assess(group.map(x=>x.source),0,true,group.map(x=>({phrase:x.source.phrase,question:x.question})));
+    if(method!=='STPA'){evidenceBatches.push(group);continue;}
+    for(let offset=0;offset<group.length;offset+=maxBatchRows){
+      const part=group.slice(offset,offset+maxBatchRows);
+      const candidate=[...evidenceBatch,...part];
+      if(evidenceBatch.length && (candidate.length>maxBatchRows || !fitsEvidence(candidate))){evidenceBatches.push(evidenceBatch);evidenceBatch=[];}
+      evidenceBatch.push(...part);
+      await cooperate();
+    }
   }
+  if(evidenceBatch.length)evidenceBatches.push(evidenceBatch);
+  for(const group of evidenceBatches){chunker.plan?.(applicabilityPrompt(method,group.map(x=>x.source),context,{includeEvidence:true,questions:questionsFor(group)}),{maxTokens:8000,inputByteLimit:SCREEN_BYTES});await cooperate();}
+  let nextEvidence=0,evidenceFailure;
+  // Both extraction and decision requests use the existing scheduler (or the
+  // caller's shared scheduler). Workers never hold a slot while awaiting chunks.
+  await Promise.all(Array.from({length:Math.min(method==='STPA'?3:1,evidenceBatches.length)},async()=>{
+    while(!evidenceFailure && nextEvidence<evidenceBatches.length){
+      const group=evidenceBatches[nextEvidence++];
+      try{check(signal);await assess(group.map(x=>x.source),0,true,questionsFor(group));}
+      catch(error){evidenceFailure=preferredHazardFailure(evidenceFailure,error);}
+    }
+  }));
+  if(evidenceFailure)throw evidenceFailure;
   return decisions;
   }finally{scheduler.close();}
 }

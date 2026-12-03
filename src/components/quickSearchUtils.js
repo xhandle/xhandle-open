@@ -1,4 +1,6 @@
 export const QUICK_SEARCH_COLLECT = 'xhandle:quick-search-collect';
+export const QUICK_SEARCH_OPEN = 'xhandle:quick-search-open';
+export const openQuickSearch = () => window.dispatchEvent(new CustomEvent(QUICK_SEARCH_OPEN));
 
 const tableProviders = new WeakMap();
 export function registerTableSearchProvider(table, provider) {
@@ -80,7 +82,7 @@ export function searchCellText(element, visible = isSearchVisible) {
   return normalizeSearchText(parts.join(' '));
 }
 
-export function tableSearchEntries(root = document) {
+export function tableSearchEntries(root = document, asyncProviders = []) {
   const entries = [];
   // A scan is a read-only snapshot; cache visibility only for its duration.
   const visibility = new WeakMap();
@@ -91,7 +93,11 @@ export function tableSearchEntries(root = document) {
   root.querySelectorAll('table, [role="table"], [role="grid"]').forEach((table, tableIndex) => {
     if (!visible(table) || table.closest('[data-quick-search]')) return;
     const provider = tableProviders.get(table);
-    if (provider) { entries.push(...provider()); return; }
+    if (provider) {
+      if (typeof provider === 'function') for (const entry of provider()) entries.push(entry);
+      else if (provider.search) asyncProviders.push(provider.search);
+      return;
+    }
     const caption = table.querySelector('caption');
     const label = table.getAttribute('aria-label') || (caption && searchCellText(caption, visible))
       || normalizeSearchText(Array.from(table.querySelectorAll('thead th')).slice(0, 3).map(th => searchCellText(th, visible)).join(' · '))

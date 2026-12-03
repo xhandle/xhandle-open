@@ -1,6 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 
+import {LARGE_TABLE_THRESHOLD, EMPTY_TABLE_ROWS, filterLargeTableRows, largeTableOptions} from './largeTableFiltering';
+
 const BLANK_VALUE = "(blank)";
+const DEFAULT_GET_CELL = (row, index) => row?.[index];
 
 function cellText(value) {
   if (value == null) return "";
@@ -20,7 +23,7 @@ function filterValue(value) {
   return cellText(value) || BLANK_VALUE;
 }
 
-export function useColumnFilters(rows = [], getCell = (row, index) => row?.[index]) {
+export function useColumnFilters(rows = EMPTY_TABLE_ROWS, getCell = DEFAULT_GET_CELL, {scalable = false} = {}) {
   const [filters, setFilters] = useState({});
   const [searches, setSearches] = useState({});
   const [openIndex, setOpenIndex] = useState(null);
@@ -36,16 +39,43 @@ export function useColumnFilters(rows = [], getCell = (row, index) => row?.[inde
     return () => document.removeEventListener("mousedown", onMouseDown);
   }, [openIndex]);
 
+  const large = scalable && rows.length > LARGE_TABLE_THRESHOLD;
+  const [filterResult, setFilterResult] = useState(null);
+  const [optionResult, setOptionResult] = useState(null);
+  const hasFilters = Object.values(filters).some(values => values?.length);
+  useEffect(() => {
+    if (!large || !hasFilters) return;
+    const controller = new AbortController();
+    filterLargeTableRows(rows, filters, (row, index) => filterValue(getCell(row, index)), controller.signal).then(value => {
+      if (value && !controller.signal.aborted) setFilterResult({rows, filters, getCell, value});
+    }).catch(error => {if (!controller.signal.aborted) setFilterResult({rows, filters, getCell, value: EMPTY_TABLE_ROWS, error: error.message});});
+    return () => controller.abort();
+  }, [large, hasFilters, rows, filters, getCell]);
+  const optionQuery = searches[openIndex] || "";
+  useEffect(() => {
+    if (!large || openIndex == null) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      largeTableOptions(rows, openIndex, optionQuery, (row, index) => filterValue(getCell(row, index)), controller.signal).then(value => {
+        if (value && !controller.signal.aborted) setOptionResult({rows, getCell, index: openIndex, query: optionQuery, ...value});
+      }).catch(error => {if (!controller.signal.aborted) setOptionResult({rows, getCell, index: openIndex, query: optionQuery, options: [], error: error.message});});
+    }, 100);
+    return () => {clearTimeout(timer);controller.abort();};
+  }, [large, rows, openIndex, optionQuery, getCell]);
+  const currentFilter = filterResult?.rows === rows && filterResult?.filters === filters && filterResult?.getCell === getCell ? filterResult : null;
+  const currentOptions = optionResult?.rows === rows && optionResult?.index === openIndex && optionResult?.query === optionQuery && optionResult?.getCell === getCell ? optionResult : null;
   const filteredRows = useMemo(() => {
+    if (large && hasFilters) return currentFilter?.value || EMPTY_TABLE_ROWS;
     const activeEntries = Object.entries(filters).filter(([, values]) => Array.isArray(values) && values.length > 0);
     if (!activeEntries.length) return rows;
     return rows.filter((row) => activeEntries.every(([index, allowed]) => {
       const value = filterValue(getCell(row, Number(index)));
       return allowed.includes(value);
     }));
-  }, [filters, getCell, rows]);
+  }, [filters, getCell, rows, large, hasFilters, currentFilter]);
 
   const getOptions = (index, search = "") => {
+    if (large) return currentOptions?.options || [];
     const query = String(search || "").trim().toLowerCase();
     const options = Array.from(new Set(rows.map((row) => filterValue(getCell(row, index)))));
     return options
@@ -85,6 +115,11 @@ export function useColumnFilters(rows = [], getCell = (row, index) => row?.[inde
     openIndex,
     filterRefs,
     filteredRows,
+    filtering: large && hasFilters && !currentFilter,
+    filterError: currentFilter?.error || "",
+    optionsLoading: large && openIndex != null && !currentOptions,
+    optionsError: currentOptions?.error || "",
+    optionsTruncated: !!currentOptions?.truncated,
     activeFilterCount,
     setOpenIndex,
     setSearches,
@@ -203,7 +238,7 @@ export function FilterableHeaderCell({
                   <span className="break-words">{value}</span>
                 </label>
               ))}
-              {optionsTruncated && <div className="px-2 py-2 text-xs text-slate-500">Some values are too long or numerous to list. Use Search all saved rows for additional matches.</div>}
+              {optionsTruncated && <div className="px-2 py-2 text-xs text-slate-500">More values are available. Refine this filter or use Quick Search to find a row.</div>}
             </div>
           </div>
         )}

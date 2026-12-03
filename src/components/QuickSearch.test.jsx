@@ -360,3 +360,10 @@ test('async design providers search beyond the visible view and ignore stale res
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   } finally { window.removeEventListener(QUICK_SEARCH_COLLECT, collect); }
 });
+
+test('architecture toolbar opens the existing Quick Search dialog through the shared event', () => {
+  const {openQuickSearch} = require('./quickSearchUtils');
+  act(() => root.render(<QuickSearch />));
+  act(() => openQuickSearch());
+  expect(document.querySelectorAll('[data-quick-search]')).toHaveLength(1);
+});

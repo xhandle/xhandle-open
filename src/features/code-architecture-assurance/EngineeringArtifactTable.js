@@ -186,7 +186,7 @@ export default function EngineeringArtifactTable({
     const column = visibleColumns[columnIndex];
     return column ? valueForColumn(item?.row, column, tableContext) ?? "" : "";
   }, [visibleColumns, tableContext]);
-  const filterState = useColumnFilters(displayRows, getFilterCell);
+  const filterState = useColumnFilters(displayRows, getFilterCell, {scalable: true});
 
   const defaultColumnWidths = useMemo(() => (
     Object.fromEntries(columnOptions.map((column) => [column.visibilityKey, column.width || 180]))
@@ -262,7 +262,7 @@ export default function EngineeringArtifactTable({
     if (collaboratorSelection === null) setSelectedCellKey("");
   }, [collaboratorSelection]);
   useEffect(() => {
-    if (!highlightedSet.size || !filterState.activeFilterCount) return;
+    if (!highlightedSet.size || !filterState.activeFilterCount || filterState.filtering) return;
     const visibleMatch = visibleRows.some(({ row, rowIndex }) => rowMatchesFocus(row, rowIndex, highlightedSet));
     if (visibleMatch) return;
     const hiddenMatch = displayRows.some(({ row, rowIndex }) => rowMatchesFocus(row, rowIndex, highlightedSet));
@@ -294,7 +294,7 @@ export default function EngineeringArtifactTable({
     <div className="min-h-0 flex flex-1 flex-col overflow-hidden rounded-lg border border-slate-200 bg-white">
       {loadingIndicator}
       <div className="flex shrink-0 items-center justify-end gap-2 border-b border-slate-100 bg-white px-3 py-2">
-        <span role="status" className="mr-auto text-sm text-slate-600">{visibleRows.length} of {displayRows.length} rows match filters</span>
+        <span role="status" className="mr-auto text-sm text-slate-600">{filterState.filterError || (filterState.filtering ? 'Filtering rows…' : `${visibleRows.length.toLocaleString()} of ${displayRows.length.toLocaleString()} rows match filters`)}</span>
         {filterState.activeFilterCount > 0 && <button type="button" className="text-sm font-medium text-blue-700" onClick={filterState.clearAllFilters}>Clear filters</button>}
         <ColumnVisibilityMenu
           columns={columnOptions.map((column) => ({
@@ -480,7 +480,7 @@ export default function EngineeringArtifactTable({
                 className="px-3 py-8 text-center text-sm text-slate-500"
                 colSpan={visibleColumns.length + (showActions ? 1 : 0) + (showReview && reviewItems.length > 0 ? 1 : 0)}
               >
-                {rows.length ? noMatchMessage : emptyMessage}
+                {filterState.filterError || (filterState.filtering ? 'Filtering rows…' : rows.length ? noMatchMessage : emptyMessage)}
               </td>
             </tr>
           )}

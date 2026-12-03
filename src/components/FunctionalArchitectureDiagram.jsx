@@ -107,7 +107,7 @@ export default forwardRef(function FunctionalArchitectureDiagram({ rows, storage
     const column = tableColumns[index];
     return column.getValue ? column.getValue(row) : row[column.key];
   }, [tableColumns]);
-  const filters = useColumnFilters(modelRows, getCell);
+  const filters = useColumnFilters(modelRows, getCell, {scalable: true});
   const visibleRows = filters.filteredRows;
   const attachDiagram = useCallback(value => {
     diagramRef.current = value;
@@ -178,9 +178,9 @@ export default forwardRef(function FunctionalArchitectureDiagram({ rows, storage
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }, [visibleRows, repoName]);
   useEffect(() => {
-    onExportCsvChange?.(ready ? exportCsv : null);
+    onExportCsvChange?.(ready && !filters.filtering && !filters.filterError ? exportCsv : null);
     return () => onExportCsvChange?.(null);
-  }, [ready, view, exportCsv, onExportCsvChange]);
+  }, [ready, view, exportCsv, onExportCsvChange, filters.filtering, filters.filterError]);
   return <div className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col">
     {!ready && <div className="flex flex-wrap items-center gap-3 border-b px-3 py-2 text-sm">
       <p>Process the detailed CSU results into functional responsibilities and meaningful interactions.</p>
@@ -221,7 +221,7 @@ export default forwardRef(function FunctionalArchitectureDiagram({ rows, storage
     /></div></div></section>}
     <ArchitectureDivider view={view} scope={storageKey} workspaceRef={workspaceRef} percent={splitPercent} onChange={setSplitPercent} onFit={() => diagramRef.current?.fitViewToDiagram?.()} />
     {view !== 'architecture' && <ArchitectureTablePane label="Functional model table" basis={view === 'split' ? `${100 - splitPercent}%` : '100%'} toolbar={<>
-        <span role="status" className="mr-auto text-sm text-slate-600">{visibleRows.length} of {modelRows.length} rows match filters</span>
+        <span role="status" className="mr-auto text-sm text-slate-600">{filters.filterError || (filters.filtering ? 'Filtering relationships…' : `${visibleRows.length.toLocaleString()} of ${modelRows.length.toLocaleString()} rows match filters`)}</span>
         {navigationNotice && <span role="status">{navigationNotice}</span>}
         <button className="text-sm text-blue-600" onClick={filters.clearAllFilters}>Clear filters</button>
         <CopyTableButton label="Copy functional model" columns={exportColumns} rows={visibleRows} />
@@ -235,7 +235,7 @@ export default forwardRef(function FunctionalArchitectureDiagram({ rows, storage
           </td>)}
         </tr>}</VirtualTableBody>
       </table>
-      {!visibleRows.length && <p className="p-4 text-slate-500">No rows match the selected filters.</p>}
+      {!visibleRows.length && <p className="p-4 text-slate-500">{filters.filterError || (filters.filtering ? "Filtering relationships…" : "No rows match the selected filters.")}</p>}
     </ArchitectureTablePane>}
 
     </ArchitectureWorkspace>}

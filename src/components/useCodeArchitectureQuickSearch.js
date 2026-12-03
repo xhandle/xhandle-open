@@ -31,7 +31,7 @@ export default function useCodeArchitectureQuickSearch(options) {
     let live = true;
     let timer;
     const cancel = () => { clearTimeout(timer); timer = undefined; };
-    const available = () => live && latest.current.storageKey === storageKey && isSearchVisible(hostRef.current);
+    const available = () => live && !latest.current.disabled && latest.current.storageKey === storageKey && isSearchVisible(hostRef.current);
     const focus = (nodeId, edgeId) => {
       cancel();
       if (!available()) return;

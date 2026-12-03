@@ -4,6 +4,10 @@ try {
   // The app does not currently declare jest-dom; keep non-DOM tests runnable.
 }
 
+// CRA's Jest runtime does not transform package ESM; use the same real icons
+// through Lucide's CommonJS distribution in component tests.
+jest.mock('lucide-react', () => jest.requireActual('lucide-react/dist/cjs/lucide-react.js'));
+
 jest.mock('./features/design-management/artifacts/createArtifactWorker', () => ({ __esModule: true, default: jest.fn(() => { throw new Error('Provide an artifact worker mock for this DOM test.'); }) }));
 
 // Browser worker construction is exercised by the disposable Electron diagnostic.

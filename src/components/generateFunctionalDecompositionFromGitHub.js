@@ -4147,9 +4147,9 @@ React.useEffect(() => {
     const column = tableColumns[columnIndex];
     return column ? column.getValue(item.row) : "";
   }, [tableColumns]);
-  const tableFilterState = useColumnFilters(sourceTableRows, getTableFilterCell);
+  const tableFilterState = useColumnFilters(sourceTableRows, getTableFilterCell, {scalable: true});
   React.useEffect(() => {
-    if (highlightedRowIndex == null) return;
+    if (highlightedRowIndex == null || tableFilterState.filtering) return;
     if (sourceTableRows.some(item => item.sourceIndex === highlightedRowIndex) &&
         !tableFilterState.filteredRows.some(item => item.sourceIndex === highlightedRowIndex)) {
       tableFilterState.clearAllFilters();
@@ -4188,9 +4188,9 @@ React.useEffect(() => {
       view === 'table' ? tableFilterState.filteredRows.length : diagramRows.length) } }));
   React.useEffect(() => {
     if (architectureAbstraction === "functional") return;
-    onExportTableChange?.(rowsWithTraceIds.length ? exportRowsToCsv : null);
+    onExportTableChange?.(rowsWithTraceIds.length && !tableFilterState.filtering && !tableFilterState.filterError ? exportRowsToCsv : null);
     return () => onExportTableChange?.(null);
-  }, [architectureAbstraction, onExportTableChange, rowsWithTraceIds.length, exportRowsToCsv]);
+  }, [architectureAbstraction, onExportTableChange, rowsWithTraceIds.length, exportRowsToCsv, tableFilterState.filtering, tableFilterState.filterError]);
   const focusHandledRef = useRef(onFocusTargetHandled);
   focusHandledRef.current = onFocusTargetHandled;
   const externalFocusRef = useRef(focusTarget);
@@ -4537,7 +4537,7 @@ React.useEffect(() => {
       {view !== "architecture" && architectureAbstraction !== "functional" && (
 
           <ArchitectureTablePane label="Code architecture functional decomposition table" basis={view === "split" ? `${100 - splitDiagramPercent}%` : "100%"} toolbar={<>
-              <span role="status" className="mr-auto text-sm text-slate-600">{tableFilterState.filteredRows.length} of {sourceTableRows.length} rows match filters</span>
+              <span role="status" className="mr-auto text-sm text-slate-600">{tableFilterState.filterError || (tableFilterState.filtering ? "Filtering relationships…" : `${tableFilterState.filteredRows.length.toLocaleString()} of ${sourceTableRows.length.toLocaleString()} rows match filters`)}</span>
               {tableFilterState.activeFilterCount > 0 && <button type="button" className="text-sm text-blue-600" onClick={tableFilterState.clearAllFilters}>Clear filters</button>}
               {historicalRowCount > 0 && <button type="button" aria-pressed={showArchitectureHistory} onClick={() => setShowArchitectureHistory(value => !value)} className="mr-3 text-sm text-slate-600">{showArchitectureHistory ? "Hide" : "Show"} history ({historicalRowCount})</button>}
               {navigationNotice && <span role="status" className="text-sm text-amber-800">{navigationNotice}</span>}

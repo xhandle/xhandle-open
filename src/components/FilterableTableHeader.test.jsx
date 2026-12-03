@@ -16,3 +16,24 @@ test('failed filter requests offer retry rather than claiming there are no value
  render({optionsError:'Unable to read filter values'});expect(host.querySelector('[role=alert]').textContent).toContain('Unable to read');expect(host.textContent).not.toContain('No matching values');
  act(()=>[...host.querySelectorAll('button')].find(b=>b.textContent==='Retry').click());expect(state.retryOptions).toHaveBeenCalledTimes(1);
 });
+
+test('scalable filters show pending state and discard superseded source results', async () => {
+  const {useColumnFilters} = require('./FilterableTableHeader');
+  const data = Array.from({length: 6000}, (_, index) => [`Value ${index}`, index % 2 ? 'Odd' : 'Even']);
+  let api;
+  function Probe({rows}) {api = useColumnFilters(rows, undefined, {scalable: true});return <span>{api.filtering ? 'Filtering' : api.filteredRows.length}</span>;}
+  act(() => root.render(<Probe rows={data} />));
+  act(() => api.setFilterValues(0, ['Value 5999']));
+  expect(api.filtering).toBe(true);
+  act(() => api.setFilterValues(0, ['Value 5998']));
+  await act(async () => {await new Promise(resolve => setTimeout(resolve, 40));});
+  expect(api.filteredRows).toEqual([data[5998]]);
+  act(() => api.setOpenIndex(0));
+  expect(api.optionsLoading).toBe(true);
+  await act(async () => {await new Promise(resolve => setTimeout(resolve, 180));});
+  expect(api.getOptions(0)).toHaveLength(500);expect(api.optionsTruncated).toBe(true);
+  act(() => root.render(<Probe rows={data.slice(0, 2000)} />));
+  expect(api.filtering).toBe(true);
+  await act(async () => {await new Promise(resolve => setTimeout(resolve, 40));});
+  expect(api.filteredRows).toEqual([]);
+});

@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { IDBFactory } from 'fake-indexeddb';
 import { readFileSync } from 'fs';
 import { serialize, deserialize } from 'v8';
-import Diagram from './LiteSummaryDiagramReactFlowGitHub';
+import ScopedDiagram, {ArchitectureCanvas as Diagram} from './LiteSummaryDiagramReactFlowGitHub';
 import FunctionalDiagram from './LiteSummaryDiagramReactFlow';
 import { architectureDiagram } from '../features/design-management/artifacts/architectureSources';
 import { architecturePages } from '../features/design-management/artifacts/architecturePages';
@@ -96,11 +96,12 @@ afterEach(async () => {
 });
 
 async function mount(abstraction = 'detailed', onOuterDoubleClick, options = {}) {
+  const DiagramView = options.scoped ? ScopedDiagram : Diagram;
   const modelRows = options.rows || rows;
   const expectedEdges = options.expectedEdges ?? 2;
   await act(async () => {
     const Wrapper = options.strict ? React.StrictMode : React.Fragment;
-    root.render(<Wrapper><div onDoubleClick={onOuterDoubleClick}><Diagram rows={modelRows} storageKey={options.storageKey || storageKey} architectureMode reviewMode={options.reviewMode} allowLayoutChanges={options.allowLayoutChanges} canvasToolsTarget={options.canvasToolsTarget} architectureAbstraction={abstraction} onNavigateAbstraction={options.onNavigateAbstraction} includeFiles={options.includeFiles} preserveLayoutOnMount={options.preserveLayoutOnMount} cleanOnceKey={options.cleanOnceKey} onCleanApplied={options.onCleanApplied} /></div></Wrapper>);
+    root.render(<Wrapper><div onDoubleClick={onOuterDoubleClick}><DiagramView rows={modelRows} storageKey={options.storageKey || storageKey} architectureMode reviewMode={options.reviewMode} allowLayoutChanges={options.allowLayoutChanges} canvasToolsTarget={options.canvasToolsTarget} architectureAbstraction={abstraction} onNavigateAbstraction={options.onNavigateAbstraction} includeFiles={options.includeFiles} preserveLayoutOnMount={options.preserveLayoutOnMount} cleanOnceKey={options.cleanOnceKey} onCleanApplied={options.onCleanApplied} /></div></Wrapper>);
   });
   // IndexedDB and React Flow dimension observation settle asynchronously.
   for (let attempt = 0; attempt < 30 && host.querySelectorAll('.react-flow__edge-path').length !== expectedEdges; attempt += 1) {
@@ -850,3 +851,30 @@ test('native CSU review mode arranges functions without overlap under Strict Mod
   const positions = absoluteFunctionPositions(), a = positions['paint-a'], b = positions['paint-b'];
   expect(a.x + 240 <= b.x || b.x + 240 <= a.x || a.y + 96 <= b.y || b.y + 96 <= a.y).toBe(true);
 });
+
+test('large architecture opens before React Flow construction and loads only the selected CSCI', async () => {
+  const modelRows = Array.from({length: 1500}, (_, index) => ({
+    ...rows[0], fromNodeId: `bounded-from-${index}`, toNodeId: `bounded-to-${index}`, edgeId: `bounded-edge-${index}`,
+    fromArchitecture: {...architecture('Planning'), csci: index === 1499 ? 'Scoped only' : 'Application'},
+    toArchitecture: {...architecture('Execution'), csci: index === 1499 ? 'Scoped only' : 'Application'},
+  }));
+  await mount('detailed', undefined, {rows: modelRows, expectedEdges: 0, scoped: true});
+  expect(host.querySelector('.react-flow')).toBeNull();
+  for (let attempt = 0; attempt < 20 && !host.textContent.includes('Scoped only'); attempt++) {
+    await act(async () => {await new Promise(resolve => setTimeout(resolve, 10));});
+  }
+  act(() => host.querySelector('[aria-label="Open CSCI Scoped only"]').click());
+  for (let attempt = 0; attempt < 40 && !host.querySelector('.react-flow__edge-path'); attempt++) {
+    await act(async () => {await new Promise(resolve => setTimeout(resolve, 10));});
+  }
+  expect(host.querySelectorAll('.react-flow__edge-path')).toHaveLength(1);
+  expect(host.querySelectorAll('.react-flow__node').length).toBeLessThan(15);
+  expect(host.textContent).toContain('1 of 1 relationships');
+});
+
+ test('small saved diagrams also open at the CSCI overview', async () => {
+  await mount('detailed', undefined, {scoped: true, expectedEdges: 0});
+  expect(host.querySelector('.react-flow')).toBeNull();
+  expect(host.textContent).toContain('Explore your architecture');
+  expect(host.textContent).not.toContain('Browse all relationships');
+ });

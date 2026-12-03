@@ -17,6 +17,7 @@ const suites = [
   'haulageSourceConsistency.test.js',
   'requirementTextPolicy.test.js',
   'sourceBehaviorEvidence.test.js',
+  'stpaEvidenceBatching.test.js',
   'sourceConformanceReview.test.js',
   'generatedSiblingContext.test.js',
   'automaticRationaleCorrection.test.js',

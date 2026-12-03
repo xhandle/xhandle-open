@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Search } from 'lucide-react';
-import { QUICK_SEARCH_COLLECT, filterSearchEntries, tableSearchEntries } from './quickSearchUtils';
+import { QUICK_SEARCH_COLLECT, QUICK_SEARCH_OPEN, filterSearchEntries, tableSearchEntries } from './quickSearchUtils';
 import './quickSearch.css';
 import QuickSearchResults from './QuickSearchResults';
 import { diagramNavigatorGroups, diagramNavigatorRows } from './diagramNavigator';
@@ -41,8 +41,8 @@ export default function QuickSearch() {
   };
   const show = useCallback(() => {
     returnFocus.current = document.activeElement;
-    const collected = tableSearchEntries();
     const asyncProviders = [];
+    const collected = tableSearchEntries(document, asyncProviders);
     window.dispatchEvent(new CustomEvent(QUICK_SEARCH_COLLECT, { detail: { entries: collected, providers: asyncProviders } }));
     setEntries(collected);
     setProviders(asyncProviders); setRemoteEntries([]); setSearchError('');
@@ -51,6 +51,10 @@ export default function QuickSearch() {
     setActive(0);
     setOpen(true);
   }, []);
+  useEffect(() => {
+    window.addEventListener(QUICK_SEARCH_OPEN, show);
+    return () => window.removeEventListener(QUICK_SEARCH_OPEN, show);
+  }, [show]);
   useEffect(() => {
     setRemoteEntries([]); setSearchError('');
     if (!open || !query.trim() || !providers.length) { setSearching(false); return; }
@@ -183,16 +187,16 @@ export default function QuickSearch() {
                   pendingKeyAction.current = { key: event.key, run: () => choose(entry) };
                 }
               }}
-              role="combobox" aria-label={providers.length ? 'Search Design Management' : 'Search current view'} aria-expanded="true"
+              role="combobox" aria-label="Search current view" aria-expanded="true"
               aria-haspopup={browse ? 'tree' : 'listbox'}
               aria-controls="quick-search-results" aria-autocomplete="list"
               aria-activedescendant={results[active] ? `quick-search-result-${active}` : undefined}
-              placeholder={providers.length ? 'Search Design Management…' : 'Search tables and diagram elements…'}
+              placeholder="Search tables, diagrams and artifacts…"
               className="w-full rounded-lg border px-3 py-2 bg-transparent" />
-            <p className="mt-2 text-xs text-gray-500">{providers.length ? 'Search all design folders, artifacts, source assessments and requirements, including other pages and collapsed groups. ' : groups.length ? 'Browse diagram elements or type to search. ← → expand or collapse. ' : 'Search the current view. Table filters and collapsed groups are respected. '}↑ ↓ to navigate; Enter to jump.</p>
+            <p className="mt-2 text-xs text-gray-500">{providers.length ? 'Search across this view, including rows on other pages and collapsed groups. ' : groups.length ? 'Browse diagram elements or type to search. ← → expand or collapse. ' : 'Search the current view. Table filters and collapsed groups are respected. '}↑ ↓ to navigate; Enter to jump.</p>
           </div>
           <div role="status" className="px-4 py-2 text-xs text-gray-500">
-            {searchError || (searching ? 'Searching design content…' : browse ? `Diagram navigator · ${groups.reduce((count, group) => count + group.entries.length, 0)} elements` : !query.trim() ? 'Type to search.' : `${matches.length} matches`)}
+            {searchError || (searching ? 'Searching…' : browse ? `Diagram navigator · ${groups.reduce((count, group) => count + group.entries.length, 0)} elements` : !query.trim() ? 'Type to search.' : `${matches.length} matches`)}
           </div>
           <QuickSearchResults rows={results} active={active} browse={browse} onChoose={choose} resetKey={query} />
         </div>

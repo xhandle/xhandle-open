@@ -7,6 +7,7 @@ import { resolveDiagramDetailRows, diagramDetailLinkTarget } from './diagramDeta
 import useCodeArchitectureQuickSearch from './useCodeArchitectureQuickSearch';
 import useDiagramResizeFit from './useDiagramResizeFit';
 import { functionalGridColumns } from './functionalLayout';
+import BoundedArchitectureDiagram from './BoundedArchitectureDiagram';
 // LiteSummaryDiagramReactFlowGitHub.js — Main diagram component using layout manager
 import React, {
   useMemo,
@@ -1985,6 +1986,7 @@ const DiagramBody = forwardRef(function DiagramBody(
     onOpenFunctionalRow,
     onOpenAssuranceArtifactRow,
     reviewMode = false,
+    scopeSearchOwned = false,
   },
   ref
 ) {
@@ -2653,7 +2655,7 @@ const DiagramBody = forwardRef(function DiagramBody(
     }));
   }, [assuranceArtifactGroups, editModal, editLinkTarget, resolveAssuranceRefs]);
   const { fitView, project, getNodes, getEdges, getViewport, screenToFlowPosition, setCenter, setViewport, viewportInitialized } = useReactFlow();
-  useCodeArchitectureQuickSearch({ hostRef: diagramHostRef, storageKey, getNodes, getEdges,
+  useCodeArchitectureQuickSearch({ hostRef: diagramHostRef, storageKey, getNodes, getEdges, disabled: scopeSearchOwned,
     fitView, screenToFlowPosition, setCenter, setNodes, setEdges, setSelectedNodeIds, setHighlightedEdgeId, minZoom: THEME.canvas.minZoom,
     getNavigatorNodes: onNavigateAbstraction ? () => nodes.filter(node => nodeVisibility.get(node.id)) : undefined,
     revealNode: node => onNavigateAbstraction?.(['subsystem', 'csci', 'csc'].includes(node.data?.groupKind) ? node.data.groupKind : 'detailed'),
@@ -5365,12 +5367,16 @@ useEffect(() => {
   );
 });
 
-export default forwardRef(function LiteSummaryDiagramReactFlow(props, ref) {
+export const ArchitectureCanvas = forwardRef(function ArchitectureCanvas(props, ref) {
   return (
     <ReactFlowProvider>
       <DiagramBody ref={ref} {...props} />
     </ReactFlowProvider>
   );
+});
+
+export default forwardRef(function LiteSummaryDiagramReactFlow(props, ref) {
+  return <BoundedArchitectureDiagram key={props.storageKey} ref={ref} Canvas={ArchitectureCanvas} {...props} />;
 });
 
 /* ================================

@@ -29,12 +29,12 @@ test.each(['STPA','HARA','FHA'])('%s unresolved evidence takes two calls, surviv
  const reviewed=await generateFastHazards({...options,sources:[{...source,reviewedApplicability:'No'}]});
  expect(reviewed[0].applicable).toBe('No');expect(applicabilityRequest).toHaveBeenCalledTimes(5);
 });
-test('evidence follows all compact batches and phrases share one evidence decision without merging different evidence',async()=>{
+test('evidence follows all compact batches and respects a singleton row budget',async()=>{
  const sources=[{...source,evidence:'A'},{...source,id:'HA-2',phrase:'Too early',evidence:'A'},{...source,id:'HA-3',evidence:'B'}];
  const request=jest.fn(async(p,o)=>o.screeningMode==='compact'?missing(p):no(p));
  await screenFastApplicability({method:'STPA',sources,context:{},request,maxBatchRows:1});
- expect(request.mock.calls.map(([,o])=>o.screeningMode)).toEqual(['compact','compact','compact','evidence','evidence']);
- expect(request.mock.calls.slice(3).map(([p])=>rows(p).length)).toEqual([2,1]);
+ expect(request.mock.calls.map(([,o])=>o.screeningMode)).toEqual(['compact','compact','compact','evidence','evidence','evidence']);
+ expect(request.mock.calls.slice(3).map(([p])=>rows(p).length)).toEqual([1,1,1]);
 });
 test('153KB singleton evidence is focused and summarized before the decision, with all requests below 60KB',async()=>{
  const request=jest.fn(async(p,o)=>{

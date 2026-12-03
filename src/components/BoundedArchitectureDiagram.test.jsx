@@ -1,0 +1,71 @@
+import React, {forwardRef, useImperativeHandle} from 'react';
+import {act} from 'react-dom/test-utils';
+import {createRoot} from 'react-dom/client';
+import BoundedArchitectureDiagram from './BoundedArchitectureDiagram';
+const calls = [];
+const focus = jest.fn(() => true);
+const Canvas = forwardRef((props, ref) => {
+  calls.push(props);
+  useImperativeHandle(ref, () => ({focusArchitectureTarget: focus, isReady: () => true}));
+  return <div data-testid="canvas">{props.rows.length} relationships loaded</div>;
+});
+let host, root;
+beforeEach(() => {calls.length = 0;focus.mockReset().mockReturnValue(true);host = document.createElement('div');document.body.append(host);root = createRoot(host);});
+afterEach(() => {act(() => root.unmount());host.remove();});
+const rows = Array.from({length: 2501}, (_, index) => ({fromFunction: `Node ${index}`, toFunction: `Node ${index + 1}`, traceId: `row-${index}`, architecture: {subsystem: 'Synthetic system', csci: `Item ${index % 3}`}}));
+const settle = () => act(async () => {await new Promise(resolve => setTimeout(resolve, 30));});
+const click = label => act(() => {const button = [...host.querySelectorAll('button')].find(item => item.getAttribute('aria-label') === label || item.textContent.trim() === label);button.click();});
+const select = () => click('Open CSCI Item 0');
+
+test('initial large view never mounts a canvas, including persisted detailed abstraction; pages stay bounded', async () => {
+  act(() => root.render(<BoundedArchitectureDiagram Canvas={Canvas} rows={rows} architectureAbstraction="detailed" storageKey="synthetic" />));
+  await settle();expect(calls).toHaveLength(0);
+  select('');await settle();
+  expect(calls.at(-1).rows).toHaveLength(200);
+  expect(calls.at(-1).onUpdateRows).toBeUndefined();expect(calls.at(-1).reviewMode).toBe(true);
+  act(() => host.querySelector('[aria-label="Next diagram page"]').click());
+  expect(calls.at(-1).rows[0].traceId).toBe('row-600');
+  expect(host.textContent).toContain('Page 2 of 5');
+  expect(calls.at(-1).storageKey).not.toBe('synthetic');
+  act(() => host.querySelector('[aria-label="Back to CSCIs"]').click());
+  expect(host.querySelector('[data-testid="canvas"]')).toBeNull();
+});
+
+test('navigation selects the page containing a linked row and then delegates focus', async () => {
+  const ref = React.createRef();
+  act(() => root.render(<BoundedArchitectureDiagram ref={ref} Canvas={Canvas} rows={rows} />));
+  const target = {traceId: 'row-2300', rowIndex: 2300};
+  act(() => {expect(ref.current.focusArchitectureTarget(target)).toBe(false);});
+  await settle();
+  act(() => {expect(ref.current.focusArchitectureTarget(target)).toBe(false);});
+  await settle();
+  expect(calls.at(-1).rows.some(row => row.traceId === target.traceId)).toBe(true);
+  act(() => {expect(ref.current.focusArchitectureTarget(target)).toBe(true);});
+  expect(focus).toHaveBeenCalledWith(target);
+  expect(await ref.current.exportReportImages()).toBeNull();
+});
+
+test('source changes unmount the old page until a fresh scan finishes', async () => {
+  const render = source => act(() => root.render(<BoundedArchitectureDiagram Canvas={Canvas} rows={source} />));
+  render(rows);await settle();select('');await settle();
+  render(rows.slice(1000));
+  expect(host.querySelector('[data-testid="canvas"]')).toBeNull();
+  await settle();expect(calls.at(-1).rows[0].traceId).toBe('row-1002');
+});
+
+test('CSCI cards stay bounded and later scopes are available without a separate search field', async () => {
+  const many = rows.map((row, index) => ({...row, architecture: {csci: `Item ${index}`}}));
+  act(() => root.render(<BoundedArchitectureDiagram Canvas={Canvas} rows={many} />));
+  await settle();expect(host.querySelectorAll('.architecture-explorer__card')).toHaveLength(12);
+  expect(host.querySelector('input')).toBeNull();
+  click('Next CSCIs');expect(host.querySelector('[aria-label="Open CSCI Item 12"]')).toBeTruthy();
+  click('Open CSCI Item 12');await settle();
+  expect(calls.at(-1).rows.map(row => row.traceId)).toEqual(['row-12']);
+});
+
+test('small architectures also start with CSCI selection and never offer an all-scope canvas', async () => {
+  act(() => root.render(<BoundedArchitectureDiagram Canvas={Canvas} rows={rows.slice(0, 3)} />));
+  await settle();expect(calls).toHaveLength(0);
+  expect(host.textContent).not.toContain('Browse all relationships');
+  select();await settle();expect(calls.at(-1).rows.map(row => row.traceId)).toEqual(['row-0']);
+});

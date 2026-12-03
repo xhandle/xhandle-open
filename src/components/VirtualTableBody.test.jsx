@@ -24,7 +24,7 @@ test('retains an active editor while another faraway row is mounted', () => {
   expect(input.value).toBe('Unsaved edit');
 });
 
-test('search finds an unmounted row, centers the matching cell, and tracks filtered contents', () => {
+test('search finds an unmounted row, centers the matching cell, and tracks filtered contents', async () => {
   const { tableSearchEntries } = require('./quickSearchUtils');
   jest.useFakeTimers();
   const rects = jest.spyOn(Element.prototype, 'getClientRects').mockReturnValue([{}]);
@@ -33,10 +33,14 @@ test('search finds an unmounted row, centers the matching cell, and tracks filte
   Element.prototype.scrollIntoView = scroll;
   try {
     render({ searchText: item => item.text });
-    const entries = tableSearchEntries(host);
-    expect(entries).toHaveLength(10000);
+    const providers = [];
+    expect(tableSearchEntries(host, providers)).toHaveLength(0);
+    jest.useRealTimers();
+    const entries = await providers[0]('Function 9999', new AbortController().signal);
+    jest.useFakeTimers();
+    expect(entries).toHaveLength(1);
     expect(host.querySelector('[data-virtual-key="trace-9999"]')).toBeNull();
-    act(() => entries[9999].activate('Function 9999'));
+    act(() => entries[0].activate('Function 9999'));
     act(() => jest.advanceTimersByTime(40));
     const row = host.querySelector('[data-virtual-key="trace-9999"]');
     expect(row).not.toBeNull();
@@ -66,4 +70,25 @@ test('repeated source navigation to the same row acknowledges a fresh request', 
   } finally {
     Element.prototype.scrollIntoView = originalScroll; jest.useRealTimers();
   }
+});
+
+test('200,000-row tables mount a bounded window and search offscreen rows without indexing on open', async () => {
+  const {tableSearchEntries} = require('./quickSearchUtils');
+  const large = Array.from({length: 200000}, (_, index) => ({id: `large-${index}`, text: index === 199999 ? 'Unique last-row marker' : `Function ${index}`}));
+  const searchText = jest.fn(item => item.text);
+  const rects = jest.spyOn(Element.prototype, 'getClientRects').mockReturnValue([{}]);
+  try {
+    render({items: large, searchText});
+    expect(host.querySelectorAll('[data-virtual-key]').length).toBeLessThan(30);
+    const providers = [];expect(tableSearchEntries(host, providers)).toHaveLength(0);
+    expect(searchText).not.toHaveBeenCalled();
+    const results = await providers[0]('Unique last-row marker', new AbortController().signal);
+    expect(results).toHaveLength(1);
+    act(() => results[0].activate('Unique last-row marker'));
+    expect(host.querySelector('[data-virtual-key="large-199999"] input').value).toBe('Unique last-row marker');
+    expect(host.querySelectorAll('[data-virtual-key]').length).toBeLessThan(30);
+    render({items: large.slice(0, 2), searchText});
+    act(() => results[0].activate('Unique last-row marker'));
+    expect(host.querySelector('[data-virtual-key="large-199999"]')).toBeNull();
+  } finally {rects.mockRestore();}
 });

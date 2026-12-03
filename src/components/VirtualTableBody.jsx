@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { registerTableSearchProvider, searchCellText, normalizeSearchText } from './quickSearchUtils';
+import { registerTableSearchProvider, searchCellText, normalizeSearchText, filterSearchEntries } from './quickSearchUtils';
 
 const lowerBound = (offsets, value) => {
   let lo = 0, hi = offsets.length - 1;
@@ -104,10 +104,24 @@ export default function VirtualTableBody({ items, getKey, preparedModel, childre
   useEffect(() => {
     const table = body.current?.closest('table');
     if (!table || !searchText) return;
-    return registerTableSearchProvider(table, () => items.map((item, index) => ({
+    let live = true;
+    const entry = (item, index) => ({
       id: `${label}:${keys[index]}`, kind: 'Table row', label, text: searchText(item),
-      activate(query) { const token = `search:${performance.now()}`; searchJump.current = { token, query }; reveal(keys[index], token); },
-    })));
+      activate(query) { if (!live) return; const token = `search:${performance.now()}`; searchJump.current = { token, query }; reveal(keys[index], token); },
+    });
+    const unregister = registerTableSearchProvider(table, items.length <= 1000 ? () => items.map(entry) : {
+      async search(query, signal) {
+        const matches = [];
+        for (let index = 0; index < items.length && matches.length < 200; index++) {
+          if (!live || signal?.aborted) return [];
+          const candidate = entry(items[index], index);
+          if (filterSearchEntries([candidate], query).length) matches.push(candidate);
+          if ((index + 1) % 512 === 0) await new Promise(resolve => setTimeout(resolve, 0));
+        }
+        return live && !signal?.aborted ? matches : [];
+      },
+    });
+    return () => {live = false;unregister();};
   }, [items, keys, label, searchText, reveal]);
   const start = virtual ? Math.max(0, lowerBound(offsets, viewport.top) - 5) : 0;
   const end = virtual ? Math.min(items.length, lowerBound(offsets, viewport.top + viewport.height) + 7) : items.length;
