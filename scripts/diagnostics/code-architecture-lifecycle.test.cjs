@@ -15,6 +15,7 @@ const names = new Set(['throwIfAborted', 'deriveSystemUnderstanding', 'requestOp
 const functions = [];
 traverse(parse(source, { sourceType:'module', plugins:['jsx'] }), {
   FunctionDeclaration({node}) { if (names.has(node.id?.name)) functions.push(source.slice(node.start, node.end)); },
+  VariableDeclarator({node}) { if (node.id?.name === 'isClaudeProvider') functions.push(`const ${source.slice(node.start, node.end)};`); },
 });
 // Enrichment now lives in shared production data modules. Execute their actual
 // declarations too; keep provider/storage boundaries isolated as before.
@@ -42,7 +43,7 @@ function fixture() {
     codeSourceProvenance:()=>({}),splitRelatedFiles:value=>value?[value]:[],selectSourceFunctionsForRow:()=>[],
     codeSourceIndexKey:(_source,file)=>file,IDB_STORES:{codeIndex:'code_index'},
     localStorage:{getItem:()=>null},idbGet:async()=>null,
-    paceDecompositionRequest:async()=>{},buildAIAuthOpts:headers=>({headers}),
+    standardAnalysisPacer:async()=>{},buildAIAuthOpts:headers=>({headers}),
     sleep:async(_ms,signal)=>{if(signal?.aborted)throw signal.reason;},
     makeCodeArchitectureTraceId:prefix=>prefix,
   };
@@ -90,10 +91,10 @@ test('source evidence cancellation cannot fall through to a legacy storage recor
 });
 test('settings changed while pacing cannot send source using the new provider',async()=>{
   const {context}=fixture();let changed=false,requests=0;
-  context.paceDecompositionRequest=async()=>{changed=true;};
+  context.standardAnalysisPacer=async()=>{changed=true;};
   context.fetch=async()=>{requests++;return {ok:true};};
   const error=Object.assign(new Error('Settings changed'),{code:'SOURCE_RUN_CHANGED'});
-  const guard={check:()=>{if(changed)throw error;}};
+  const guard={settings:{provider:'openai'},check:()=>{if(changed)throw error;}};
   await assert.rejects(context.requestOpenAIProxyWithRetry({prompt:'Synthetic source',runGuard:guard}),{code:'SOURCE_RUN_CHANGED'});
   assert.equal(requests,0);
 });
