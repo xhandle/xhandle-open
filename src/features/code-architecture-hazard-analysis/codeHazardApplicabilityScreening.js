@@ -136,7 +136,7 @@ export async function screenCodeHazardApplicability(input, {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       let receivedResponse = false;
       try {
-        const response = await fetchLLMResponse(`${promptInstructions}\n${formatGovernedHazardPromptContext({ organizationContext })}\nOrganization guidance may clarify terminology but must not replace relationship evidence or establish control authority.\nProject context (background only; ground decisions in each relationship):\n${input.operationalContext || 'Not supplied'}\nRecords:\n${JSON.stringify(records)}`, {}, undefined, '', {signal, maxTokens: 12000, workflow: 'hazard-row-generation'});
+        const response = await fetchLLMResponse(`${promptInstructions}\n${formatGovernedHazardPromptContext({ organizationContext })}\nOrganization guidance may clarify terminology but must not replace relationship evidence or establish control authority.\nProject context (background only; ground decisions in each relationship):\n${input.operationalContext || 'Not supplied'}\nRecords:\n${JSON.stringify(records)}`, {}, undefined, '', {signal, codeArchitectureWorkflow: true, onCapacityStatus: message => onProgress?.({message}), maxTokens: 12000, workflow: 'hazard-row-generation'});
         check(signal);
         receivedResponse = true;
         const raw = text(response).replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');

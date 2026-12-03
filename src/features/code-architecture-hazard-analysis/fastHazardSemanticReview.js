@@ -103,7 +103,7 @@ function growPolicy(policy,snapshot,count,chars) {
 
 // Short verdicts, bounded batches and retries. Never treat an unavailable or
 // malformed review as approval. The caller checkpoints only reviewed assessments.
-export async function reviewFastHazards({method, entries, context, signal, onProgress=()=>{}, onVerdicts=async()=>{}, batchPolicy=createReviewBatchPolicy(), request=(prompt,options)=>fetchLLMResponse(prompt,{},[],'',{workflow:'hazard-semantic-review',signal,...options})}) {
+export async function reviewFastHazards({method, entries, context, signal, onProgress=()=>{}, onVerdicts=async()=>{}, batchPolicy=createReviewBatchPolicy(), request=(prompt,options)=>fetchLLMResponse(prompt,{},[],'',{codeArchitectureWorkflow:true,onCapacityStatus:message=>onProgress(message),workflow:'hazard-semantic-review',signal,...options})}) {
   const findings={},attempts=new Map();
   const fixedChars=semanticReviewPrompt(method,[],context).length;
   const inputLimit=()=>hazardInputLimit(fixedChars,batchPolicy.chars);

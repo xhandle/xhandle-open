@@ -1,7 +1,7 @@
 jest.mock("../../components/backendConfig", () => ({
   backendURL: "https://api.example.test",
   buildAuthOpts: () => ({ headers: {}, credentials: "include" }),
-  buildAIAuthOpts: () => ({ headers: {}, credentials: "include" }),
+  buildAIAuthOpts: jest.fn(() => ({ headers: {}, credentials: "include" })),
 }));
 
 const {
@@ -17,6 +17,7 @@ const {
 describe("code architecture assurance artifact AI helpers", () => {
   afterEach(() => {
     jest.restoreAllMocks();
+    require("../../components/backendConfig").buildAIAuthOpts.mockReturnValue({ headers: {}, credentials: "include" });
   });
 
   it("splits functional and hazard-derived software requirements by provenance", () => {
@@ -391,7 +392,8 @@ describe("code architecture assurance artifact AI helpers", () => {
     expect(rows[0].requirementText).toBe("The software shall ensure that compare nav conditions provides up-to-date and accurate data before using sample trajectories from data with vision-language model rollout.");
   });
 
-  it("derives stronger safety artifacts instead of raw code-symbol requirements", async () => {
+  it.each(['openai', 'claude'])("derives traceable safety artifacts through system, subsystem, and design stages (%s)", async provider => {
+    require("../../components/backendConfig").buildAIAuthOpts.mockReturnValue({ headers: { 'x-ai-provider': provider } });
     global.fetch = jest.fn().mockImplementation((url, options = {}) => {
       const body = JSON.parse(options.body || "{}");
       const payload = JSON.parse(body.messages?.[1]?.content || "{}");

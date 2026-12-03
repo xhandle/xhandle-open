@@ -2,6 +2,7 @@ import { processFunctionalModel, functionalModelIsReady, buildFunctionalModelRow
 import { functionalHierarchyIsReady } from './functionalHierarchy';
 import { createFunctionalRequestRuntime, createValidatedFunctionalCache } from './functionalRequestRuntime';
 import { mapAnalysisWork, serialAnalysisWriter, createAnalysisPacer } from './functionalWorkScheduler';
+import { claudeAnalysisRatePolicy } from '../../lib/claudeAnalysisRatePolicy';
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const evidenceMarker = 'Relationships (descriptions may be excerpts; classify only the supplied evidence): ';
@@ -208,4 +209,51 @@ test('rate pacing reserves separate starts for parallel requests and retries', a
   expect(waits).toEqual([0, 1100, 2200]);
   const controller = new AbortController(); controller.abort();
   await expect(pacer(controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+});
+
+test('only Claude architecture uses adaptive AI dispatch with a six-request ceiling', () => {
+  const fast = { networkConcurrency: 6, logicalConcurrency: 12,
+    requestStartIntervalMs: 0, backendRequestsPerMinute: null, hierarchyBatchSize: 96 };
+  expect(claudeAnalysisRatePolicy('claude')).toEqual(fast);
+  expect(claudeAnalysisRatePolicy('anthropic')).toEqual(fast);
+  for (const provider of ['openai', 'gemini', '', undefined]) {
+    expect(claudeAnalysisRatePolicy(provider)).toEqual({ networkConcurrency: 4,
+      logicalConcurrency: 8, requestStartIntervalMs: 1100, backendRequestsPerMinute: 60, hierarchyBatchSize: 24 });
+  }
+});
+
+test('Claude runtime fills six AI slots and aborts queued work', async () => {
+  const policy = claudeAnalysisRatePolicy('claude'), controller = new AbortController();
+  let active = 0, peak = 0; const releases = [];
+  const runtime = createFunctionalRequestRuntime({ concurrency: policy.networkConcurrency,
+    logicalConcurrency: policy.logicalConcurrency, signal: controller.signal,
+    request: async prompt => {
+      active++; peak = Math.max(peak, active);
+      await new Promise(resolve => releases.push(resolve));
+      active--; return prompt;
+    } });
+  const tasks = Array.from({ length: 120 }, (_, i) => runtime(`synthetic-${i}`, controller.signal));
+  const settled = Promise.allSettled(tasks);
+  await delay(10);
+  expect(active).toBe(6); expect(peak).toBe(6); expect(runtime.logicalConcurrency).toBe(12);
+  controller.abort(); releases.forEach(resolve => resolve());
+  expect((await settled).every(result => result.status === 'rejected')).toBe(true);
+  expect(active).toBe(0); runtime.close();
+});
+
+test('Claude bounded scheduling retains exact baseline synthetic functional output', async () => {
+  const rows = fixtures(120), baseline = await run(rows, reply);
+  const policy = claudeAnalysisRatePolicy('claude');
+  const request = jest.fn(reply);
+  const runtime = createFunctionalRequestRuntime({ request, concurrency: policy.networkConcurrency,
+    logicalConcurrency: policy.logicalConcurrency, hierarchyBatchSize: policy.hierarchyBatchSize });
+  try {
+    const result = await processFunctionalModel(rows, { request: runtime, concurrency: runtime.logicalConcurrency });
+    expect(result).toEqual(baseline);
+    expect(buildFunctionalModelRows(result)).toEqual(buildFunctionalModelRows(baseline));
+    expect(functionalModelIsReady(result) && functionalHierarchyIsReady(result)).toBe(true);
+    const hierarchyCalls = request.mock.calls.filter(([prompt]) => prompt.includes('Functional hierarchy input:'));
+    expect(Math.max(...hierarchyCalls.map(([prompt]) => JSON.parse(prompt.split('Functional hierarchy input:')[1]).functions.length))).toBe(96);
+    expect(hierarchyCalls[0][2].maxTokens).toBe(28000);
+  } finally { runtime.close(); }
 });

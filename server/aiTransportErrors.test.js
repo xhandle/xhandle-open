@@ -33,18 +33,27 @@ test('chat route returns a structured offline error and handles a subsequent req
     resolveAIConfigForRequest: async () => ({ provider: 'claude', apiKey: 'fixture', model: 'fixture' }),
     resolveAIRequestEffort: () => null, createAIRequestMetrics: () => ({ addOutput() {}, markProviderStarted() {}, finish() {} }),
     normalizeAIProvider: x => x, logger: { error() {} },
-    callClaudeChat: async () => { if (failure) throw failure; return { choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] }; },
+    isClaudeArchitectureWorkflow: require('../src/lib/claudeArchitectureWorkflows').isClaudeArchitectureWorkflow,
+    forwardClaudeRateLimitHeaders: require('../src/lib/claudeRateLimitHeaders').forwardClaudeRateLimitHeaders,
+    callClaudeChat: async ({onResponse}) => { if (failure) throw failure; onResponse?.({'anthropic-ratelimit-requests-remaining':'42','x-api-key':'synthetic-not-a-key'}); return { choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] }; },
   };
   vm.createContext(context); vm.runInContext(source.slice(fn.start, fn.end), context);
   const run = vm.runInContext(`(${source.slice(handler.start, handler.end)})`, context);
-  const send = async () => {
-    const result = { status: 200 };
-    const response = { set() {}, status(code) { result.status = code; return this; }, json(body) { result.body = body; }, headersSent: false };
-    await run({ body: { prompt: 'fixture' }, header: () => 'claude' }, response);
+  const send = async (architecture = false, workflow = 'code-architecture-functional-decomposition') => {
+    const result = { status: 200, headers:{} };
+    const response = { locals: architecture ? {architectureAIConfig:{provider:'claude',apiKey:'fixture',model:'fixture'}} : {}, setHeader(key,value){result.headers[key]=value;}, set() {}, status(code) { result.status = code; return this; }, json(body) { result.body = body; }, headersSent: false };
+    await run({ body: { prompt: 'fixture', ...(architecture ? {xhandleWorkflow:workflow} : {}) }, header: () => 'claude' }, response);
     return result;
   };
   const offline = await send();
   assert.equal(offline.status, 503); assert.equal(offline.body.code, 'AI_PROVIDER_UNAVAILABLE');
   failure = null;
-  assert.equal((await send()).status, 200); assert.equal(disposed, 2);
+  const ordinary = await send(); assert.equal(ordinary.status, 200); assert.deepEqual(ordinary.headers, {}); assert.equal(disposed, 2);
+  const adaptive = await send(true); assert.equal(adaptive.headers['anthropic-ratelimit-requests-remaining'], '42');
+  assert.equal(adaptive.headers['x-api-key'], undefined);
+  for (const workflow of ['code-architecture-assurance', 'code-architecture-hazard-analysis']) {
+    assert.equal((await send(true, workflow)).headers['anthropic-ratelimit-requests-remaining'], '42');
+  }
+  failure = Object.assign(new Error('Synthetic throttling'), {response:{status:429,headers:{'retry-after':'120'},data:{error:{message:'Synthetic throttling'}}}});
+  const throttled = await send(true); assert.equal(throttled.status, 429); assert.equal(throttled.headers['retry-after'], '120');
 });

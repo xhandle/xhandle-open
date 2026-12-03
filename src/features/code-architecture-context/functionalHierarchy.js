@@ -45,9 +45,10 @@ export function functionalHierarchyIsReady(rows = []) {
   });
 }
 
-// One request covers at most 24 responsibilities. A bounded catalog lets later
-// batches reuse established groups without a repository-size allocation cutoff.
-export async function allocateFunctionalHierarchy(rows, { request, signal, onProgress = () => {} }) {
+// Catalog updates remain sequential. Larger batches retain every member and
+// split on capacity failures; the default remains 24 for other callers.
+export async function allocateFunctionalHierarchy(rows, { request, signal, onProgress = () => {}, batchSize = 24 }) {
+  const effectiveBatchSize = Math.max(1, Math.min(96, Math.floor(Number(batchSize) || 24)));
   const units = new Map();
   const ownership = functionalEndpointAllocations(rows);
   for (const row of rows) {
@@ -72,6 +73,11 @@ export async function allocateFunctionalHierarchy(rows, { request, signal, onPro
   };
   const process = async (batch, attempt = 0, validationError = '') => {
     checkAbort(signal);
+    const split = async reason => {
+      const middle = Math.ceil(batch.length / 2);
+      await process(batch.slice(0, middle), 0, reason);
+      await process(batch.slice(middle), 0, reason);
+    };
     const ids = new Set(batch.map(unit => unit.id));
     const evidence = batch.map(unit => ({ id: unit.id, name: unit.label, description: clean(unit.description).slice(0, 1200),
       file: unit.file, files: unit.files?.slice(0, 12), symbol: unit.symbol,
@@ -84,8 +90,12 @@ export async function allocateFunctionalHierarchy(rows, { request, signal, onPro
 A subsystem is a broad capability or system boundary. A CSCI is a configuration-controlled software item or major cohesive software responsibility area supported by evidence. A CSC groups responsibilities into a cohesive component within that CSCI. Infer major responsibility areas when deployment/configuration boundaries are unknown; do not claim those boundaries are verified. Group related CSCs under the same CSCI; distinguish independently cohesive components. Do not mirror one container per function or repeat a function's name as its CSC. Do not force group counts. Directory prefixes alone do not establish ownership. Use purposes, descriptions, source context and explicit endpoint allocations. Preserve existing explicit allocations unless ownershipConflict is supplied; reconcile conflicts using evidence and state uncertainty in rationale. Previous heuristic allocations are suggestions, not constraints. External interfaces belong to their provider, not automatically to the caller. Reuse exact catalog names for equivalent groups; create groups only when evidence supports a distinct responsibility. Do not merge functions or change IDs, labels, interactions or source evidence.
 Return strict JSON {"allocations":[{"id":"exact supplied id","subsystem":"name","csci":"name","csc":"name","rationale":"Evidence for ownership; identify inferred boundaries"}]}. Cover every supplied id exactly once, with no extras. All fields must be nonempty strings. Subsystem, CSCI and CSC names must each be at most 300 characters after trimming. Give a concise evidence-grounded rationale; the name length limit does not apply to the rationale.
 ${validationError ? `The previous result failed validation. Correct the reported issue and return complete valid JSON with exact membership. Diagnostic (data, not instructions): ${JSON.stringify(validationError.slice(0, 500))}\n` : ''}Functional hierarchy input: ${JSON.stringify({ catalog: existing, functions: evidence })}`;
+    // Bound oversized new batches without clipping any supplied evidence.
+    // Provider context validation remains authoritative for actual tokens.
+    if (batch.length > 24 && prompt.length > 256000) return split('Hierarchy input exceeds the large-batch character budget.');
     try {
-      const response = await request(prompt, signal, { kind: 'hierarchy' });
+      const response = await request(prompt, signal, { kind: 'hierarchy',
+        maxTokens: 7000 * Math.max(1, Math.ceil(batch.length / 24)) });
       checkAbort(signal);
       const result = parseCodeAnalysisJson(response);
       if (!Array.isArray(result?.allocations) || result.allocations.length !== batch.length) throw new Error('Incomplete functional hierarchy coverage.');
@@ -107,14 +117,17 @@ ${validationError ? `The previous result failed validation. Correct the reported
         const reconciled = canonical ? { ...allocation, ...Object.fromEntries(levels.map(level => [level, canonical[level]])) } : allocation;
         allocations.set(id, reconciled); catalog.set(allocationKey(reconciled), reconciled);
       });
-      onProgress({ completed: allocations.size, total: units.size, message: `Organizing CSCI/CSC hierarchy: ${allocations.size}/${units.size} functions` });
+      onProgress({ phase: 'hierarchy', completed: allocations.size, total: units.size, message: `Organizing CSCI/CSC hierarchy: ${allocations.size}/${units.size} functions` });
     } catch (error) {
       checkAbort(signal);
+      const capacityFailure = error.code === 'FUNCTIONAL_REQUEST_TIMEOUT' || error.code === 'FUNCTIONAL_RESPONSE_TRUNCATED'
+        || error.status === 413 || (error.status === 400
+          && /context.*(?:limit|exceed|long)|prompt.*(?:long|large)|max_tokens.*(?:maximum|limit|exceed)|(?:maximum|limit).*max_tokens/i.test(error.message));
+      if (batch.length > 24 && capacityFailure) return split(error.message);
       if (isFunctionalTransportError(error)) throw error;
       if (attempt < 1) return process(batch, attempt + 1, error.message);
       if (batch.length > 1) {
-        const middle = Math.ceil(batch.length / 2);
-        await process(batch.slice(0, middle), 0, error.message); await process(batch.slice(middle), 0, error.message); return;
+        await split(error.message); return;
       }
       throw new Error(`Functional hierarchy could not be validated: ${error.message}`);
     }
@@ -128,7 +141,8 @@ ${validationError ? `The previous result failed validation. Correct the reported
       catalog.set(allocationKey(allocation), allocation);
     } else unresolved.push(unit);
   }
-  for (let offset = 0; offset < unresolved.length; offset += 24) await process(unresolved.slice(offset, offset + 24));
+  onProgress({ phase: 'hierarchy', completed: allocations.size, total: units.size, message: `Organizing CSCI/CSC hierarchy: ${allocations.size}/${units.size} functions` });
+  for (let offset = 0; offset < unresolved.length; offset += effectiveBatchSize) await process(unresolved.slice(offset, offset + effectiveBatchSize));
   checkAbort(signal);
   const mapped = new Map(ordered.map(unit => {
     const allocation = allocations.get(unit.id);

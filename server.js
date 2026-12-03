@@ -1,3 +1,4 @@
+const { CLAUDE_RATE_LIMIT_HEADERS, forwardClaudeRateLimitHeaders } = require('./src/lib/claudeRateLimitHeaders');
 /**
  * xHandle: backend API entrypoint.
  * This file boots the Express-based backend used by xHandle for LLM proxying, document ingestion, licensing, lightweight persistence, and external integration helpers.
@@ -17,6 +18,8 @@ const mammoth = require("mammoth");
 const fs = require("fs");
 const path = require("path");
 const rateLimit = require("express-rate-limit");
+const { isClaudeArchitectureWorkflow } = require("./src/lib/claudeArchitectureWorkflows");
+const { createClaudeArchitectureLimiter } = require("./server/claudeArchitectureRateLimit");
 const { OpenAI } = require("openai");
 const { logger } = require("./server/logger");
 const {
@@ -94,6 +97,7 @@ const corsOptions = {
   methods: ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"],
   allowedHeaders: CORS_ALLOWED_HEADERS,
   exposedHeaders: [
+    ...CLAUDE_RATE_LIMIT_HEADERS,
     "X-AI-Request-Timeout-Ms",
     "X-AI-Provider-Used",
     "X-AI-Model-Used",
@@ -500,6 +504,9 @@ const llmLimiter = rateLimit({
   max: 60,
   standardHeaders: true,
   legacyHeaders: false,
+});
+const architectureChatLimiter = createClaudeArchitectureLimiter({
+  generalLimiter: llmLimiter, resolveConfig: resolveAIConfigForRequest,
 });
 
 /* ----------------------------- OpenAI Realtime: ephemeral WebRTC session ----------------------------- */
@@ -1514,7 +1521,7 @@ function logProviderCompatibilityRetry({ model: retryModel, attempt, removed, ad
     + "; added: " + (added.join(", ") || "none") + ".");
 }
 
-async function callClaudeChat({ apiKey, body, messages, model, signal }) {
+async function callClaudeChat({ apiKey, body, messages, model, signal, onResponse = () => {} }) {
   const { system, conversation } = splitSystemMessages(messages);
   let payload = buildClaudeRequestPayload({ body, model, system, conversation });
   let resp, attempt = 0;
@@ -1534,6 +1541,7 @@ async function callClaudeChat({ apiKey, body, messages, model, signal }) {
       payload,
       logProviderCompatibilityRetry,
     );
+    onResponse(resp.headers);
     const recovery = claudeRecoveryPayload(payload, { body, attempt, finishReason: anthropicStopReasonToOpenAI(resp.data?.stop_reason), hasText: !!claudeResponseText(resp.data).trim() });
     if (!recovery) break;
     payload = recovery; attempt++;
@@ -2331,7 +2339,7 @@ app.post("/api/audio/speech", llmLimiter, async (req, res) => {
 });
 
 /* ----------------------------- Secure AI chat proxy ----------------------------- */
-app.post(["/api/chat", "/api/chatgpt", "/chat"], llmLimiter, async (req, res) => {
+app.post(["/api/chat", "/api/chatgpt", "/chat"], architectureChatLimiter, async (req, res) => {
   const requestCancellation = createRequestCancellation(req, res, {
     timeoutMs: AI_PROVIDER_LONG_REQUEST_TIMEOUT_MS,
   });
@@ -2339,7 +2347,7 @@ app.post(["/api/chat", "/api/chatgpt", "/chat"], llmLimiter, async (req, res) =>
   const routeStartedAt=Date.now();
   let heartbeat;
   try {
-    const resolved = await resolveAIConfigForRequest(req);
+    const resolved = res.locals?.architectureAIConfig || await resolveAIConfigForRequest(req);
     if (!resolved?.apiKey || !resolved?.provider) {
       return res.status(401).json({
         error: "No AI provider key available. Save a local AI provider key in Settings before running AI workflows.",
@@ -2404,6 +2412,7 @@ app.post(["/api/chat", "/api/chatgpt", "/chat"], llmLimiter, async (req, res) =>
         return;
       }
       const resp = await callClaudeChat({
+        onResponse: headers => { if (isClaudeArchitectureWorkflow(body)) forwardClaudeRateLimitHeaders(res, headers); },
         apiKey: resolved.apiKey,
         body: { temperature: 0.2, ...body },
         messages,
@@ -2520,6 +2529,7 @@ app.post(["/api/chat", "/api/chatgpt", "/chat"], llmLimiter, async (req, res) =>
       errorCode: extracted.status || 500,
     });
     logger.error("AI proxy error:", extracted.details || extracted.message);
+    if (res.locals?.architectureAIConfig?.provider === 'claude' && isClaudeArchitectureWorkflow(req.body)) forwardClaudeRateLimitHeaders(res, err.response?.headers);
     if (!res.headersSent) {
       res.status(extracted.status || 500).json({
         error: extracted.message || "LLM request failed",

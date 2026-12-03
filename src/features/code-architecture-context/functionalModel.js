@@ -144,7 +144,8 @@ export async function processFunctionalModel(rows, { request, signal, onProgress
   try {
     const model = functionalModelIsReady(rows) && !functionalHierarchyIsReady(rows) ? rows : await processFunctionalModelCore(rows, { request, signal: controller.signal, onProgress,
       concurrency: Math.max(1, Math.min(request.logicalConcurrency || 4, Math.floor(Number(concurrency) || 4))), stop });
-    return await allocateFunctionalHierarchy(model, { request, signal: controller.signal, onProgress });
+    return await allocateFunctionalHierarchy(model, { request, signal: controller.signal, onProgress,
+      batchSize: request.hierarchyBatchSize || 24 });
   } finally {
     stop();
     signal?.removeEventListener('abort', stop);

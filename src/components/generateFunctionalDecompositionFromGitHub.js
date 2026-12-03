@@ -1,3 +1,5 @@
+import { getClaudeWorkflowDispatcher } from '../features/code-architecture-context/claudeWorkflowDispatch';
+import { claudeRetryAfterMs } from '../features/code-architecture-context/claudeAdaptiveDispatch';
 import { enrichCodeEvidenceRows } from '../features/code-architecture-context/codeEvidenceEnrichment';
 import { mapFinalizationBatches } from '../features/code-architecture-context/finalizationBatches';
 import { APPEND_INTEGRATION_VERSION, integrationFileDescriptor, discoverAppendIntegration } from '../features/code-architecture-context/appendIntegration';
@@ -8,6 +10,7 @@ import { currentArchitectureSample } from '../features/collaborator-performance/
 import { extractCppSourceFunctions } from "../features/code-architecture-context/cppSourceFunctions";
 import { FUNCTIONAL_RETRY_STATUSES, backendConnectionError, functionalHttpError, withFunctionalConnectivityRecovery, probeFunctionalConnectivity } from "../features/code-architecture-context/functionalTransportRecovery";
 import { mapAnalysisWork, serialAnalysisWriter, createAnalysisPacer } from '../features/code-architecture-context/functionalWorkScheduler';
+import { claudeAnalysisRatePolicy } from '../lib/claudeAnalysisRatePolicy';
 import { functionalHierarchyIsReady } from '../features/code-architecture-context/functionalHierarchy';
 import { createFunctionalRequestRuntime, createValidatedFunctionalCache } from '../features/code-architecture-context/functionalRequestRuntime';
 import { SHOW_TABLE_REVIEW_COLUMNS } from "./tablePresentation";
@@ -1918,83 +1921,78 @@ function sleep(ms, signal = null) {
   return waitForAnalysisRetry(ms, signal);
 }
 
-const paceDecompositionRequest = createAnalysisPacer();
+const standardAnalysisPacer = createAnalysisPacer();
+const isClaudeProvider = provider => /^(claude|anthropic)$/i.test(String(provider || ''));
 
-async function requestOpenAIProxyWithRetry({ prompt, bearer, label, attempts = 3, signal = null, runGuard, maxTokens = FUNCTIONAL_OUTPUT_TOKENS, jsonMode = false, onAttempt }) {
+async function requestOpenAIProxyWithRetry({ prompt, bearer, label, attempts = 3, signal = null, runGuard, maxTokens = FUNCTIONAL_OUTPUT_TOKENS, jsonMode = false, onAttempt, onCapacityStatus }) {
+  const settings = runGuard?.settings || settingsFromAuth(buildAIAuthOpts());
+  const adaptive = isClaudeProvider(settings.provider);
+  const dispatcher = adaptive ? getClaudeWorkflowDispatcher(settings.provider) : null;
   let lastError = null;
-  for (let attempt = 1; attempt <= attempts; attempt++) {
-    throwIfAborted(signal);
-    runGuard?.check();
+  for (let attempt = 1; ; attempt++) {
+    throwIfAborted(signal); runGuard?.check();
     const queuedAt = performance.now();
-    await paceDecompositionRequest(signal);
-    // Settings may change while this request waits for its reserved start.
-    // Check again before constructing headers or sending source to a provider.
-    throwIfAborted(signal);
-    runGuard?.check();
-    onAttempt?.({ queueMs: performance.now() - queuedAt });
-    let response;
-    try {
-      response = await fetch(`${backendURL}/api/chat`, {
+    if (!adaptive) await standardAnalysisPacer(signal);
+    const perform = async requestSignal => {
+      throwIfAborted(requestSignal); runGuard?.check();
+      onAttempt?.({ queueMs: performance.now() - queuedAt });
+      const response = await fetch(`${backendURL}/api/chat`, {
         method: "POST",
-        ...buildAIAuthOpts({
-          "Content-Type": "application/json",
-          "x-account-id": ACCOUNT_ID,
-          ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
-        }),
-        body: JSON.stringify({
-          prompt,
-          model: BULK_ANALYSIS_MODEL,
-          temperature: 0.2,
-          max_tokens: maxTokens,
+        ...buildAIAuthOpts({ "Content-Type": "application/json", "x-account-id": ACCOUNT_ID,
+          ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}) }),
+        body: JSON.stringify({ prompt, model: BULK_ANALYSIS_MODEL, temperature: 0.2, max_tokens: maxTokens,
           ...(jsonMode ? { response_format: { type: "json_object" } } : {}),
-          xhandleModelLocked: true,
-          xhandleWorkflow: "code-architecture-functional-decomposition",
-        }),
-        signal,
+          xhandleModelLocked: true, xhandleWorkflow: "code-architecture-functional-decomposition" }),
+        signal: requestSignal,
       });
-    } catch (error) {
-      lastError = error;
-      if (signal?.aborted) throw new Error(signal.reason?.message || signal.reason || `${label} timed out.`);
-      if (attempt >= attempts) throw backendConnectionError(error);
-      console.info(`${label} network error; retrying (${attempt + 1}/${attempts}).`, error);
-      await sleep(600 * attempt, signal);
-      continue;
-    }
-
-    if (response.ok) { runGuard?.observe(response); return response; }
-
-    let detail = "", errorPayload = {};
+      if (response.ok) {
+        let payload;
+        try { payload = await response.json(); }
+        catch (error) { if (error instanceof SyntaxError) throw incompleteResponse("The model returned an invalid JSON response."); if (error instanceof TypeError) throw backendConnectionError(error); throw error; }
+        return { response, payload };
+      }
+      let detail = '', payload = {};
+      try { detail = await response.text(); try { payload = JSON.parse(detail); } catch {} }
+      catch (error) { if (error instanceof TypeError) throw backendConnectionError(error); }
+      return { response, payload, detail };
+    };
+    let result;
     try {
-      const text = await response.clone().text();
-      detail = text.slice(0, 240);
-      try { errorPayload = JSON.parse(text); } catch {}
-    } catch (error) { if (error instanceof TypeError) throw backendConnectionError(error); }
-
-
-    lastError = functionalHttpError(response.status, detail, errorPayload);
-    lastError.message = `${label} ${lastError.message}`;
-    lastError.retryAfterMs = retryAfterMilliseconds(response.headers.get("Retry-After"));
-    if (lastError.connectivity) throw lastError;
-    if (!AI_RETRY_STATUSES.has(response.status) || attempt >= attempts) {
-      throw lastError;
+      // Queue admission is outside the network deadline, including quota waits.
+      // Hold the transport slot until the JSON response body is consumed.
+      result = adaptive
+        ? await dispatcher({ prompt, maxTokens, signal, onStatus: onCapacityStatus }, () => withAnalysisRequestDeadline(perform, signal))
+        : await perform(signal);
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+      lastError = error;
+      if (signal?.aborted) throw signal.reason || error;
+      if (attempt >= attempts) throw backendConnectionError(error);
+      await sleep(600 * attempt, signal); continue;
     }
-
-    console.info(`${label} transient HTTP ${response.status}; retrying (${attempt + 1}/${attempts}).`);
-    await sleep(Math.max(700 * attempt, Math.min(60000, lastError.retryAfterMs || 0)), signal);
+    const { response, payload, detail } = result;
+    if (response.ok) { runGuard?.observe(response); return result; }
+    lastError = functionalHttpError(response.status, detail.slice(0, 240), payload);
+    lastError.message = `${label} ${lastError.message}`;
+    lastError.retryAfterMs = adaptive ? claudeRetryAfterMs(response.headers.get('Retry-After')) : retryAfterMilliseconds(response.headers.get('Retry-After'));
+    if (lastError.connectivity) throw lastError;
+    const retryLimit = adaptive && response.status === 429 ? Math.max(attempts, 3) : attempts;
+    if (!AI_RETRY_STATUSES.has(response.status) || attempt >= retryLimit) throw lastError;
+    // Claude cooldown is shared across every queued request and is honored by
+    // the next admission. Other providers retain their original retry pacing.
+    if (!adaptive) await sleep(Math.max(700 * attempt, Math.min(60000, lastError.retryAfterMs || 0)), signal);
   }
-  throw lastError || new Error(`${label} failed`);
 }
 
 async function requestOpenAIProxyJsonWithMetrics({ metricsRun = null, ...params }) {
   const totalStartedAt = performance.now();
-  try { return await withFunctionalConnectivityRecovery(() => withAnalysisRequestDeadline(async requestSignal => {
+  const guard = params.runGuard || (metricsRun ? analysisRunGuards.get(metricsRun) : null);
+  const adaptive = isClaudeProvider(guard?.settings?.provider || settingsFromAuth(buildAIAuthOpts()).provider);
+  const operation = async requestSignal => {
     const startedAt = performance.now();
-    const response = await requestOpenAIProxyWithRetry({ ...params, onAttempt: ({ queueMs }) => {
+    const { payload } = await requestOpenAIProxyWithRetry({ ...params, onCapacityStatus: message => analysisRecoveryReporters.get(metricsRun)?.(message), onAttempt: ({ queueMs }) => {
       if (metricsRun) { metricsRun.requestAttempts = (metricsRun.requestAttempts || 0) + 1; metricsRun.requestQueueMs = (metricsRun.requestQueueMs || 0) + queueMs; }
     }, signal: requestSignal, runGuard: params.runGuard || (metricsRun ? analysisRunGuards.get(metricsRun) : null) });
-    let payload;
-    try { payload = await response.json(); }
-    catch (error) { if (error instanceof SyntaxError) throw incompleteResponse("The model returned an invalid JSON response."); if (error instanceof TypeError) throw backendConnectionError(error); throw error; }
     const result = extractAITextFromPayload(payload);
     recordFunctionalDecompositionAiCall(metricsRun, {
       label: params.label,
@@ -2005,7 +2003,8 @@ async function requestOpenAIProxyJsonWithMetrics({ metricsRun = null, ...params 
     });
     if (payload?.choices?.some(choice => choice.finish_reason === "length") || payload?.finish_reason === "length") throw incompleteResponse("The AI response exceeded its output capacity.", "FUNCTIONAL_RESPONSE_TRUNCATED");
     return { ...payload, result };
-  }, params.signal), { signal: params.signal, probeConnectivity: signal => probeFunctionalConnectivity(`${backendURL}/api/health`, { signal }), onStatus: message => {
+  };
+  try { return await withFunctionalConnectivityRecovery(() => adaptive ? operation(params.signal) : withAnalysisRequestDeadline(operation, params.signal), { signal: params.signal, probeConnectivity: signal => probeFunctionalConnectivity(`${backendURL}/api/health`, { signal }), onStatus: message => {
     const report = analysisRecoveryReporters.get(metricsRun);
     if (!params.signal?.aborted) report?.(message);
   } });
@@ -2035,15 +2034,20 @@ async function processResumableFunctionalModel(rows, { scope, bearer, metricsRun
   const cache = createValidatedFunctionalCache({ scope, revision, settings: guard.settings,
     read: key => { guard.check(); return freshGeneration ? null : idbGet(IDB_STORES.cba, key); },
     write: (key, value) => { guard.check(); return idbPut(IDB_STORES.cba, key, value); }, onEvent });
+  const ratePolicy = claudeAnalysisRatePolicy(guard.settings.provider || guard.actual?.provider);
   const request = createFunctionalRequestRuntime({ cache, signal: options.signal, onEvent,
+    concurrency: ratePolicy.networkConcurrency, logicalConcurrency: ratePolicy.logicalConcurrency,
+    hierarchyBatchSize: ratePolicy.hierarchyBatchSize,
     request: async (prompt, signal, meta) => {
       guard.check();
       return (await requestOpenAIProxyJsonWithMetrics({ prompt, bearer, signal, metricsRun,
-        runGuard: guard, label: `Functional ${meta?.kind || 'processing'}`, maxTokens: 7000, jsonMode: true })).result;
+        runGuard: guard, label: `Functional ${meta?.kind || 'processing'}`,
+        maxTokens: meta?.kind === 'hierarchy' && ratePolicy.hierarchyBatchSize > 24 ? meta.maxTokens || 7000 : 7000,
+        jsonMode: true })).result;
     } });
   try {
     guard.check();
-    const result = await processFunctionalModel(rows, { ...options, concurrency: 32, request });
+    const result = await processFunctionalModel(rows, { ...options, concurrency: request.logicalConcurrency, request });
     guard.check();
     return result;
   } finally { request.close(); }

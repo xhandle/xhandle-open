@@ -542,7 +542,7 @@ export function buildArchitectureLayout(elkNodes, { colorSystemElements = false,
     csciGap: 96,
   };
 
-  const edgeIndex = indexCsuEdges(edges);
+  const edgeIndex = preservePositions ? null : indexCsuEdges(edges);
   const root = new Map();
   const fallback = {
     subsystem: 'Application Subsystem',
@@ -748,19 +748,18 @@ export function buildArchitectureLayout(elkNodes, { colorSystemElements = false,
               x: dims.csuPad + col * (THEME.node.w + dims.nodeGapX),
               y: dims.csuTop + row * (THEME.node.h + dims.nodeGapY),
             };
-            const absolutePosition = {
-              x: subsystem.x + csciPos.x + cscPos.x + csuPos.x + relativePosition.x,
-              y: subsystem.y + csciPos.y + cscPos.y + csuPos.y + relativePosition.y,
-            };
+            if (!preservePositions) absoluteNodes.push({
+              ...node,
+              position: {
+                x: subsystem.x + csciPos.x + cscPos.x + csuPos.x + relativePosition.x,
+                y: subsystem.y + csciPos.y + cscPos.y + csuPos.y + relativePosition.y,
+              },
+            });
             childNodes.push({
               ...node,
               parentNode: functionalPresentation ? cscId : csuId,
               extent: 'parent',
               position: functionalPresentation ? { x: csuPos.x + relativePosition.x, y: csuPos.y + relativePosition.y } : relativePosition,
-            });
-            absoluteNodes.push({
-              ...node,
-              position: absolutePosition,
             });
           });
         }
@@ -783,13 +782,19 @@ export function buildArchitectureLayout(elkNodes, { colorSystemElements = false,
       childrenByParent.set(node.parentNode, children);
     });
     for (const box of [...subsystemBoxes, ...csciBoxes, ...cscBoxes, ...csuBoxes].reverse()) {
-      const children = (childrenByParent.get(box.id) || []).map(id => bounds.get(id)).filter(Boolean);
-      if (!children.length) continue;
-      const x = Math.min(...children.map(child => child.x)) - 20;
-      const y = Math.min(...children.map(child => child.y)) - 50;
-      bounds.set(box.id, { x, y,
-        width: Math.max(...children.map(child => child.x + child.width)) - x + 20,
-        height: Math.max(...children.map(child => child.y + child.height)) - y + 20 });
+      let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+      for (const id of childrenByParent.get(box.id) || []) {
+        const child = bounds.get(id);
+        if (!child) continue;
+        left = Math.min(left, child.x);
+        top = Math.min(top, child.y);
+        right = Math.max(right, child.x + child.width);
+        bottom = Math.max(bottom, child.y + child.height);
+      }
+      if (left === Infinity) continue;
+      const x = left - 20;
+      const y = top - 50;
+      bounds.set(box.id, { x, y, width: right - x + 20, height: bottom - y + 20 });
     }
     return { absoluteNodes: elkNodes, groupedNodes: groupedNodes.map(node => {
       const bound = bounds.get(node.id);
@@ -1538,15 +1543,24 @@ function buildArchitectureAggregateEdges({
     if (!visibleIds.has(source) || !visibleIds.has(target)) return;
 
     const pairId = `aggregate:${level}:${source}->${target}`;
-    const previous = edgeMap.get(pairId);
-    const count = (previous?.data?.count || 0) + 1;
-    const labels = Array.from(
-      new Set([...(previous?.data?.labels || []), row.controlAction].filter(Boolean))
-    ).slice(0, 3);
+    let group = edgeMap.get(pairId);
+    if (!group) {
+      group = { source, target, rowRefs: [], labels: [] };
+      edgeMap.set(pairId, group);
+    }
+    // Keep every reference in input order without copying the growing list.
+    group.rowRefs.push(row.rowRef || `Row ${rowIndex + 1}`);
+    if (row.controlAction && group.labels.length < 3 && !group.labels.includes(row.controlAction)) {
+      group.labels.push(row.controlAction);
+    }
+  });
+
+  return Array.from(edgeMap, ([pairId, { source, target, rowRefs, labels }]) => {
+    const count = rowRefs.length;
     const isHighlighted = highlightedEdgeId === pairId;
     const handles = aggregateHandlesFor(source, target, visibleNodesById);
 
-    edgeMap.set(pairId, {
+    return {
       id: pairId,
       source,
       target,
@@ -1559,7 +1573,7 @@ function buildArchitectureAggregateEdges({
         : count > 1 ? String(count) : '',
       data: {
         count,
-        rowRefs: [...(previous?.data?.rowRefs || []), row.rowRef || `Row ${rowIndex + 1}`],
+        rowRefs,
         labels,
       },
       style: {
@@ -1584,10 +1598,8 @@ function buildArchitectureAggregateEdges({
         width: ARROW_SIZE,
         height: ARROW_SIZE,
       },
-    });
+    };
   });
-
-  return Array.from(edgeMap.values());
 }
 
 function compactArchBoxSize(label, kind) {
@@ -2965,6 +2977,7 @@ const DiagramBody = forwardRef(function DiagramBody(
       setCommentModal(null);
       builtOnceRef.current = false;
       structureRef.current = '';
+      arrangedOnBuildRef.current = null;
       setAnnotationStorageKey(storageKey);
     }, [storageKey]);
 
@@ -3013,6 +3026,7 @@ const DiagramBody = forwardRef(function DiagramBody(
   const builtCountRef = useRef(0);
   const builtOnceRef = useRef(false);
   const structureRef = useRef("");
+  const arrangedOnBuildRef = useRef(null);
   const cleanedKeysRef = useRef(new Set());
   const connectStartRef = useRef(null);
   const suppressAutoFitUntilRef = useRef(0);
@@ -3046,10 +3060,11 @@ const DiagramBody = forwardRef(function DiagramBody(
       groupByFile: true,
     });
 
+    const raw = rowsToRawEdges(rows);
     let groupedNodes;
     let positionedNodes = elkNodes;
     if (architectureMode) {
-      const architectureLayout = buildArchitectureLayout(elkNodes, { functionalPresentation, colorSystemElements, systemElementColorOverrides, preservePositions: restore, edges: rowsToRawEdges(rows) });
+      const architectureLayout = buildArchitectureLayout(elkNodes, { functionalPresentation, colorSystemElements, systemElementColorOverrides, preservePositions: restore, edges: raw });
       groupedNodes = architectureLayout.groupedNodes;
       positionedNodes = architectureLayout.absoluteNodes;
     } else {
@@ -3090,7 +3105,6 @@ const DiagramBody = forwardRef(function DiagramBody(
     persistSoon();
 
     // 6) Rebuild edges from absolute positions
-    const raw = rowsToRawEdges(rows);
     const absPos = new Map(positionedNodes.map((n) => [n.id, { ...n.position }]));
     setEdges(buildEdgesFromRaw(raw, absPos));
 
@@ -3403,6 +3417,10 @@ useEffect(() => {
 	    .join('|')}`;
   const structureUnchanged = builtOnceRef.current && sig === structureRef.current;
   if (structureUnchanged) return;
+  // The first canvas is hidden until arrangement finishes. Build its final
+  // layout directly instead of preparing a full seed layout and replacing it.
+  const arrangeOnBuild = architectureMode && !builtOnceRef.current &&
+    String(cleanOnceKey).startsWith('initial-') && !cleanedKeysRef.current.has(cleanOnceKey);
   const preferredFileByFunction = computePreferredFileByFunction(rows);
   const architectureByNode = computeArchitectureByFunction(rows, { useNodeIds: true });
   const functionGroupsByFile = computeFunctionGroupsByFile(rows);
@@ -3421,17 +3439,19 @@ useEffect(() => {
     }
   });
 
+  let positionsChanged = false;
   const generatedNodes = Array.from(wantedNodeIds).map((id) => {
     const pos = posRef.current.get(id) ?? seedPosition(builtCountRef.current++);
     if (!posRef.current.has(id)) {
       posRef.current.set(id, pos);
-      persistSoon(); // <-- now persists to IndexedDB
+      positionsChanged = true;
     }
     const existing = existingNodesById.get(id);
     const nodeRow = rowByNodeId.get(id);
     const name = nodeRow?.side === 'to'
       ? nodeRow.row.toFunction
       : nodeRow?.row?.fromFunction || id.replace(/^n:/, '');
+    const description = arrangeOnBuild ? nodeRow?.row?.[`${nodeRow.side}Details`] || '' : '';
     const fileForFn = preferredFileByFunction.get(name) || 'Unfiled';
 	    const functionGroup = functionGroupsByFile.get(fileForFn) || 'General';
 	    const endpointArch = nodeRow?.side === 'to'
@@ -3454,6 +3474,7 @@ useEffect(() => {
         position: pos,
         data: {
           ...(existing.data || {}),
+          ...(arrangeOnBuild ? { label: name, description } : {}),
           file: fileForFn,
           functionGroup,
           subsystem: arch.subsystem,
@@ -3476,7 +3497,7 @@ useEffect(() => {
       position: pos,
       data: {
         label: name,
-        description: '',
+        description,
         brandColor: BRAND.blue,
         brandTint: rgba(BRAND.blue, 0.08),
         file: fileForFn, // used by ELK grouping & box labels
@@ -3509,13 +3530,22 @@ useEffect(() => {
   noteNodes.forEach((note) => {
     if (!posRef.current.has(note.id)) posRef.current.set(note.id, note.position);
   });
-  const restoredNodes = architectureMode
-    ? buildArchitectureLayout(generatedNodes, { functionalPresentation, colorSystemElements, systemElementColorOverrides, preservePositions: true }).groupedNodes
-    : generatedNodes;
-  const nextNodes = [...restoredNodes, ...noteNodes];
-
   const rawEdges = rowsToRawEdges(rows);
+  const restore = !arrangeOnBuild || (preserveLayoutOnMount &&
+    generatedNodes.every(node => restoredPositionIds.current.has(node.id)));
+  const layout = architectureMode
+    ? buildArchitectureLayout(generatedNodes, { functionalPresentation, colorSystemElements, systemElementColorOverrides, preservePositions: restore, edges: rawEdges })
+    : null;
+  const nextNodes = [...(layout?.groupedNodes || generatedNodes), ...noteNodes];
+  if (arrangeOnBuild) {
+    arrangedOnBuildRef.current = { key: cleanOnceKey, rows };
+    if (!restore) {
+      layout.absoluteNodes.forEach(node => posRef.current.set(node.id, node.position));
+      positionsChanged = true;
+    }
+  }
   const nextEdges = buildEdgesFromRaw(rawEdges, posRef.current);
+  if (positionsChanged) persistSoon();
 
   if (!cancelled) {
     setNodes(nextNodes);
@@ -3524,12 +3554,12 @@ useEffect(() => {
     structureRef.current = sig;
   }
   return () => { cancelled = true; };
-}, [functionalPresentation, rows, posLoaded, persistSoon, nodes, setNodes, setEdges, architectureMode, canvasNotes, colorSystemElements, systemElementColorOverrides]);
+}, [functionalPresentation, rows, posLoaded, persistSoon, nodes, setNodes, setEdges, architectureMode, canvasNotes, colorSystemElements, systemElementColorOverrides, cleanOnceKey, preserveLayoutOnMount]);
 
 
   // Sync labels/details without moving nodes
   useEffect(() => {
-    if (!builtOnceRef.current) return;
+    if (!builtOnceRef.current || arrangedOnBuildRef.current?.rows === rows) return;
 
     const nodeDetails = new Map();
     const edgeDetails = new Map();
@@ -3588,6 +3618,14 @@ useEffect(() => {
       } else {
         setInitialLayoutPending(true);
       }
+      return;
+    }
+
+    if (arrangedOnBuildRef.current?.key === cleanOnceKey) {
+      arrangedOnBuildRef.current = null;
+      cleanedKeysRef.current.add(cleanOnceKey);
+      setInitialLayoutPending(false);
+      try { cleanAppliedRef.current?.(cleanOnceKey); } catch {}
       return;
     }
 

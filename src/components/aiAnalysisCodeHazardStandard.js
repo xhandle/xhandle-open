@@ -1673,6 +1673,8 @@ ${JSON.stringify(compactPromptRows(items))}
 
   const response = await fetchLLMResponse(prompt, {}, undefined, "", {
     signal: contextOptions.signal,
+    codeArchitectureWorkflow: contextOptions.codeArchitectureWorkflow,
+    onCapacityStatus: contextOptions.onCapacityStatus,
     maxTokens: 12_000,
     workflow: "hazard-row-generation",
   });
@@ -1776,6 +1778,8 @@ ${JSON.stringify(repairItems.map(({ item, row, fieldsToRepair }) => ({
 
   const response = await fetchLLMResponse(prompt, {}, undefined, "", {
     signal: contextOptions.signal,
+    codeArchitectureWorkflow: contextOptions.codeArchitectureWorkflow,
+    onCapacityStatus: contextOptions.onCapacityStatus,
     maxTokens: 5_000,
     workflow: "hazard-language-repair",
   });
@@ -1918,6 +1922,8 @@ ${JSON.stringify(tagItems.map(({ item, row }) => ({
 
   const response = await fetchLLMResponse(prompt, {}, undefined, "", {
     signal: contextOptions.signal,
+    codeArchitectureWorkflow: contextOptions.codeArchitectureWorkflow,
+    onCapacityStatus: contextOptions.onCapacityStatus,
     maxTokens: 10_000,
     workflow: "hazard-safety-audit",
   });
@@ -2127,6 +2133,8 @@ ${JSON.stringify(repairItems.map(({ item, row }) => ({
 
   const response = await fetchLLMResponse(prompt, {}, undefined, "", {
     signal: contextOptions.signal,
+    codeArchitectureWorkflow: contextOptions.codeArchitectureWorkflow,
+    onCapacityStatus: contextOptions.onCapacityStatus,
     maxTokens: 10_000,
     workflow: safetyOnly ? "hazard-safety-consistency-repair" : "hazard-applicability-pattern-repair",
   });
@@ -2422,6 +2430,8 @@ ${JSON.stringify(candidates)}
   `.trim();
   const response = await fetchLLMResponse(prompt, {}, undefined, "", {
     signal: contextOptions.signal,
+    codeArchitectureWorkflow: contextOptions.codeArchitectureWorkflow,
+    onCapacityStatus: contextOptions.onCapacityStatus,
     maxTokens: 8_000,
     workflow: "hazard-canonical-catalog",
   });
@@ -2450,6 +2460,8 @@ ${JSON.stringify(mappingItems.map(({ row, item }) => canonicalCandidate(row, ite
   `.trim();
   const response = await fetchLLMResponse(prompt, {}, undefined, "", {
     signal: contextOptions.signal,
+    codeArchitectureWorkflow: contextOptions.codeArchitectureWorkflow,
+    onCapacityStatus: contextOptions.onCapacityStatus,
     maxTokens: 5_000,
     workflow: "hazard-canonical-mapping",
   });
@@ -2726,6 +2738,7 @@ export async function runStandardHazardAnalysisStages({
   signal = null,
   provider = getStoredActiveAIProvider(),
   generationCheckpoint = null,
+  codeArchitectureWorkflow = false,
 }) {
   // An explicit No excludes this guide phrase from STPA regardless of review
   // status. Preserve the row and its rationale without sending it to the LLM.
@@ -2765,7 +2778,7 @@ export async function runStandardHazardAnalysisStages({
       config, items: activeItems, operationalContext, organizationContext,
       analysisContext, contextSources, onProgress,
       onStageComplete: async ({ stage, rows }) => onStageComplete({ stage, rows: mergeRows(rows) }),
-      signal, provider, generationCheckpoint,
+      signal, provider, generationCheckpoint, codeArchitectureWorkflow,
     });
     return mergeRows(activeRows);
   }
@@ -2784,6 +2797,8 @@ export async function runStandardHazardAnalysisStages({
     analysisContext,
     contextSources,
     signal,
+    codeArchitectureWorkflow,
+    onCapacityStatus: message => onProgress({ message }),
   };
 
   let completedGenerationChunks = 0;
@@ -2870,6 +2885,7 @@ export async function generateStandardCodeHazardAnalysisSheets({
   signal = null,
   provider = getStoredActiveAIProvider(),
   generationCheckpoint = null,
+  codeArchitectureWorkflow = false,
   analysisScope = '',
   completionPolicy = 'strict',
 }) {
@@ -2893,6 +2909,7 @@ export async function generateStandardCodeHazardAnalysisSheets({
     signal,
     provider,
     generationCheckpoint,
+    codeArchitectureWorkflow,
   });
 
   return saveSheets({

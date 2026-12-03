@@ -32,10 +32,10 @@ export function createValidatedFunctionalCache({ scope, revision, settings, read
   };
 }
 
-// Logical caller workers can queue together while only four network requests
-// run. The semantic prompt is shared verbatim; every caller retains its own
+// Logical caller workers queue behind the configured AI network capacity.
+// The semantic prompt is shared verbatim; every caller retains its own
 // descriptor, evidence and response, validated by the existing model processor.
-export function createFunctionalRequestRuntime({ request, cache, signal, concurrency = 4, maxRelationships = 12, maxChars = 48000, maxEstimatedOutputTokens = 5600, onEvent = () => {} }) {
+export function createFunctionalRequestRuntime({ request, cache, signal, concurrency = 4, logicalConcurrency = 8, hierarchyBatchSize = 24, maxRelationships = 12, maxChars = 48000, maxEstimatedOutputTokens = 5600, onEvent = () => {} }) {
   const queue = [];
   let active = 0, timer = null, sequence = 0;
   const rejectAborted = () => {
@@ -106,10 +106,9 @@ export function createFunctionalRequestRuntime({ request, cache, signal, concurr
       queue.push({ prompt, requestSignal, meta, resolve, reject, id: `caller-${sequence++}` }); schedule();
     });
   };
-  // A small preparation window keeps all four network lanes supplied without
-  // retaining 32 callers' prompts, evidence and checkpoint reads at once.
-  // This bounds advance work, not the number of relationships to analyze.
-  run.logicalConcurrency = 8;
+  // Bound advance AI work separately from relationships analyzed.
+  run.logicalConcurrency = Math.max(1, Math.min(120, Math.floor(Number(logicalConcurrency) || 8)));
+  run.hierarchyBatchSize = Math.max(1, Math.min(96, Math.floor(Number(hierarchyBatchSize) || 24)));
   run.accept = (prompt, response) => cache?.accept(prompt, response);
   run.close = () => { signal?.removeEventListener('abort', rejectAborted); rejectAborted(); };
   return run;

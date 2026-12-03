@@ -17,7 +17,7 @@ function checkCancelled(options) {
 
 async function requestModel(prompt, options) {
   checkCancelled(options);
-  const result = await fetchLLMResponse(prompt, {}, undefined, "", { signal: options.signal });
+  const result = await fetchLLMResponse(prompt, {}, undefined, "", { signal: options.signal, codeArchitectureWorkflow: options.codeArchitectureWorkflow, onCapacityStatus: options.onCapacityStatus });
   checkCancelled(options);
   return result;
 }
@@ -1528,7 +1528,7 @@ export async function generateHaraAnalysisSheets({
   if (!items.length) return sheets;
 
   const mode = codeArchitectureWorkflow ? FHA_GENERATION_MODES.STANDARD : normalizeFhaGenerationMode(haraGenerationMode);
-  const contextOptions = { operationalContext, organizationContext, analysisContext, contextSources, codeArchitectureWorkflow, signal, generationCheckpoint };
+  const contextOptions = { operationalContext, organizationContext, analysisContext, contextSources, codeArchitectureWorkflow, signal, generationCheckpoint, onCapacityStatus: message => onProgress?.({ message }) };
   checkCancelled(contextOptions);
 
   if (mode === FHA_GENERATION_MODES.STANDARD) {
@@ -1690,7 +1690,7 @@ export async function generateFhaAnalysisSheets({
   if (!items.length) return sheets;
 
   const mode = codeArchitectureWorkflow ? FHA_GENERATION_MODES.STANDARD : normalizeFhaGenerationMode(fhaGenerationMode);
-  const contextOptions = { operationalContext, organizationContext, analysisContext, contextSources, codeArchitectureWorkflow, signal, generationCheckpoint };
+  const contextOptions = { operationalContext, organizationContext, analysisContext, contextSources, codeArchitectureWorkflow, signal, generationCheckpoint, onCapacityStatus: message => onProgress?.({ message }) };
   checkCancelled(contextOptions);
 
   if (mode === FHA_GENERATION_MODES.STANDARD) {

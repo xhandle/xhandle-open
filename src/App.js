@@ -1,3 +1,4 @@
+import { codeArchitectureProgress } from './features/code-architecture-context/codeArchitectureProgress';
 import { refreshHazardWorkbookInBackground } from './lib/hazardStorageClient';
 import { currentArchitectureSample } from './features/collaborator-performance/currentViewEvidence';
 import { startArtifactMaintenance } from './features/design-management/artifacts/artifactMaintenance';
@@ -5546,6 +5547,7 @@ async function handleBaselineRepo({
     total: 0,
   });
 
+  let overallAnalysisProgress = 0;
   let published = false;
   try {
     setAnalysisLoading(true);
@@ -5566,12 +5568,15 @@ async function handleBaselineRepo({
         storageKey,
         selectedExtensions: effectiveSelectedExtensions,
         analysisContext: analysisContext || effectiveRepoConfig.analysisContext,
-        onProgress: ({ completedFiles = 0, totalFiles = 0, currentFile = "", message = "" } = {}) => {
+        onProgress: (progress = {}) => {
+          const { completedFiles = 0, totalFiles = 0, currentFile = "", message = "" } = progress;
           if (analysisController.signal.aborted) return;
           if (codeArchitectureScopeRef.current === storageKey && message) setCbaLoadingLabel(message);
+          overallAnalysisProgress = codeArchitectureProgress(progress, overallAnalysisProgress);
           updateActivity(id, {
-            step: completedFiles,
-            total: totalFiles,
+            step: overallAnalysisProgress,
+            total: 100,
+            progressLabel: "Estimated overall progress",
             message: message || (currentFile
               ? `Analyzing file ${Math.min(completedFiles + 1, totalFiles)} of ${totalFiles}: ${currentFile}`
               : `Analyzed ${completedFiles} of ${totalFiles} files`),

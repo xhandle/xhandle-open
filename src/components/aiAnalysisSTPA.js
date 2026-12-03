@@ -1,3 +1,5 @@
+import { getClaudeWorkflowDispatcher } from '../features/code-architecture-context/claudeWorkflowDispatch';
+import { settingsFromAuth } from '../features/code-architecture-context/codeAnalysisRun';
 
 
 import { saveFoldersToDB, loadFoldersFromDB } from './utils/indexedDB'; 
@@ -171,65 +173,74 @@ const wait = (ms) => new Promise((resolve, reject) => {
 let response;
 let json;
 let rateLimitWaitMs = 0;
+const dispatcher = requestOptions.codeArchitectureWorkflow
+  ? getClaudeWorkflowDispatcher(settingsFromAuth(buildAIAuthOpts()).provider) : null;
 const rateLimitError = () => Object.assign(new Error("LLM proxy error (429): provider rate limit retry budget exhausted."), {status: 429, code: "HAZARD_RATE_LIMIT_EXHAUSTED"});
 for (let attempt = 1; attempt <= 5; attempt++) {
-  // Recheck the run's frozen settings before every physical request, including
-  // an HTTP 429 retry that may follow a long wait.
-  requestOptions.beforeRequest?.();
-  const timeoutController = new AbortController();
-  const abortFromCaller = () => timeoutController.abort();
-  const timeoutMs = getHazardAnalysisRequestTimeoutMs(requestOptions);
-  let timedOut = false;
-  const timeoutId = setTimeout(() => {
-    timedOut = true;
-    timeoutController.abort();
-  }, timeoutMs);
-  requestOptions.signal?.addEventListener?.("abort", abortFromCaller, { once: true });
-  if (requestOptions.signal?.aborted) abortFromCaller();
-
-  try {
-    response = await fetch("/api/chat", {
-      method: "POST",
-      ...buildAIAuthOpts({ "Content-Type": "application/json" }),
-      signal: timeoutController.signal,
-      body: JSON.stringify({
-        model: "gpt-4o",
-        messages: [
-          { role: "system", content: fullContext },
-          { role: "user", content: prompt },
-        ],
-        temperature: 0.3,
-        xhandleWorkflow: requestOptions.workflow || "hazard-analysis",
-        ...(Number(requestOptions.maxTokens) > 0
-          ? { max_tokens: Number(requestOptions.maxTokens) }
-          : {}),
-      }),
-    });
-    // Keep cancellation and the deadline active until the body is consumed.
-    if (response.ok) {
-      json = await response.json();
-    } else if (response.status === 429) {
-      // The status and headers suffice; release the unused body immediately.
+  const perform = async () => {
+    // Recheck the run's frozen settings before every physical request, including
+    // an HTTP 429 retry that may follow a long wait.
+    requestOptions.beforeRequest?.();
+    const timeoutController = new AbortController();
+    const abortFromCaller = () => timeoutController.abort();
+    const timeoutMs = getHazardAnalysisRequestTimeoutMs(requestOptions);
+    let timedOut = false;
+    const timeoutId = setTimeout(() => {
+      timedOut = true;
       timeoutController.abort();
-    } else {
-      const errTxt = await response.text();
-      throw new Error(`LLM proxy error (${response.status}): ${errTxt}`);
+    }, timeoutMs);
+    requestOptions.signal?.addEventListener?.("abort", abortFromCaller, { once: true });
+    if (requestOptions.signal?.aborted) abortFromCaller();
+
+    try {
+      const response = await fetch("/api/chat", {
+        method: "POST",
+        ...buildAIAuthOpts({ "Content-Type": "application/json" }),
+        signal: timeoutController.signal,
+        body: JSON.stringify({
+          model: "gpt-4o",
+          messages: [
+            { role: "system", content: fullContext },
+            { role: "user", content: prompt },
+          ],
+          temperature: 0.3,
+          xhandleWorkflow: requestOptions.workflow || "hazard-analysis",
+          ...(requestOptions.codeArchitectureWorkflow ? { xhandleCapacityWorkflow: 'code-architecture-hazard-analysis' } : {}),
+          ...(Number(requestOptions.maxTokens) > 0
+            ? { max_tokens: Number(requestOptions.maxTokens) }
+            : {}),
+        }),
+      });
+      // Retain the shared permit and deadline until the body is consumed.
+      const payload = response.ok ? await response.json() : null;
+      const detail = response.ok ? '' : await response.text();
+      return { response, payload, detail };
+
+    } catch (error) {
+      if (timedOut && !requestOptions.signal?.aborted) {
+        const timeoutError = new Error(`Hazard analysis request timed out after ${Math.max(1, Math.round(timeoutMs / 1000))} seconds.`);
+        timeoutError.name = "TimeoutError";
+        throw timeoutError;
+      }
+      if (error?.name === "AbortError" && !requestOptions.signal?.aborted) {
+        const interrupted = new Error("Hazard analysis response was interrupted before it finished downloading.");
+        interrupted.name = "NetworkError";
+        throw interrupted;
+      }
+      throw error;
+    } finally {
+      clearTimeout(timeoutId);
+      requestOptions.signal?.removeEventListener?.("abort", abortFromCaller);
     }
-  } catch (error) {
-    if (timedOut && !requestOptions.signal?.aborted) {
-      const timeoutError = new Error(`Hazard analysis request timed out after ${Math.max(1, Math.round(timeoutMs / 1000))} seconds.`);
-      timeoutError.name = "TimeoutError";
-      throw timeoutError;
-    }
-    if (error?.name === "AbortError" && !requestOptions.signal?.aborted) {
-      const interrupted = new Error("Hazard analysis response was interrupted before it finished downloading.");
-      interrupted.name = "NetworkError";
-      throw interrupted;
-    }
-    throw error;
-  } finally {
-    clearTimeout(timeoutId);
-    requestOptions.signal?.removeEventListener?.("abort", abortFromCaller);
+  };
+  const result = await (dispatcher
+    ? dispatcher({ prompt: fullContext + '\n' + prompt, maxTokens: requestOptions.maxTokens || 7000,
+      signal: requestOptions.signal, onStatus: requestOptions.onCapacityStatus }, perform)
+    : perform());
+  response = result.response;
+  json = result.payload;
+  if (!response.ok && response.status !== 429) {
+    throw new Error(`LLM proxy error (${response.status}): ${result.detail}`);
   }
 
   // 429 handling with Retry-After + jittered backoff
@@ -246,6 +257,9 @@ for (let attempt = 1; attempt <= 5; attempt++) {
     });
 
     if (attempt === 5) throw rateLimitError();
+    // Shared admission honors provider cooldowns, including long Retry-After
+    // values. Waiting happens outside the per-request network deadline.
+    if (dispatcher) continue;
 
     const retryAfterHeader = response.headers.get("retry-after");
     const retryAfter = /^\s*\d+(?:\.\d+)?\s*$/.test(retryAfterHeader || "")

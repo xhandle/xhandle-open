@@ -77,9 +77,9 @@ Rows: ${JSON.stringify(rows)}`;
 }
 
 export async function generateReviewedFastHazards({method,sources,context,checkpoint,signal,onProgress=()=>{},onMetrics=()=>{},onDiagnostic=event=>console.info('[hazard-analysis-batch]',JSON.stringify(event)),
-  applicabilityRequest=(prompt,options)=>fetchLLMResponse(prompt,{},[],'',{workflow:'hazard-applicability-screen',signal,...options}),
-  reviewRequest=(prompt,options)=>fetchLLMResponse(prompt,{},[],'',{workflow:'hazard-semantic-review',signal,...options}),
-  request=(prompt,options)=>fetchLLMResponse(prompt,{},[],'',{workflow:'hazard-row-generation',signal,...options}),
+  applicabilityRequest=(prompt,options)=>fetchLLMResponse(prompt,{},[],'',{codeArchitectureWorkflow:true,onCapacityStatus:message=>onProgress({message}),workflow:'hazard-applicability-screen',signal,...options}),
+  reviewRequest=(prompt,options)=>fetchLLMResponse(prompt,{},[],'',{codeArchitectureWorkflow:true,onCapacityStatus:message=>onProgress({message}),workflow:'hazard-semantic-review',signal,...options}),
+  request=(prompt,options)=>fetchLLMResponse(prompt,{},[],'',{codeArchitectureWorkflow:true,onCapacityStatus:message=>onProgress({message}),workflow:'hazard-row-generation',signal,...options}),
 }) {
   const startedAt=Date.now();
   const metrics={applicability:{requests:0,elapsedMs:0},generation:{requests:0,elapsedMs:0},review:{requests:0,elapsedMs:0},newlyAccepted:0};

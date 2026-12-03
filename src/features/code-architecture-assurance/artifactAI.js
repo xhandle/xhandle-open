@@ -1,3 +1,6 @@
+import { getClaudeWorkflowDispatcher } from '../code-architecture-context/claudeWorkflowDispatch';
+import { settingsFromAuth } from '../code-architecture-context/codeAnalysisRun';
+import { mapAnalysisWork, checkWorkAbort } from '../code-architecture-context/functionalWorkScheduler';
 import { hasCompleteRequirementCoverage } from '../code-architecture-transfer/requirementCoverage';
 import { softwareRequirementSource } from './softwareRequirementSource';
 import { backendURL, buildAIAuthOpts } from "../../components/backendConfig";
@@ -141,6 +144,7 @@ async function callAssuranceModelUncached(payload, {
   const requestBody = JSON.stringify({
     model: ASSURANCE_MODEL,
     xhandleModelLocked: true,
+    xhandleWorkflow: "code-architecture-assurance",
     messages: [
       { role: "system", content: systemPrompt },
       { role: "user", content: JSON.stringify(payload) },
@@ -148,31 +152,43 @@ async function callAssuranceModelUncached(payload, {
     temperature: 0.2,
   });
 
+  const dispatcher = getClaudeWorkflowDispatcher(settingsFromAuth(buildAIAuthOpts()).provider);
+  const signal = onProgress?.signal;
   for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
-    const controller = new AbortController();
-    let timer;
-    const request = async () => {
-      const response = await fetch(`${backendURL}/api/chat`, {
-        method: "POST",
-        ...buildAIAuthOpts({ "Content-Type": "application/json", ...(onProgress?.requestCheckpoint?.organizationPromptContext
-          ? {[ORGANIZATION_CONTEXT_HEADER]: onProgress.requestCheckpoint.organizationPromptContext.header} : {}) }),
-        body: requestBody,
-        signal: controller.signal,
-      });
-      return { response, data: response.ok ? await response.json() : null,
-        text: response.ok ? "" : await response.text().catch(() => "") };
+    checkWorkAbort(signal);
+    const perform = async () => {
+      checkWorkAbort(signal);
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      signal?.addEventListener('abort', abort, { once: true });
+      let timer;
+      const request = async () => {
+        const response = await fetch(`${backendURL}/api/chat`, {
+          method: "POST",
+          ...buildAIAuthOpts({ "Content-Type": "application/json", ...(onProgress?.requestCheckpoint?.organizationPromptContext
+            ? {[ORGANIZATION_CONTEXT_HEADER]: onProgress.requestCheckpoint.organizationPromptContext.header} : {}) }),
+          body: requestBody,
+          signal: controller.signal,
+        });
+        return { response, data: response.ok ? await response.json() : null,
+          text: response.ok ? "" : await response.text().catch(() => "") };
+      };
+      let result;
+      try {
+        result = await (timeoutMs ? Promise.race([
+          request(),
+          new Promise((_, reject) => { timer = setTimeout(() => {
+            controller.abort();
+            reject(new Error(`${errorLabel} request timed out. Continuing with recoverable fallback results.`));
+          }, timeoutMs); }),
+        ]) : request());
+      } finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); }
+      return { ...result, payload: result.data, detail: result.text };
     };
-    let result;
-    try {
-      result = await (timeoutMs ? Promise.race([
-        request(),
-        new Promise((_, reject) => { timer = setTimeout(() => {
-          controller.abort();
-          reject(new Error(`${errorLabel} request timed out. Continuing with recoverable fallback results.`));
-        }, timeoutMs); }),
-      ]) : request());
-    } finally { clearTimeout(timer); }
-    const { response, data, text } = result;
+    const { response, data, text } = await (dispatcher
+      ? dispatcher({ prompt: requestBody, maxTokens: 7000, signal,
+        onStatus: message => onProgress?.({ phase: errorLabel, message }) }, perform)
+      : perform());
     if (response.ok) return data.answer || data.content || data.message || data.choices?.[0]?.message?.content || "";
 
     const error = new Error(response.status === 401 ? "No AI key is configured for Collaborator." : `${errorLabel} failed (${response.status}): ${text}`);
@@ -182,7 +198,7 @@ async function callAssuranceModelUncached(payload, {
     const retryDelay = retryDelays[attempt];
     if (isAssuranceTransientStatus(error.status) && retryDelay != null) {
       console.warn(`⚠️ ${errorLabel} request returned ${error.status}; retrying in ${retryDelay}ms.`);
-      await waitForAssuranceRetry(retryDelay);
+      if (!dispatcher || (error.status !== 429 && error.status < 500)) await waitForAssuranceRetry(retryDelay);
       continue;
     }
 
@@ -404,7 +420,7 @@ async function requestAssuranceChunk({
     return chunk.rows.map((_, index) => hasGeneratedContent(rowsForChunk[index], responseKey)
       ? rowsForChunk[index] : { derivationStatus: 'local-fallback' });
   } catch (err) {
-    if (err?.code === 'REQUIREMENT_CHECKPOINT_FAILED') throw err;
+    if (err?.code === 'REQUIREMENT_CHECKPOINT_FAILED' || err?.name === 'AbortError' || onProgress?.signal?.aborted) throw err;
     const splitForSize = shouldSplitFailedChunk(err);
     const splitForTransientLoad = adaptiveTransientSplit && shouldSplitTransientChunk(err, payloadLength, splitDepth);
     if (chunk.rows.length > 1 && (splitForSize || splitForTransientLoad)) {
@@ -491,9 +507,13 @@ async function requestAssuranceRows({
   }
 
   const generatedRows = [];
-  for (const chunk of chunks) {
+  let completed = 0;
+  const adaptive = Boolean(getClaudeWorkflowDispatcher(settingsFromAuth(buildAIAuthOpts()).provider));
+  await mapAnalysisWork(chunks, async (chunk, _index, signal) => {
+    const progress = value => onProgress?.(value);
+    Object.assign(progress, onProgress, { signal });
     const rowsForChunk = await requestAssuranceChunk({
-      onProgress,
+      onProgress: progress,
       basePayload,
       rowKey,
       chunk,
@@ -510,13 +530,14 @@ async function requestAssuranceRows({
     chunk.rows.forEach((_, index) => {
       generatedRows[chunk.start + index] = rowsForChunk[index] || {};
     });
+    completed += chunk.rows.length;
     onProgress?.({
       phase: errorLabel,
-      completed: Math.min(rows.length, chunk.start + chunk.rows.length),
+      completed: Math.min(rows.length, completed),
       total: rows.length,
       message: `${errorLabel}: rows ${chunk.start + 1}-${chunk.start + chunk.rows.length} of ${rows.length}`,
     });
-  }
+  }, { concurrency: adaptive ? 6 : 1, signal: onProgress?.signal });
 
   return generatedRows;
 }
@@ -594,7 +615,7 @@ async function requestAssuranceConsolidationRows({
       }
       generatedRows.push(...rowsForChunk);
     } catch (err) {
-    if (err?.code === 'REQUIREMENT_CHECKPOINT_FAILED') throw err;
+    if (err?.code === 'REQUIREMENT_CHECKPOINT_FAILED' || err?.name === 'AbortError' || onProgress?.signal?.aborted) throw err;
       console.warn(`⚠️ ${errorLabel} consolidation failed for chunk starting at row ${chunk.start + 1}; keeping first-pass rows for that chunk.`, err);
       recordDerivationFailure(onProgress, errorLabel, err);
       generatedRows.push(...chunk.rows.map(row => ({ ...row, derivationStatus: row.derivationStatus || 'partial' })));
@@ -1017,7 +1038,7 @@ async function repairCodeEchoSoftwareRequirements({ rows = [], cbaRows = [], pro
         repairedByIndex.set(index, looksLikeCodeEchoSoftwareRequirement(repaired, sourceRow) ? cleanCodeEchoSoftwareRequirement(row) : repaired);
       });
     } catch (error) {
-    if (error?.code === 'REQUIREMENT_CHECKPOINT_FAILED') throw error;
+    if (error?.code === 'REQUIREMENT_CHECKPOINT_FAILED' || error?.name === 'AbortError' || onProgress?.signal?.aborted) throw error;
       console.warn(`[xHandle AI] Software requirements rewrite rows ${start + 1}-${start + batch.length}/${repairItems.length} failed; keeping original AI rows.`, error);
       batch.forEach(({ row, index }) => repairedByIndex.set(index, cleanCodeEchoSoftwareRequirement(row)));
     }
@@ -2452,8 +2473,13 @@ export async function deriveFunctionalSoftwareRequirements({ cbaRows = [], proje
 
   const softwareRows = [];
   const failures = [];
-  for (let start = 0; start < cbaRows.length; start += ASSURANCE_PROMPT_BATCH_SIZE) {
-    const batchRows = cbaRows.slice(start, start + ASSURANCE_PROMPT_BATCH_SIZE);
+  let completed = 0;
+  const adaptive = Boolean(getClaudeWorkflowDispatcher(settingsFromAuth(buildAIAuthOpts()).provider));
+  const chunks = chunkRowsByCount(cbaRows, ASSURANCE_PROMPT_BATCH_SIZE);
+  const parentProgress = onProgress;
+  await mapAnalysisWork(chunks, async ({ start, rows: batchRows }, _index, signal) => {
+    const onProgress = value => parentProgress?.(value);
+    Object.assign(onProgress, parentProgress, { signal });
     const end = start + batchRows.length;
     const payload = {
       ...basePayload,
@@ -2486,23 +2512,24 @@ export async function deriveFunctionalSoftwareRequirements({ cbaRows = [], proje
       batchRows.forEach((sourceRow, batchIndex) => {
         const rowIndex = start + batchIndex;
         const normalized = normalizeSoftwareRow(rowsForPrompt[batchIndex] || {}, rowIndex, cbaRows);
-        softwareRows.push(normalized.requirementText ? normalized : fallbackSoftwareRequirement(sourceRow, rowIndex));
+        softwareRows[rowIndex] = normalized.requirementText ? normalized : fallbackSoftwareRequirement(sourceRow, rowIndex);
       });
     } catch (error) {
-    if (error?.code === 'REQUIREMENT_CHECKPOINT_FAILED') throw error;
+    if (error?.code === 'REQUIREMENT_CHECKPOINT_FAILED' || error?.name === 'AbortError' || signal.aborted) throw error;
       if (failures.length < 20) failures.push(`Rows ${start + 1}-${end}: ${error.message}`.slice(0, 512));
       console.warn(`[xHandle AI] Software requirements rows ${start + 1}-${end}/${cbaRows.length} failed; using local fallback rows.`, error);
       batchRows.forEach((sourceRow, batchIndex) => {
-        softwareRows.push(fallbackSoftwareRequirement(sourceRow, start + batchIndex));
+        softwareRows[start + batchIndex] = fallbackSoftwareRequirement(sourceRow, start + batchIndex);
       });
     }
+    completed += batchRows.length;
     onProgress?.({
       phase: "Software requirements AI",
-      completed: Math.min(cbaRows.length, end),
+      completed: Math.min(cbaRows.length, completed),
       total: cbaRows.length,
       message: `Software requirements: rows ${start + 1}-${end} of ${cbaRows.length}`,
     });
-  }
+  }, { concurrency: adaptive ? 6 : 1, signal: onProgress?.signal });
 
   const repairedRows = await repairCodeEchoSoftwareRequirements({
     rows: softwareRows.filter((row) => row.requirementText),
@@ -2531,7 +2558,7 @@ export async function deriveSoftwareRequirements({ cbaRows = [], projectName = "
   try {
     softwareRows = await deriveFunctionalSoftwareRequirements({ cbaRows, projectName, repoName, onProgress });
   } catch (error) {
-    if (error?.code === 'REQUIREMENT_CHECKPOINT_FAILED') throw error;
+    if (error?.code === 'REQUIREMENT_CHECKPOINT_FAILED' || error?.name === 'AbortError' || onProgress?.signal?.aborted) throw error;
     console.warn("⚠️ Software requirements AI phase failed; using local fallback rows and continuing hazard requirement import.", error);
     softwareRows = cbaRows
       .map((sourceRow, index) => fallbackSoftwareRequirement(sourceRow, index))

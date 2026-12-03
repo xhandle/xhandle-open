@@ -57,8 +57,8 @@ Rows: ${JSON.stringify(rows)}`;
 }
 
 export async function generateFastHazards({method,sources,context,checkpoint,signal,completionPolicy='strict',checkSettings=()=>{},checkpointSignal=signal,onProgress=()=>{},onStorageState=()=>{},onMetrics=event=>console.info('[hazard-analysis-performance]',JSON.stringify(event)),onDiagnostic=event=>console.info('[hazard-analysis-batch]',JSON.stringify(event)),
- applicabilityRequest=(prompt,options)=>fetchLLMResponse(prompt,{},[],'',{workflow:'hazard-applicability-screen',signal,...options}),
- request=(prompt,options)=>fetchLLMResponse(prompt,{},[],'',{workflow:'hazard-row-generation',signal,...options}),
+ applicabilityRequest=(prompt,options)=>fetchLLMResponse(prompt,{},[],'',{codeArchitectureWorkflow:true,onCapacityStatus:message=>onProgress({message}),workflow:'hazard-applicability-screen',signal,...options}),
+ request=(prompt,options)=>fetchLLMResponse(prompt,{},[],'',{codeArchitectureWorkflow:true,onCapacityStatus:message=>onProgress({message}),workflow:'hazard-row-generation',signal,...options}),
 }) {
  onProgress=safeHazardObserver(onProgress);onStorageState=safeHazardObserver(onStorageState);
  onMetrics=safeHazardObserver(onMetrics);onDiagnostic=safeHazardObserver(onDiagnostic);

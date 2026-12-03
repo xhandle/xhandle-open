@@ -200,11 +200,15 @@ test('bounded parallel processing matches sequential output despite reverse comp
   };
   const sequential = await processFunctionalModel(speedFixture, { request: speedResponse, concurrency: 1 });
   const progress = [];
-  const parallel = await processFunctionalModel(speedFixture, { request: delayed, concurrency: 99, onProgress: value => progress.push(value.completed) });
+  const parallel = await processFunctionalModel(speedFixture, { request: delayed, concurrency: 99, onProgress: value => progress.push(value) });
   expect(peak).toBe(4);
   expect(completed).not.toEqual([...completed].sort((a, b) => a - b));
   expect(parallel).toEqual(sequential);
-  expect(progress).toEqual([...progress].sort((a, b) => a - b));
+  // Source relationships and hierarchy functions have separate denominators.
+  for (const hierarchy of [false, true]) {
+    const counts = progress.filter(value => (value.phase === 'hierarchy') === hierarchy).map(value => value.completed);
+    expect(counts).toEqual([...counts].sort((a, b) => a - b));
+  }
 });
 
 test('reuses a current model with zero requests and explicit regeneration bypasses reuse', async () => {

@@ -15,6 +15,89 @@ const modelRows = (count = 2) => Array.from({ length: count }, (_, i) => ({
   functionalAbstraction: { source: { id: `f-${i}`, label: i % 2 ? 'Render content' : 'Validate authentication', description: 'Distinct responsibilities under shared path prefix.', symbol: `call${i}`, file: `src/main/java/com/example/${i}.java` }, target: null }
 }));
 
+test('96-member hierarchy batches preserve every allocation and catalog ordering with six requests for 522 functions', async () => {
+  const rows = modelRows(522), before = JSON.stringify(rows);
+  const baseline = await allocateFunctionalHierarchy(rows, { request: reply });
+  let active = 0, peak = 0;
+  const request = jest.fn(async (prompt, _signal, meta) => {
+    active++; peak = Math.max(peak, active);
+    const input = read(prompt);
+    expect(meta.maxTokens).toBe(7000 * Math.max(1, Math.ceil(input.functions.length / 24)));
+    await Promise.resolve(); active--;
+    return reply(prompt);
+  });
+  const onProgress = jest.fn();
+  const result = await allocateFunctionalHierarchy(rows, { request, batchSize: 96, onProgress });
+  expect(onProgress.mock.calls[0][0]).toMatchObject({ phase: 'hierarchy', completed: 0, total: 522 });
+  expect(onProgress.mock.calls.at(-1)[0]).toMatchObject({ phase: 'hierarchy', completed: 522, total: 522 });
+  expect(request).toHaveBeenCalledTimes(6);
+  expect(peak).toBe(1);
+  expect(read(request.mock.calls[0][0]).functions).toHaveLength(96);
+  expect(read(request.mock.calls[1][0]).catalog.length).toBeGreaterThan(0);
+  expect(result).toEqual(baseline);
+  expect(JSON.stringify(rows)).toBe(before);
+  expect(functionalHierarchyIsReady(result)).toBe(true);
+});
+
+test.each([
+  { code: 'FUNCTIONAL_RESPONSE_TRUNCATED' },
+  { code: 'FUNCTIONAL_REQUEST_TIMEOUT', retryable: false },
+  { status: 400, retryable: false, message: 'max_tokens exceeds maximum limit' },
+  { status: 400, retryable: false, message: 'prompt is too long for context limit' },
+])('large hierarchy capacity recovery splits without dropping functions: %j', async failure => {
+  const seen = [];
+  const request = jest.fn(prompt => {
+    const input = read(prompt);
+    if (input.functions.length > 24) throw Object.assign(new Error(failure.message || 'Synthetic capacity failure'), failure);
+    seen.push(...input.functions.map(unit => unit.id));
+    return reply(prompt);
+  });
+  const result = await allocateFunctionalHierarchy(modelRows(96), { request, batchSize: 96 });
+  expect(seen).toHaveLength(96); expect(new Set(seen).size).toBe(96);
+  expect(functionalHierarchyIsReady(result)).toBe(true);
+});
+
+test('large hierarchy transport failures do not multiply requests by splitting', async () => {
+  for (const status of [401, 403, 429, 500]) {
+    const error = Object.assign(new Error('Synthetic transport failure'), { status, retryable: false });
+    const request = jest.fn(() => { throw error; });
+    await expect(allocateFunctionalHierarchy(modelRows(96), { request, batchSize: 96 })).rejects.toBe(error);
+    expect(request).toHaveBeenCalledTimes(1);
+  }
+});
+
+test('oversized hierarchy prompts split without clipping any function evidence', async () => {
+  const rows = modelRows(96).map(row => ({ ...row, functionalAbstraction: {
+    ...row.functionalAbstraction, source: { ...row.functionalAbstraction.source,
+      architecture: { descriptions: { csc: 'synthetic evidence '.repeat(260) } } } } }));
+  const seen = [];
+  const request = jest.fn(prompt => {
+    expect(prompt.length).toBeLessThanOrEqual(256000);
+    const input = read(prompt);
+    input.functions.forEach(unit => {
+      expect(unit.previous.descriptions.csc).toBe('synthetic evidence '.repeat(260));
+      seen.push(unit.id);
+    });
+    return reply(prompt);
+  });
+  const result = await allocateFunctionalHierarchy(rows, { request, batchSize: 96 });
+  expect(seen).toHaveLength(96); expect(new Set(seen).size).toBe(96);
+  expect(functionalHierarchyIsReady(result)).toBe(true);
+});
+
+test('large-batch membership repair accepts all functions exactly once', async () => {
+  let corrupt = true;
+  const request = jest.fn(prompt => {
+    const response = reply(prompt);
+    if (corrupt) { corrupt = false; response.allocations.pop(); }
+    return response;
+  });
+  const result = await allocateFunctionalHierarchy(modelRows(96), { request, batchSize: 96 });
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(functionalHierarchyIsReady(result)).toBe(true);
+  expect(result).toHaveLength(96);
+});
+
 test('allocates real responsibility areas despite shared prefixes and more than 300 canonical inputs', async () => {
   const input = modelRows(337), before = JSON.stringify(input), request = jest.fn(reply);
   const result = await allocateFunctionalHierarchy(input, { request });
