@@ -9,10 +9,13 @@ const check = signal => { if (signal?.aborted) throw new DOMException('Loading p
 
 // Project each saved source separately: identical paths, symbols and function
 // IDs in separate repositories must never merge into one functional model.
-export async function prepareProjectHazardSources(sources, {signal} = {}) {
+export async function prepareProjectHazardSources(sources, {signal, selectedKeys} = {}) {
   const rows = [], groups = new Map(), issues = [];
   let functional = true;
-  for (const source of sources) {
+  const summaries = [], contexts = [];
+  // Consume one source at a time; callers can load lazily without keeping all
+  // raw source snapshots alive while the project projection is being built.
+  for await (const source of sources) {
     check(signal);
     const evidenceMeta = Object.fromEntries(Object.entries(source.repoMeta).filter(([key]) => !['analysisContext','operationalContext','contextSources'].includes(key)));
     const ready = functionalModelIsReady(source.rows);
@@ -20,7 +23,8 @@ export async function prepareProjectHazardSources(sources, {signal} = {}) {
       issues.push({sourceId:source.id, message:source.error || `Update the Functional model for ${source.label} before analyzing this source.`});
     }
     const projected = ready ? buildFunctionalModelRows(source.rows) : source.rows;
-    if (projected.length && !ready) functional = false;
+    summaries.push({id:source.id,label:source.label,rowCount:source.rows.length});
+    contexts.push({id:source.id,label:source.label,repoMeta:source.repoMeta});
     for (let index = 0; index < projected.length; index++) {
       check(signal);
       const original = projected[index];
@@ -30,6 +34,11 @@ export async function prepareProjectHazardSources(sources, {signal} = {}) {
         if (existing) existing.count++;
         else groups.set(scope.key, {...scope, sourceId:source.id, sourceLabel:source.label, count:1});
       }
+      if (selectedKeys && !scopes.some(scope=>selectedKeys.has(scope.key))) {
+        if ((index+1)%1024===0) await new Promise(resolve=>setTimeout(resolve,0));
+        continue;
+      }
+      if (!ready) functional = false;
       const row = {...original, rowRef:qualify(source.id, original.rowRef ?? index + 1),
         traceId:qualify(source.id, original.traceId || index + 1),
         projectHazardSource:{id:source.id, functional:ready, repoMeta:evidenceMeta, traceId:original.traceId, rowRef:original.rowRef, scopes:scopes.map(scope => scope.key)}};
@@ -43,11 +52,11 @@ export async function prepareProjectHazardSources(sources, {signal} = {}) {
   check(signal);
   return {rows:functional ? adoptProjectFunctionalRows(rows) : rows, functional, issues,
     groups:[...groups.values()].sort((a,b) => `${a.sourceLabel} ${a.label}`.localeCompare(`${b.sourceLabel} ${b.label}`)),
-    sources:sources.map(({id,label,rows:sourceRows}) => ({id,label,rowCount:sourceRows.length})),
+    sources:summaries,
     context:{
-      operationalContext:sources.filter(source => source.repoMeta.operationalContext).map(source => `${source.label}: ${source.repoMeta.operationalContext}`).join('\n\n'),
-      analysisContext:{text:sources.filter(source => source.repoMeta.analysisContext?.text).map(source => `${source.label}: ${source.repoMeta.analysisContext.text}`).join('\n\n'),
-        files:sources.flatMap(source => (source.repoMeta.analysisContext?.files || []).map(file => ({...file, sourceConnectionId:source.id, sourceLabel:source.label})))},
+      operationalContext:contexts.filter(source => source.repoMeta.operationalContext).map(source => `${source.label}: ${source.repoMeta.operationalContext}`).join('\n\n'),
+      analysisContext:{text:contexts.filter(source => source.repoMeta.analysisContext?.text).map(source => `${source.label}: ${source.repoMeta.analysisContext.text}`).join('\n\n'),
+        files:contexts.flatMap(source => (source.repoMeta.analysisContext?.files || []).map(file => ({...file, sourceConnectionId:source.id, sourceLabel:source.label})))},
     }};
 }
 

@@ -41,3 +41,13 @@ it('cancels source preparation without publishing a partial project',async()=>{
  const controller=new AbortController();controller.abort();
  await expect(prepareProjectHazardSources([source('one')],{signal:controller.signal})).rejects.toMatchObject({name:'AbortError'});
 });
+
+it('projects selected boundary rows while consuming sources lazily',async()=>{
+ const catalog=await prepareProjectHazardSources([source('one'),source('two')]);
+ const key=catalog.groups.find(group=>group.sourceId==='one').key;
+ let loaded=0;
+ async function* sources(){loaded++;yield source('one');loaded++;yield source('two');}
+ const model=await prepareProjectHazardSources(sources(),{selectedKeys:new Set([key])});
+ expect(loaded).toBe(2);expect(model.rows).toHaveLength(1);expect(model.rows[0].toArchitecture.csci).toBe('Planner');
+ expect(model.groups).toHaveLength(4);expect(model.sources).toHaveLength(2);
+});

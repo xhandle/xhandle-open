@@ -1,3 +1,4 @@
+import {beginAnalysisHistory} from '../features/continuous-assurance/repositoryChangeHistory';
 import { getClaudeWorkflowDispatcher } from '../features/code-architecture-context/claudeWorkflowDispatch';
 import { claudeRetryAfterMs } from '../features/code-architecture-context/claudeAdaptiveDispatch';
 import { enrichCodeEvidenceRows } from '../features/code-architecture-context/codeEvidenceEnrichment';
@@ -2018,6 +2019,15 @@ async function requestOpenAIProxyJsonWithMetrics({ metricsRun = null, ...params 
   }
 }
 
+// The same configured-provider transport, identity checks and deadlines used by
+// source analysis, with a JSON contract for files that may contain no code.
+export async function requestFunctionalFileImpact(prompt,{signal}={}) {
+  const runGuard=createRunGuard(()=>settingsFromAuth(buildAIAuthOpts()));
+  const {result}=await requestOpenAIProxyJsonWithMetrics({prompt,signal,runGuard,bearer:getLocalAccessToken(),
+    label:'Scoped file impact assessment',jsonMode:true,maxTokens:1024,attempts:2});
+  return result;
+}
+
 async function processResumableFunctionalModel(rows, { scope, bearer, metricsRun, ...options }) {
   const guard = analysisRunGuards.get(metricsRun) || createRunGuard(() => settingsFromAuth(buildAIAuthOpts()));
   const inputKeys = await mapFinalizationBatches(rows, row => [functionalInputKey(row), row.traceId, row.lineage?.status], {signal:options.signal});
@@ -2942,7 +2952,9 @@ export const generateFunctionalDecompositionFromGitHub = async (
   filterFiles = null,
   opts = {}
 ) => {
-  let finishStorageWork, activeCheckpoint;
+  let finishStorageWork, activeCheckpoint, historyObserver;
+  let historyStatus='failed';
+  const historyRequestedAt=Date.now();
   try {
     if (opts.storageKey) finishStorageWork = beginArchitectureStorageWork(opts.storageKey);
     setLoading(true);
@@ -3011,6 +3023,11 @@ export const generateFunctionalDecompositionFromGitHub = async (
       message: local ? `Scanning ${source.folderName}...` : `Scanning ${owner}/${repo} file tree on ${ref}...`,
     });
     const commitSha = ref;
+    if (!local && opts.trackChangeHistory) {
+      historyObserver = await beginAnalysisHistory({scope:outputStorageKey,
+        repo:{owner,repo,branch:displayBranch,token},baselineSha:commitSha,
+        sessionId:resume?.historySessionId,startedAt:resume?.historyStartedAt || historyRequestedAt});
+    }
     if (!local) source = { ...source, sourceType: "github", snapshotId: commitSha, evidenceVersion: 1 };
 
     // List all repo files via GitHub Trees API (no backend state)
@@ -3127,7 +3144,7 @@ export const generateFunctionalDecompositionFromGitHub = async (
     const systemUnderstanding = checkpoint?.systemUnderstanding ?? await deriveSystemUnderstanding({ repoContext, userContext: userAnalysisContext, bearer, metricsRun, signal:opts.signal });
     throwIfAborted(opts.signal);
     runGuard.check();
-    const checkpointContext = { phase: "extraction", version: ANALYSIS_VERSION, fingerprint, actualSettings: runGuard.actual, systemUnderstanding, scope: outputStorageKey, source: codeSourceProvenance(source), inputManifest,
+    const checkpointContext = { historySessionId:historyObserver?.id, historyStartedAt:historyObserver?.startedAt, phase: "extraction", version: ANALYSIS_VERSION, fingerprint, actualSettings: runGuard.actual, systemUnderstanding, scope: outputStorageKey, source: codeSourceProvenance(source), inputManifest,
       analysisMode, baseIdentity, selectedPaths: validFiles.map(file => file.path), analysisContext: userAnalysisContext, repoContext };
     await idbPut(IDB_STORES.cba, checkpointKey, { ...checkpoint, ...checkpointContext });
 
@@ -3540,7 +3557,7 @@ Rules:
     const selectablePaths = new Set(candidates.map(file => file.path));
     const selectionManifest = allFiles.map(file => ({ path: file.path, entryKind: file.entryKind || "file", size: file.size, disposition: selectedPaths.has(file.path) ? "analyzed" : requestedPaths.has(file.path) ? "skipped-limit" : selectablePaths.has(file.path) ? "not-selected" : "excluded-by-policy-or-entry-kind" })).sort((a,b)=>compareSourcePaths(a.path,b.path));
     const coverage = { ...summarizeCodeAnalysisCoverage(publishedLedger, publishedManifest), ...(combined.legacyCoverageUnknown ? { legacyCoverageUnknown: true } : {}) };
-    const runRecord = { coverage, version: 1, analysisVersion: ANALYSIS_VERSION, recoveryPolicy: FUNCTIONAL_RECOVERY_POLICY, generationSettings: runGuard.settings, publishedAt: new Date().toISOString(), selectionManifest, adapterExclusions: sourceProvider?.skipped || [], fingerprint: publicationFingerprint, comparisonFingerprint, inputManifest: publishedManifest, relationshipLedger: publishedLedger,
+    const runRecord = { historySessionId:historyObserver?.id, historyStartedAt:historyObserver?.startedAt, coverage, version: 1, analysisVersion: ANALYSIS_VERSION, recoveryPolicy: FUNCTIONAL_RECOVERY_POLICY, generationSettings: runGuard.settings, publishedAt: new Date().toISOString(), selectionManifest, adapterExclusions: sourceProvider?.skipped || [], fingerprint: publicationFingerprint, comparisonFingerprint, inputManifest: publishedManifest, relationshipLedger: publishedLedger,
       integration: integrationResult ? { ...integrationResult.coverage,
         relationships: integrationResult.rows.map(({from,fromFile,to,toFile,integrationEvidence}) => ({from,fromFile,to,toFile,integrationEvidence})),
         unresolved: integrationState.unresolved, rejected: integrationState.rejected } : null,
@@ -3561,6 +3578,7 @@ Rules:
 
     console.log("📊 Parsed table rows:", architectureRows.length);
     const metadata = {
+      historySessionId:historyObserver?.id, historyStartedAt:historyObserver?.startedAt,
       functionalProcessingError,
       analysisMode,
       integration: integrationResult?.coverage || null,
@@ -3624,6 +3642,7 @@ Rules:
         throw error;
       }
     }
+    historyStatus='completed';
     setTableData(classifiedArchitectureRows);
     return opts?.repoConfig || opts?.storageKey
       ? { rows: classifiedArchitectureRows, metadata }
@@ -3641,6 +3660,7 @@ Rules:
     // Preserve last successful rows on acquisition, model or storage failure.
     throw error;
   } finally {
+    try {await historyObserver?.finish(opts.signal?.aborted ? 'cancelled' : historyStatus);} catch(historyError) {console.warn('Repository history handoff is pending.',historyError);}
     finishStorageWork?.();
     setLoading(false);
   }

@@ -2,7 +2,7 @@ import {fileReviewStatuses} from './incrementalSource';
 import React, {useEffect, useRef,useState} from 'react';
 import {QUICK_SEARCH_COLLECT, filterSearchEntries, isSearchVisible} from '../../components/quickSearchUtils';
 
-export default function ChangeTable({observation, openDatabase, rows, page, setPage, onReview,scope}) {
+export default function ChangeTable({observation, openDatabase, rows, page, setPage, onReview,scope,busy=false}) {
   const table = useRef(null);
   const [status,setStatus]=useState(new Map()),[error,setError]=useState('');
   useEffect(()=>{
@@ -60,7 +60,7 @@ export default function ChangeTable({observation, openDatabase, rows, page, setP
     </div>
     {error && <p role="alert">{error}</p>}
     <table className="w-full text-left text-sm"><thead><tr><th>Change</th><th>File</th><th>Previous path</th><th>Analysis</th></tr></thead>
-      <tbody>{rows.map(row => <tr key={row.path} className="border-t"><td className="py-2">{row.kind}</td><td>{row.path}</td><td>{row.previousPath}</td><td>{observation.baselineSha && observation.origin!=='runner' && <button disabled={status.get(row.path)==='Merged'} onClick={()=>onReview(row)}>{status.get(row.path) || 'Review file update'}</button>}</td></tr>)}</tbody>
+      <tbody>{rows.map(row => <tr key={row.path} className="border-t"><td className="py-2">{row.kind}</td><td>{row.path}</td><td>{row.previousPath}</td><td>{observation.baselineSha && observation.origin!=='runner' ? <button disabled={busy || status.get(row.path)==='Merged'} onClick={()=>onReview(row)}>{status.get(row.path) || 'Review file update'}</button> : <span>Check an original commit baseline to review this file.</span>}</td></tr>)}</tbody>
     </table>
   </section>;
 }

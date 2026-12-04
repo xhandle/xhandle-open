@@ -14,7 +14,7 @@ test('a repeated observation preserves historical outstanding drift',async()=>{
   resolveGitHubRevision.mockResolvedValue('head');
   listGitHubSnapshot.mockImplementation(async (owner,repo,token,sha)=>[file('source',sha)]);
   const result=await assessRepository({baselineSha:'base',lastObservedSha:'head'});
-  expect(result.outstanding).toEqual([{kind:'modified',path:'source'}]);
+  expect(result.outstanding).toEqual([{kind:'modified',path:'source',beforeMode:'100644',afterMode:'100644',beforeEntryKind:'file',afterEntryKind:'file'}]);
   expect(result.sinceLastCheck).toEqual([]);
 });
 test('missing baseline evidence is unknown and inaccessible commits fail the check',async()=>{

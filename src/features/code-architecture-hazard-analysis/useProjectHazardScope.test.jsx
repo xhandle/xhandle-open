@@ -17,11 +17,13 @@ it('defaults to every source, changes to a selected CSCI, and rejects old data w
   expect(loadSource.mock.calls.map(call=>call[1].id)).toEqual(['one','two']);
   expect(scope.mode).toBe('entire');expect(scope.rows).toHaveLength(2);expect(scope.blocked).toBe(false);
   act(()=>scope.change('single',[]));expect(scope.blocked).toBe(true);
+  await act(async()=>{await new Promise(resolve=>setTimeout(resolve,25));});
   act(()=>host.querySelector('button').click());
   expect(document.querySelectorAll('input[type=radio]')).toHaveLength(2);
   act(()=>document.querySelector('input[type=radio]').click());
   expect(scope.blocked).toBe(true);
   act(()=>[...document.querySelectorAll('button')].find(button=>button.textContent==='Apply scope').click());
+  await act(async()=>{await new Promise(resolve=>setTimeout(resolve,25));});
   expect(scope.rows).toHaveLength(1);expect(scope.blocked).toBe(false);
   const oldId=scope.id;
   const next={id:'other',repos:[]};
@@ -48,6 +50,7 @@ it('allows a healthy CSCI when another saved source requires reprocessing',async
   await act(async()=>{await new Promise(resolve=>setTimeout(resolve,25));});
   expect(scope.blocked).toBe(true);expect(scope.error).toBe('Update source two');
   act(()=>scope.change('single',[scope.groups.find(group=>group.sourceId==='one').key]));
+  await act(async()=>{await new Promise(resolve=>setTimeout(resolve,25));});
   expect(scope.rows).toHaveLength(1);expect(scope.error).toBe('');expect(scope.blocked).toBe(false);
  } finally {act(()=>root.unmount());}
 });
@@ -57,4 +60,60 @@ it('starts safely with no active code architecture project',()=>{
  const root=createRoot(document.createElement('div'));
  try{act(()=>root.render(<Harness/>));expect(scope.mode).toBe('entire');expect(scope.rows).toEqual([]);expect(scope.blocked).toBe(true);}
  finally{act(()=>root.unmount());}
+});
+
+it('releases inactive models and reloads only selected sources after catalog discovery',async()=>{
+ let scope;const loadSource=jest.fn(async(owner,source)=>({id:source.id,label:source.id,rows,repoMeta:{}}));
+ function Probe({enabled}){scope=useProjectHazardScope({project,enabled,loadSource,revision});return null;}
+ const root=createRoot(document.createElement('div'));
+ const settle=async()=>{for(let i=0;i<40&&scope.loading;i++)await act(async()=>{await new Promise(r=>setTimeout(r,5));});};
+ try{
+  await act(async()=>{root.render(<Probe enabled/>);});await settle();expect(scope.rows).toHaveLength(2);
+  const key=scope.groups.find(group=>group.sourceId==='one').key;loadSource.mockClear();
+  act(()=>scope.change('single',[key]));await settle();
+  expect(loadSource.mock.calls.map(call=>call[1].id)).toEqual(['one']);expect(scope.rows).toHaveLength(1);
+  expect(scope.groups.some(group=>group.sourceId==='two')).toBe(true);
+  act(()=>root.render(<Probe enabled={false}/>));expect(scope.rows).toEqual([]);expect(scope.groups).toEqual([]);expect(scope.context).toEqual({});
+  await act(async()=>{root.render(<Probe enabled/>);});await settle();expect(scope.rows).toHaveLength(1);
+ }finally{act(()=>root.unmount());}
+});
+it('refreshes catalog entries and selected-source errors instead of reusing stale validation',async()=>{
+ let scope,broken=false,changed=false;
+ const loadSource=jest.fn(async(owner,source)=>({id:source.id,label:source.id,rows:changed?[{...rows[0],architecture:{csci:'Replacement'}}]:rows,repoMeta:{},error:broken&&source.id==='one'?'Reprocess selected source':''}));
+ function Probe(){scope=useProjectHazardScope({project,enabled:true,loadSource,revision});return null;}
+ const root=createRoot(document.createElement('div'));
+ const settle=async()=>{for(let i=0;i<40&&scope.loading;i++)await act(async()=>{await new Promise(r=>setTimeout(r,5));});};
+ try{
+  await act(async()=>{root.render(<Probe/>);});await settle();
+  const key=scope.groups.find(group=>group.sourceId==='one').key;broken=true;
+  act(()=>scope.change('single',[key]));await settle();expect(scope.error).toBe('Reprocess selected source');expect(scope.blocked).toBe(true);
+  loadSource.mockClear();broken=false;changed=true;
+  act(()=>scope.reload());await settle();
+  expect(loadSource.mock.calls.map(call=>call[1].id)).toEqual(['one','two']);
+  expect(scope.groups.every(group=>group.label.includes('Replacement'))).toBe(true);expect(scope.invalid).toBe(true);
+ }finally{act(()=>root.unmount());}
+});
+it('waits for active architecture hydration instead of starting a duplicate project read',async()=>{
+ let scope;const loadSource=jest.fn(async(owner,source)=>({id:source.id,label:source.id,rows,repoMeta:{}}));
+ function Probe({sourceReady}){scope=useProjectHazardScope({project,enabled:true,sourceReady,loadSource,revision});return null;}
+ const root=createRoot(document.createElement('div'));
+ try{
+  await act(async()=>{root.render(<Probe sourceReady={false}/>);});
+  expect(loadSource).not.toHaveBeenCalled();expect(scope.loading).toBe(true);expect(scope.blocked).toBe(true);
+  await act(async()=>{root.render(<Probe sourceReady/>);});
+  for(let i=0;i<40&&scope.loading;i++)await act(async()=>{await new Promise(r=>setTimeout(r,5));});
+  expect(loadSource).toHaveBeenCalledTimes(2);expect(scope.rows).toHaveLength(2);expect(scope.blocked).toBe(false);
+ }finally{act(()=>root.unmount());}
+});
+it('native diagnostic counters retire scoped row ownership on leaving the view',async()=>{
+ const {diagnosticResourceSnapshot}=require('../../lib/diagnosticResources');window.xhandleDesktop={recordDiagnostic:jest.fn()};let scope;
+ const loadSource=async(owner,source)=>({id:source.id,label:source.id,rows,repoMeta:{}});
+ function Probe({enabled}){scope=useProjectHazardScope({project,enabled,revision,loadSource});return null;}
+ const root=createRoot(document.createElement('div'));
+ try{
+  await act(async()=>{root.render(<Probe enabled/>);});
+  for(let i=0;i<40&&scope.loading;i++)await act(async()=>{await new Promise(r=>setTimeout(r,5));});
+  expect(diagnosticResourceSnapshot().counts.retainedRows).toBe(2);
+  act(()=>root.render(<Probe enabled={false}/>));expect(diagnosticResourceSnapshot().counts.retainedRows).toBe(0);
+ }finally{act(()=>root.unmount());delete window.xhandleDesktop;}
 });

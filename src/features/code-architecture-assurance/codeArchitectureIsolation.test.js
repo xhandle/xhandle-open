@@ -85,3 +85,26 @@ test('run-level interruptions survive reload without replacing partial or public
  expect(await readArchitectureCheckpoint(key)).toBeUndefined();
  expect(await readLatestArchitectureCheckpoint(B)).toBeNull();
 });
+
+test('scoped automatic checkpoints do not appear as recovery work for the parent architecture',async()=>{
+ const scoped=B+':assurance:analysis:synthetic';
+ const key='functional-decomposition-checkpoint:'+scoped+':retry';
+ await raw(key,{scope:scoped,phase:'extraction',completedPaths:[],failedFiles:[{path:'logic.cpp',message:'Incomplete response'}],rows:[],totalFiles:1,updatedAt:'2026-11-20T12:00:00Z'});
+ expect(await readLatestArchitectureCheckpoint(B)).toBeNull();
+ expect(await readLatestArchitectureCheckpoint(scoped)).toMatchObject({key,total:1});
+});
+
+test('a full analysis after continuous updates creates a current source version and preserves the previous architecture',async()=>{
+ const {protectSourceCheckpoint}=require('../continuous-assurance/sourceCheckpoints');
+ const {completeUnchangedSource,activeSourceRevision,listSourceVersions,previewSourceVersion,restoreSourceVersion}=require('../continuous-assurance/sourceVersions');
+ await raw(B,rowsB);await raw(B+':metadata',{commitSha:'a'.repeat(40)});await protectSourceCheckpoint(B);
+ await completeUnchangedSource(B,{sequence:0,baselineSha:'a'.repeat(40),targetSha:'b'.repeat(40)});
+ const key=`functional-decomposition-checkpoint:${B}:fresh-analysis`,next=[{from:'New analysis'}];
+ await prepareArchitecturePublication(B,next,{fingerprint:'e'.repeat(64),scope:B},{commitSha:'c'.repeat(40)},key,rowsB);
+ await recoverArchitecturePublication(B,key);
+ expect(await activeSourceRevision(B)).toEqual({sequence:4,commitSha:'c'.repeat(40)});
+ expect((await listSourceVersions(B))[0]).toMatchObject({kind:'Analyzed',rowCount:1});
+ await restoreSourceVersion(B,await previewSourceVersion(B,3));
+ expect((await activeSourceRevision(B)).commitSha).toBe('b'.repeat(40));
+ expect(await readCbaRowsFromIndexedDB(B)).toEqual(rowsB);
+});

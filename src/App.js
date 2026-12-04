@@ -1,3 +1,6 @@
+import {diagnosticResource,registerDiagnosticGuard} from './lib/diagnosticResources';
+import {matchesAssuranceSource} from './features/continuous-assurance/AssuranceSourcePicker';
+import {beginAnalysisHistory} from './features/continuous-assurance/repositoryChangeHistory';
 import AssuranceDashboard from './features/continuous-assurance/AssuranceDashboard';
 import ScenarioCatalogDialog from './features/scenario-catalog/ScenarioCatalogDialog';
 import {addCatalogScenarios, OPEN_SCENARIO_CATALOG} from './features/scenario-catalog/scenarioCatalog';
@@ -4187,6 +4190,11 @@ codeArchitectureScopeRef.current = activeCodeArchitectureRowsKey;
 const { rows: cbaTableData, snapshot: cbaOwnedSnapshot, setRows: setCbaTableData,
   publishRows: publishCbaTableData, adoptRows: adoptCbaTableData, beginLoad: beginCbaLoad } = useScopedArchitectureRows(activeCodeArchitectureRowsKey);
 const [cbaLoadError, setCbaLoadError] = useState("");
+useEffect(()=>{
+  registerDiagnosticGuard('activeLoadReuse',1);
+  const lease=diagnosticResource('architecture.active',{retainedRows:cbaTableData.length,loadedSources:cbaOwnedSnapshot.scope?1:0});
+  return ()=>lease.release();
+},[cbaTableData,cbaOwnedSnapshot.scope]);
 const [cbaReloadRequest, setCbaReloadRequest] = useState(null);
 const requestCbaReload = useCallback(scope => {
   setCbaReloadRequest(previous => ({ scope, revision: (previous?.revision || 0) + 1 }));
@@ -5568,7 +5576,7 @@ async function handleBaselineRepo({
       null,
       {
         signal: analysisController.signal,
-        analysisMode, expectedBaseIdentity, resumeCheckpointKey,
+        analysisMode, expectedBaseIdentity, resumeCheckpointKey, trackChangeHistory:true,
         repoConfig: { ...effectiveRepoConfig, owner: finalOwner, repo: finalRepo, token: finalToken },
         projectId: targetProject?.id || "",
         storageKey,
@@ -5594,6 +5602,14 @@ async function handleBaselineRepo({
     const resultRows = Array.isArray(result) ? result : result?.rows;
     if (publicationCheckpointKey && codeArchitectureScopeRef.current === storageKey) { setCbaLoading(false); publishCbaTableData(storageKey, resultRows); }
     const resultMetadata = Array.isArray(result) ? {} : (result?.metadata || {});
+    if(publicationCheckpointKey && !local && resultMetadata.historySessionId) {
+      try {
+        const recoveredHistory=await beginAnalysisHistory({scope:storageKey,
+          repo:{owner:finalOwner,repo:finalRepo,branch:resultMetadata.branch || effectiveRepoConfig.branch,token:finalToken},
+          baselineSha:resultMetadata.commitSha,sessionId:resultMetadata.historySessionId,startedAt:resultMetadata.historyStartedAt});
+        await recoveredHistory.finish('completed');
+      } catch(historyError) {console.warn('Repository history handoff is pending.',historyError);}
+    }
     const generatedRowCount = Array.isArray(resultRows) ? resultRows.length : 0;
     const openTableFirstForLargeResult = generatedRowCount > 300;
     let generatedRowsPersisted = generatedRowCount === 0;
@@ -7946,12 +7962,17 @@ useEffect(() => {
 
   const projectHazardScope = useProjectHazardScope({
     project: activeCodeArchitectureProject,
-    enabled: section === 'code-architecture' && codeArchitectureWorkspaceTab !== 'architecture',
+    enabled: section === 'code-architecture' && codeArchitectureWorkspaceTab === 'safety' && hazardRemediationTab === 'hazard-analysis',
+    // Let the active-source owner finish hydration before a project scan can
+    // start a second read of the same potentially large architecture snapshot.
+    sourceReady: !cbaLoading && (cbaOwnedSnapshot.scope === activeCodeArchitectureRowsKey || Boolean(cbaLoadError)),
     revision: cbaTableData,
     loadSource: async (project, source, signal) => {
       const key = codeArchitectureRowsKey(project.id, source.id);
       await flushArchitectureWrites(key);
-      const {rows} = await readCodeArchitectureRowsForRepo(project, source, key, {signal});
+      const rows = key === cbaOwnedSnapshot.scope && !cbaLoading && !cbaLoadError
+        ? cbaTableData
+        : (await readCodeArchitectureRowsForRepo(project, source, key, {signal, immutableEvidence:true})).rows;
       const stored = JSON.parse(localStorage.getItem(codeArchitectureMetaKey(project.id, source.id)) || '{}') || {};
       return {error:stored.functionalProcessingError ? `Complete Functional processing for ${source.repoName || source.name || 'this source'} before project analysis.` : '', id:source.id, label:source.repoName || source.name || source.repoId || source.id, rows,
         repoMeta:{...codeSourceProvenance(source), owner:source.owner, repo:source.repo, repoName:source.repoName, repoUrl:source.repoUrl, repoPath:source.repoPath, branch:source.branch, commitSha:source.commitSha, analysisContext:source.analysisContext, repoId:source.repoId || normalizeRepoIdentity(source),
@@ -17660,7 +17681,12 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
     {!activeCodeArchitectureProject && !activeCodeArchitectureFolder && <nav aria-label="Code architecture dashboard views" className="as-workspace-tabs">
       {['Architecture','Continuous Assurance'].map((label,index)=><button key={label} aria-pressed={showContinuousAssurance===Boolean(index)} onClick={()=>setShowContinuousAssurance(Boolean(index))}>{label}</button>)}
     </nav>}
-    {!activeCodeArchitectureProject && !activeCodeArchitectureFolder && showContinuousAssurance && <AssuranceDashboard projects={codeArchitectureProjects}/>}
+    {!activeCodeArchitectureProject && !activeCodeArchitectureFolder && showContinuousAssurance && <AssuranceDashboard projects={codeArchitectureProjects} onSourceUpdated={({projectId,repo,revision}) => {
+      updateCodeArchitectureProject(projectId,project => ({repos:project.repos.map(source =>
+        matchesAssuranceSource(source,repo) ?
+          {...source,commitSha:revision.commitSha,
+            ...codeSourceProvenance({...source,sourceType:'github',evidenceVersion:1,snapshotId:revision.commitSha})} : source)}));
+    }}/>}
     {!activeCodeArchitectureProject && !activeCodeArchitectureFolder && !showContinuousAssurance && (
       <section className="flex min-h-0 flex-1 flex-col overflow-hidden pb-3">
         <div className="mb-4 flex shrink-0 flex-wrap items-center justify-between gap-3">

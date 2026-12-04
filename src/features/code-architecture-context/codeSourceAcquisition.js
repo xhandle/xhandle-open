@@ -62,25 +62,46 @@ function base64Bytes(value) {
   const binary = atob(value.replace(/\s/g, ''));
   return Uint8Array.from(binary, ch => ch.charCodeAt(0));
 }
-export async function readGitHubSnapshotFile({ owner, repo, token, ref, sha, path, signal, onProgress }) {
+function sourceTooLarge(){return Object.assign(new Error('The file exceeds the requested inline read limit. Open the pinned revision to review it.'),{code:'SOURCE_FILE_TOO_LARGE'});}
+async function boundedResponseBytes(response,maxBytes){
+  if(Number(response.headers?.get?.('content-length'))>maxBytes){await response.body?.cancel?.();throw sourceTooLarge();}
+  if(!Number.isFinite(maxBytes)||!response.body?.getReader){
+    const bytes=new Uint8Array(await response.arrayBuffer());if(bytes.length>maxBytes)throw sourceTooLarge();return bytes;
+  }
+  const reader=response.body.getReader(),chunks=[];let size=0;
+  try{
+    for(;;){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>maxBytes){await reader.cancel();throw sourceTooLarge();}chunks.push(value);}
+  }finally{reader.releaseLock?.();}
+  const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}return bytes;
+}
+export async function readGitHubSnapshotFile({ owner, repo, token, ref, sha, path, signal, onProgress, maxBytes=Infinity }) {
   if (!/^[a-f0-9]{40}$/i.test(ref || '')) throw new Error('An immutable GitHub commit is required to read source.');
+  const fileJson=url=>!Number.isFinite(maxBytes)?fetchGitHubJson(url,token,signal,onProgress):githubRateLimitedRequest(url,{headers:headers(token),signal},{onProgress,read:async response=>{
+    if(!response.ok)throw Object.assign(new Error(`GitHub source request failed (${response.status}). The selected revision was not changed.`),{status:response.status,retryable:[408,500,502,503,504].includes(response.status)});
+    if(!response.arrayBuffer&&!response.body?.getReader)return response.json();
+    const bytes=await boundedResponseBytes(response,maxBytes*2+8192);
+    return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+  }});
+  const decode=result=>{
+    if(result.size>maxBytes)throw sourceTooLarge();
+    if(result.encoding!=='base64'||typeof result.content!=='string')throw new Error('GitHub file content unavailable.');
+    const bytes=base64Bytes(result.content);if(bytes.length>maxBytes)throw sourceTooLarge();return bytes;
+  };
   const candidates = [];
   if (sha) candidates.push(async () => {
-    const result = await fetchGitHubJson(`${base(owner, repo)}/git/blobs/${enc(sha)}`, token, signal, onProgress);
-    if (result.encoding !== 'base64' || typeof result.content !== 'string') throw new Error('GitHub blob content unavailable.');
-    return base64Bytes(result.content);
+    const result = await fileJson(`${base(owner, repo)}/git/blobs/${enc(sha)}`);
+    return decode(result);
   });
   const encodedPath = path.split('/').map(enc).join('/');
   candidates.push(async () => {
-    const result = await fetchGitHubJson(`${base(owner, repo)}/contents/${encodedPath}?ref=${enc(ref)}`, token, signal, onProgress);
-    if (result.encoding !== 'base64' || typeof result.content !== 'string') throw new Error('GitHub file content unavailable.');
-    return base64Bytes(result.content);
+    const result = await fileJson(`${base(owner, repo)}/contents/${encodedPath}?ref=${enc(ref)}`);
+    return decode(result);
   });
   // Public raw fallback is pinned to the same commit; never send credentials to another host.
   candidates.push(async () => {
     return githubRateLimitedRequest(`https://raw.githubusercontent.com/${enc(owner)}/${enc(repo)}/${enc(ref)}/${encodedPath}`, { signal }, { onProgress, read: async response => {
       if (!response.ok) throw Object.assign(new Error(`GitHub raw source unavailable (${response.status}).`), {retryable:[408,500,502,503,504].includes(response.status),retryAfterMs:retryAfterMilliseconds(response.headers?.get?.('Retry-After'))});
-      return new Uint8Array(await response.arrayBuffer());
+      return boundedResponseBytes(response,maxBytes);
     } });
   });
   let lastError;
@@ -93,7 +114,7 @@ export async function readGitHubSnapshotFile({ owner, repo, token, ref, sha, pat
       if (content.includes('\0')) throw new Error('Binary source content is unsupported.');
       return { ok: true, content, contentDigest: await digestBytes(bytes), textDigest: await digestText(content), size: bytes.length, decoding: 'utf8-fatal-v1' };
     } catch (error) {
-      if (signal?.aborted || error.name === 'AbortError' || error.code === 'GITHUB_RATE_LIMIT') throw error;
+      if (signal?.aborted || error.name === 'AbortError' || error.code === 'GITHUB_RATE_LIMIT' || error.code==='SOURCE_FILE_TOO_LARGE') throw error;
       lastError = error;
     }
   }

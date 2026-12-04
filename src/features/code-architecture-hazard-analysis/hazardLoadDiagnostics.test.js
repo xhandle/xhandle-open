@@ -10,3 +10,9 @@ test('keeps only eight metadata-only traces with phase timings and progress',()=
  expect(last.phases.map(p=>p.name)).toEqual(['open-storage','hydrate-and-verify']);
  expect(last.elapsedMs).toBeGreaterThanOrEqual(0);
 });
+
+test.each([['failed','error'],['cancelled','canceled'],['complete','complete']])('native restore diagnostics classify %s without inventing an error', (status,stage)=>{
+ const recordDiagnostic=jest.fn();window.xhandleDesktop={recordDiagnostic};
+ try{const trace=beginHazardLoadDiagnostic();trace.finish(status);const event=recordDiagnostic.mock.calls.at(-1)[0];expect(event.stage).toBe(stage);expect(event.error).toBeUndefined();}
+ finally{delete window.xhandleDesktop;}
+});

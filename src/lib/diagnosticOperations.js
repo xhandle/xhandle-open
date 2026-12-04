@@ -1,16 +1,14 @@
+import {diagnosticCounts,diagnosticMemory,diagnosticGuardSnapshot,diagnosticResourceSnapshot} from './diagnosticResources';
 // Only numeric workload sizes and fixed operation labels cross this boundary.
 // Diagnostics are optional in browsers and cannot replace application errors.
 let sequence = 0;
 const lastProgress = new Map();
-const countFields = ['sourceRows','resultRows','hazardRows','nodes','edges','batchStart','batchEnd','completed','total'];
+
 function bridge() {
   try {
     if (typeof window === 'undefined' || window.xhandleDesktop?.diagnosticsEnabled === false) return null;
     return typeof window.xhandleDesktop?.recordDiagnostic === 'function' ? window.xhandleDesktop.recordDiagnostic : null;
   } catch {return null;}
-}
-function sizes(counts) {
-  return Object.fromEntries(countFields.filter(k => Number.isFinite(counts?.[k]) && counts[k] >= 0).map(k => [k, counts[k]]));
 }
 export function diagnosticError(error) {
   const seen = new Set(), chain = [];
@@ -57,18 +55,42 @@ export function diagnosticCheckpoint(operation, stage, counts = {}, options = {}
     if(lastProgress.size>=64 && !lastProgress.has(operation))lastProgress.delete(lastProgress.keys().next().value);
     lastProgress.set(operation, now);
   }
-  try {send({operation,stage,counts:sizes(counts),id:options.id,durationMs:options.durationMs,error:['error','canceled'].includes(stage)?diagnosticError(options.error):undefined});return true;}
+  try {send({operation,stage,counts:diagnosticCounts(counts),memory:diagnosticMemory(),guards:diagnosticGuardSnapshot(),owners:options.owners,id:options.id,durationMs:options.durationMs,error:['error','canceled'].includes(stage)&&Object.prototype.hasOwnProperty.call(options,'error')?diagnosticError(options.error):undefined});return true;}
   catch {return false;}
 }
-function begin(operation, counts, options) {
-  if (!bridge()) return null;
-  const id = `operation-${++sequence}`;
-  const started = performance.now();
-  const sent = diagnosticCheckpoint(operation,'start',counts,{...options,id});
-  return (result,error,failed=false) => {
-    const output = Array.isArray(result) ? {resultRows:result.length} : {};
-    if(sent || failed)diagnosticCheckpoint(operation,failed?(error?.name==='AbortError'?'canceled':'error'):'complete',{...counts,...output},{id,durationMs:performance.now()-started,error});
+export function beginDiagnosticOperation(operation, counts = {}, options = {}) {
+  if (!bridge()) return {progress(){},finish(){}};
+  const id = `operation-${++sequence}`, started=performance.now(), input=diagnosticCounts(counts);
+  let finished=false;
+  const sent=diagnosticCheckpoint(operation,'start',input,{...options,id});
+  return {
+    progress(next={}){if(!finished&&sent)diagnosticCheckpoint(operation,'progress',{...input,...diagnosticCounts(next)},{sampled:true,id});},
+    finish(stage='complete',next={},error){
+      if(finished)return;finished=true;
+      if(sent||stage==='error'){const detail={id,durationMs:performance.now()-started};if(arguments.length>=3)detail.error=error;diagnosticCheckpoint(operation,stage,{...input,...diagnosticCounts(next)},detail);}
+    },
   };
+}
+function begin(operation, counts, options) {
+  if(!bridge())return null;
+  const operationState=beginDiagnosticOperation(operation,counts,options);
+  return (result,error,failed=false)=>{
+    let output={};
+    try {const field=result&&typeof result==='object'?Object.getOwnPropertyDescriptor(result,'rows'):null;const rows=Array.isArray(result)?result:Array.isArray(field?.value)?field.value:null;if(rows)output={resultRows:rows.length};} catch {}
+    operationState.finish(failed?(error?.name==='AbortError'?'canceled':'error'):'complete',output,error);
+  };
+}
+export function installResourceDiagnosticCapture(target = window) {
+  if(!bridge())return ()=>{};
+  const report=()=>{
+    const {counts,owners}=diagnosticResourceSnapshot();
+    diagnosticCheckpoint('workspace.memory','sample',counts,{owners});
+  };
+  const timer=target.setInterval(report,5000);
+  const stop=()=>target.clearInterval(timer);
+  target.addEventListener('unload',stop,{once:true});
+  report();
+  return ()=>{stop();target.removeEventListener('unload',stop);};
 }
 export function withDiagnosticSync(operation, counts, work, options = {}) {
   const finish=begin(operation,counts,options);

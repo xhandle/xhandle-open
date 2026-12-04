@@ -39,3 +39,17 @@ test('an unresponsive worker releases callers after its bounded deadline', async
   jest.advanceTimersByTime(120000); await rejected;
   expect(worker.terminate).toHaveBeenCalled();
 });
+
+test('byte admission rejects overlapping large snapshots before cloning and releases its reservation on failure',async()=>{
+ const graph=require('./hazardMessageGraph');const snapshot=jest.spyOn(graph,'captureHazardSnapshot');
+ const input=['synthetic','x'.repeat(36*1024*1024)];
+ try{
+  const first=requestHazardStorage('saveHazardAnalysis',input).catch(error=>error);
+  await expect(requestHazardStorage('saveHazardAnalysis',input)).rejects.toThrow('memory budget');
+  expect(snapshot).toHaveBeenCalledTimes(1);
+  worker.onerror({message:'Synthetic shutdown'});expect((await first).message).toContain('shutdown');
+  const next=requestHazardStorage('saveHazardAnalysis',input).catch(error=>error);
+  expect(snapshot).toHaveBeenCalledTimes(2);
+  worker.onerror({message:'Synthetic shutdown'});await next;
+ }finally{snapshot.mockRestore();}
+});

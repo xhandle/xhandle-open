@@ -76,7 +76,10 @@ export async function readCbaRowsFromIndexedDB(key, options) {
     finally { db.close(); }
   });
 }
-export async function readFirstCbaRowsFromIndexedDB(keys = [], { onProgress, signal, immutableEvidence = false } = {}) {
+export function readFirstCbaRowsFromIndexedDB(keys=[],options={}) {
+  return withDiagnosticOperation('architecture.read',{},()=>readFirstCbaRowsNow(keys,options));
+}
+async function readFirstCbaRowsNow(keys = [], { onProgress, signal, immutableEvidence = false } = {}) {
   const unique = [...new Set((Array.isArray(keys) ? keys : [keys]).filter(Boolean))];
   let reported = 0;
   const report = value => { if (signal?.aborted) return; reported = Math.max(reported, value); onProgress?.(reported); };
@@ -252,6 +255,11 @@ async function recoverArchitecturePublicationNow(scope, checkpointKey, signal, {
     // Compatibility callers explicitly requesting rows still hydrate once,
     // before commit, so read failure cannot be reported after a successful save.
     const rows = summaryOnly ? undefined : await hydrateRecord(db, XHANDLE_IDB_CBA_STORE, ready.rowRecord, {signal});
+    const assuranceSequence=await rawRecord(db,XHANDLE_IDB_CBA_STORE,`${scope}:assurance:sequence`) || 0;
+    const beforeRows=assuranceSequence?await rawRecord(db,XHANDLE_IDB_CBA_STORE,scope):null;
+    const beforeCount=assuranceSequence?(await inspectRecord(db,XHANDLE_IDB_CBA_STORE,beforeRows,{signal})).count:0;
+    const publishedMetadata={...ready.metadata,rowCount,updatedAt:new Date().toISOString(),storageSaved:true,storageError:''};
+    delete publishedMetadata.assuranceBaselineSha;delete publishedMetadata.assuranceUpdate;delete publishedMetadata.automaticAssurance;
     // Validate all chunks before changing the active pointer. Retry only transient aborts.
     for (let attempt = 0; ; attempt++) {
       if (signal?.aborted) throw new DOMException('Analysis cancelled.', 'AbortError');
@@ -263,13 +271,24 @@ async function recoverArchitecturePublicationNow(scope, checkpointKey, signal, {
       current.onsuccess = () => {
         try {
           if (revision(current.result?.value) !== ready.expected) throw Object.assign(new Error('Architecture was edited before publication. Saved analysis is retained; current edits were not overwritten.'), {code:'SOURCE_PUBLICATION_CONFLICT'});
-          const oldRun = store.get(`${scope}:run`);
+          const oldRun = store.get(`${scope}:run`),oldMetadata=store.get(`${scope}:metadata`),oldSequence=store.get(`${scope}:assurance:sequence`);
           oldRun.onsuccess = () => {
             const deleted = store.get(`${scope}:storage-deleted`);
             deleted.onsuccess = () => {
               try {
                 if (ready.baseIdentity && publicationIdentity(current.result?.value, oldRun.result?.value, deleted.result?.value) !== ready.baseIdentity) {
                   throw Object.assign(new Error('The saved architecture changed during analysis. Current results are preserved; start again from the current analysis.'), {code:'SOURCE_PUBLICATION_CONFLICT'});
+                }
+                if((oldSequence.result?.value || 0)!==assuranceSequence)throw Object.assign(new Error('Source version changed before publication. Retry the completed analysis save.'),{code:'SOURCE_PUBLICATION_CONFLICT'});
+                if(assuranceSequence){
+                  const addVersion=(id,kind,record,count)=>{
+                    const summary={id,kind,createdAt:publishedMetadata.updatedAt,rowCount:count,commitSha:record.metadata?.assuranceBaselineSha || record.metadata?.commitSha || ''};
+                    store.add({key:`${scope}:assurance:version:${id}`,value:{...record,summary}});
+                    store.add({key:`${scope}:assurance:version:${id}:summary`,value:summary});
+                  };
+                  addVersion(assuranceSequence+1,'Before analysis',{rows:current.result.value,run:oldRun.result?.value,metadata:oldMetadata.result?.value},beforeCount);
+                  addVersion(assuranceSequence+2,'Analyzed',{rows:ready.rowRecord,run:ready.runRecord,metadata:publishedMetadata},rowCount);
+                  store.put({key:`${scope}:assurance:sequence`,value:assuranceSequence+2});
                 }
                 // Immutable pointer history reuses existing data; never duplicates the row array.
                 if (current.result) store.put({key:`${scope}:history:${oldRun.result?.value?.root?.split(':$part:').pop() || 'legacy'}`,value:current.result.value});
@@ -311,7 +330,7 @@ export async function readArchitectureCheckpoint(key, { previewOnly = false, sig
     let value;
     if (previewOnly && isChunkedRecord(record)) {
       value = {};
-      for (const field of ['phase','completedPaths','totalFiles','failedFiles','updatedAt','rowRecord','runRecord','metadata','interruption']) {
+      for (const field of ['scope','phase','completedPaths','totalFiles','failedFiles','updatedAt','rowRecord','runRecord','metadata','interruption']) {
         value[field] = await readRecordProperty(db, XHANDLE_IDB_CBA_STORE, record, field, {signal});
       }
     } else value = await hydrateRecord(db, XHANDLE_IDB_CBA_STORE, record, {signal});
@@ -358,7 +377,7 @@ export async function readLatestArchitectureCheckpoint(scope) {
     for (const key of keys) {
       if (String(key).endsWith(':interruption')) continue;
       const value=await readArchitectureCheckpoint(key,{previewOnly:true});
-      if (!value)continue;
+      if (!value || value.scope!==scope)continue;
       const completed=value.completedPaths?.length || (value.phase==='ready-to-publish' ? value.totalFiles || value.metadata?.selectedFiles || 0 : 0);
       const updatedAt=value.interruption?.at || value.updatedAt || value.run?.publishedAt || '';
       if (value.phase!=='ready-to-publish' && (!completed && !value.failedFiles?.length && !value.interruption))continue;

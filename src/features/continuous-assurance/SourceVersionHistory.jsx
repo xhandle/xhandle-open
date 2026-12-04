@@ -56,7 +56,7 @@ export default function SourceVersionHistory({scope, onRestored}) {
   return <section aria-label="Source version history" className="space-y-3">
     {reference && <p>Comparing against version {reference.id}. <button onClick={() => {setReference(null); setComparison(null);}}>Use current source</button></p>}
     {versions.map(v => <button key={v.id} disabled={busy} className="block rounded border px-3 py-2" onClick={() => compare(v.id)}>
-      {v.kind} · v{v.id}{v.kind==='Merged' && ' · '+v.file} · {new Date(v.createdAt).toLocaleString()} · Compare
+      {v.kind} · v{v.id}{v.kind==='Merged' && ' · '+v.file}{v.automatic && ' · Automatic'} · {new Date(v.createdAt).toLocaleString()} · Compare
     </button>)}
     {pages.length > 1 && <button onClick={() => setPages(pages.slice(0,-1))}>Newer versions</button>}
     {versions.at(-1)?.id > 0 && <button onClick={() => setPages([...pages, versions.at(-1).id])}>Older versions</button>}
@@ -65,12 +65,16 @@ export default function SourceVersionHistory({scope, onRestored}) {
       <p>{reference ? 'Version '+reference.id : 'Current source'} ({comparison.currentCount} relationships) → version {comparison.id} ({comparison.targetCount} relationships).</p>
       <p>Changed records: {changes.join(', ') || 'None'}</p>
       {comparison.rowsChanged && <RelationshipComparison comparison={comparison}/>}
+      {version?.automatic && typeof version.automatic === 'object' && <div><h4>Automatic architecture update</h4>
+        <p>{version.automatic.files} files assessed · {version.automatic.counts.new} new · {version.automatic.counts.modified} modified · {version.automatic.counts.impacted} impacted · {version.automatic.counts.removed} removed relationships.</p>
+        <p>{version.automatic.counts.unchangedFiles} files left the architecture unchanged.</p>
+      </div>}
       {version?.pagesKey && <div><p>{version.file} · {version.targetSha.slice(0,12)}</p>
         {operations.map(item=><p key={item.traceId}>{item.kind} · {item.from} → {item.to} · {item.traceId}</p>)}
         {version.pages>1&&<><button disabled={!operationPage} onClick={()=>setOperationPage(operationPage-1)}>Previous changes</button> <button disabled={operationPage+1>=version.pages} onClick={()=>setOperationPage(operationPage+1)}>More changes</button></>}
       </div>}
       <button disabled={busy} onClick={() => {setReference({id:comparison.id}); setComparison(null);}}>Compare another version against this one</button>
-      {!reference && <p>Restoring saves the current source as a new history entry. Review downstream engineering artifacts after restoring.</p>}
+      {!reference && <p>Restoring saves the current source as a new history entry. Review downstream engineering artifacts after restoring. Automatic merging pauses when you restore a version.</p>}
       <button disabled={busy} onClick={() => setComparison(null)}>Cancel</button>
       {!reference && <button className="ml-3 rounded border px-2" disabled={busy || !changes.length} onClick={restore}>Confirm source restoration</button>}
     </div>}

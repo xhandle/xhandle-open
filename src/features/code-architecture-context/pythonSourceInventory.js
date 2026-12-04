@@ -13,6 +13,23 @@ export function buildPythonSourceInventory(path, source, {includeSymbols=false}=
   if (!path.endsWith('.py')) return { version: 2, supported: false, relationships: [], limitation: 'Syntax inventory is currently available for Python only.' };
   const tree = parser.parse(source);
   const text = node => source.slice(node.from, node.to);
+  function syntaxSignature(node) {
+    const tokens = [];
+    const pending = [{node}];
+    while (pending.length) {
+      const entry = pending.pop();
+      if (entry.end) {tokens.push(['end']);continue;}
+      const item = entry.node;
+      if (item.name === 'Comment') continue;
+      if (!item.firstChild) tokens.push([item.name, text(item)]);
+      else {
+        tokens.push(['node',item.name]);
+        pending.push({end:true});
+        for (let child = item.lastChild; child; child = child.prevSibling) pending.push({node:child});
+      }
+    }
+    return JSON.stringify(tokens);
+  }
   const lineStarts = [0]; for (let i = 0; i < source.length; i++) if (source[i] === '\n') lineStarts.push(i + 1);
   const lineAt = offset => { let lo = 0, hi = lineStarts.length; while (lo + 1 < hi) { const mid = (lo + hi) >>> 1; if (lineStarts[mid] <= offset) lo = mid; else hi = mid; } return lo + 1; };
   const moduleScope = { name: '<module>', qualified: `${path} (module)`, kind: 'module', bindings: new Map(), line: 1 };
@@ -56,7 +73,7 @@ export function buildPythonSourceInventory(path, source, {includeSymbols=false}=
       if (!nameNode) return;
       const name = text(nameNode), kind = node.name === 'ClassDefinition' ? 'class' : 'def';
       const record = { kind, name, qualified: scope === moduleScope ? name : `${scope.qualified}.${name}`, parent: scope, line: lineAt(node.from), bindings: new Map(), conditional, decorated: node.parent?.name === 'DecoratedStatement' };
-      if(includeSymbols){record.start=node.from;record.end=node.to;}
+      if(includeSymbols){record.start=node.from;record.end=node.to;record.syntax=syntaxSignature(node);}
       record.bases = [];
       if (kind === 'class') {
         const args = parts.find(part => part.name === 'ArgList');
@@ -177,7 +194,7 @@ export function buildPythonSourceInventory(path, source, {includeSymbols=false}=
   }
   return {
     version: 2, supported: true, relationships: [...relationships.values()].sort((a, b) => a.canonicalId < b.canonicalId ? -1 : 1), presentationExclusions,
-    ...(includeSymbols ? {symbols:definitions.filter(d=>d.kind==='def').map(d=>({name:d.qualified,start:d.start,end:d.end}))} : {}),
+    ...(includeSymbols ? {moduleSyntax:syntaxSignature(tree.topNode),symbols:definitions.filter(d=>d.kind==='def').map(d=>({name:d.qualified,start:d.start,end:d.end,syntax:d.syntax}))} : {}),
     definitionCount: definitions.length, callExpressionCount: calls.length, parseErrors: errors,
     limitation: 'Python syntax inventory: class membership, explicit base expressions and call expressions. Imported references do not prove runtime dispatch; receiver/dynamic targets remain unresolved. Operators, implicit calls, data flows and cross-file dispatch are not a complete semantic graph.',
   };

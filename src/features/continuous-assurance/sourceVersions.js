@@ -1,5 +1,6 @@
+import {assertManualReviewOrder} from './manualReviewQueue';
 import {flushArchitectureWrites,openCbaIndexedDB,withArchitectureStorageCleanup,XHANDLE_IDB_CBA_STORE as STORE} from '../code-architecture-assurance/codeArchitectureStorage';
-import {inspectRecord,isChunkedRecord,requestValue,transactionDone,readRecordProperty} from '../code-architecture-storage/chunkedRecord';
+import {inspectRecord,isChunkedRecord,requestValue,transactionDone,readRecordProperty,putRawRecord} from '../code-architecture-storage/chunkedRecord';
 import {digestText} from '../code-architecture-context/codeSourceAcquisition';
 import {notifyBackupDataChanged} from '../../lib/localBackupEvents';
 
@@ -29,6 +30,10 @@ async function verify(db,scope,record) {
   if(update?.reviewed) {
     const status=await inspectRecord(db,STORE,update.reviewed,{prefix:scope+':assurance:reviewed-files',verifyHashes:true});
     if(status.kind!=='array'||status.count!==update.reviewedCount)throw Error('Version file-review history failed validation.');
+  }
+  if(update?.impactTargets){
+    const targets=await inspectRecord(db,STORE,update.impactTargets,{prefix:scope+':assurance:impact-targets',verifyHashes:true});
+    if(targets.kind!=='array'||targets.count!==update.impactTargetCount)throw Error('Version dependency tracking failed validation.');
   }
   return rows.count;
 }
@@ -103,22 +108,28 @@ export async function restoreSourceVersion(scope,preview) {
   });
 }
 
-async function publishVersion(db,scope,fresh,targetKey,expectedTarget,merging) {
+async function publishVersion(db,scope,fresh,targetKey,expectedTarget,merging,completion=false) {
   const tx=db.transaction(STORE,'readwrite'),done=transactionDone(tx),store=tx.objectStore(STORE);
-  const keys=[...liveKeys(scope),sequenceKey(scope),targetKey];
+  const keys=[...liveKeys(scope),sequenceKey(scope),targetKey,...(fresh.manualGuard?[fresh.manualGuard.key]:[])];
   const reads=keys.map(key=>store.get(key));let failure;
   reads.at(-1).onsuccess=()=>{
     try{
-      const [rows,run,metadata,deleted,cleanup,sequence,target]=reads.map(r=>r.result?.value);
+      const [rows,run,metadata,deleted,cleanup,sequence,target,journal]=reads.map(r=>r.result?.value);
       if((sequence || 0)!==fresh.sequence||deleted||cleanup||!equal({rows,run,metadata},fresh.current)||!equal(target,expectedTarget))throw Error('Concurrent edit detected. Reopen the comparison.');
+      if(fresh.manualGuard&&!equal(journal,fresh.manualGuard.root))throw Error('Repository history changed. Reopen the oldest pending review.');
       const at=new Date().toISOString(),prior=(sequence || 0)+1,restored=prior+1;
       function append(id,kind,record,count){
-        const summary={id,kind,createdAt:at,rowCount:count,commitSha:record.metadata?.assuranceBaselineSha || record.metadata?.commitSha || record.summary?.commitSha || '',restoredFrom:kind==='Restored'?fresh.id:null, ...(merging && kind==='Merged' ? {file:expectedTarget.file,targetSha:expectedTarget.targetSha,operations:expectedTarget.counts,pagesKey:expectedTarget.pagesKey,pages:expectedTarget.pages} : {})};
+        const summary={id,kind,createdAt:at,rowCount:count,commitSha:record.metadata?.assuranceBaselineSha || record.metadata?.commitSha || record.summary?.commitSha || '',restoredFrom:kind==='Restored'?fresh.id:null, ...(completion && kind==='Automatic update' ? {automatic:record.metadata.automaticAssurance} : {}), ...(merging && kind==='Merged' ? {file:expectedTarget.file || 'Commit review',targetSha:expectedTarget.targetSha,automatic:expectedTarget.automatic || false,impact:expectedTarget.impact,operations:expectedTarget.counts,pagesKey:expectedTarget.pagesKey,pages:expectedTarget.pages} : {})};
         store.add({key:versionPrefix(scope)+id,value:{...record,summary}});
         store.add({key:versionPrefix(scope)+id+':summary',value:summary});
       }
-      append(prior,merging?'Before merge':'Before restoration',fresh.current,fresh.currentCount);
-      append(restored,merging?'Merged':'Restored',fresh.target,fresh.targetCount);
+      append(prior,completion?'Before baseline update':merging?'Before merge':'Before restoration',fresh.current,fresh.currentCount);
+      append(restored,completion?'Automatic update':merging?'Merged':'Restored',fresh.target,fresh.targetCount);
+      if(merging&&expectedTarget.file){
+        const impactKey=scope+':assurance:approved-impact:'+JSON.stringify(expectedTarget.file);
+        if(expectedTarget.impactAssessment)store.put({key:impactKey,value:expectedTarget.impactAssessment});
+        else store.delete(impactKey);
+      }
       store.put({key:sequenceKey(scope),value:restored});
       const values=[fresh.target.rows,fresh.target.run,fresh.target.metadata];
       liveKeys(scope).slice(0,3).forEach((key,i)=>{if(values[i]==null)store.delete(key);else store.put({key,value:values[i]});});
@@ -136,13 +147,82 @@ export async function mergeReviewedSource(scope, stageKey, approvalId) {
     try {
       const [proposal,checkpoint] = await readSet(db,[stageKey,original(scope)]);
       if (!checkpoint || !proposal || proposal.id !== approvalId) throw Error('Review the current proposal before merging.');
+      const manualGuard=!proposal.automatic && proposal.repository ? await assertManualReviewOrder(scope,proposal.repository,{
+        baselineSha:proposal.orderedReview?.baselineSha || proposal.base.metadata?.assuranceBaselineSha || proposal.base.metadata?.commitSha,targetSha:proposal.targetSha}) : null;
       const [currentCount,targetCount] = await Promise.all([verify(db,scope,proposal.base),verify(db,scope,proposal.result)]);
       if(proposal.pageHashes?.length!==proposal.pages)throw Error('Rebuild the proposal to verify the review record.');
       for(let i=0;i<proposal.pages;i++){
         const [page]=await readSet(db,[proposal.pagesKey+i]);
         if(!Array.isArray(page) || await digestText(JSON.stringify(page))!==proposal.pageHashes[i])throw Error('Review evidence changed. Rebuild the proposal.');
       }
-      await publishVersion(db,scope,{sequence:proposal.sequence,current:proposal.base,target:proposal.result,currentCount,targetCount},stageKey,proposal,true);
+      await publishVersion(db,scope,{sequence:proposal.sequence,current:proposal.base,target:proposal.result,currentCount,targetCount,manualGuard},stageKey,proposal,true);
     } finally { db.close(); }
+  });
+}
+
+export async function completeAutomaticUpdate(scope, {sequence, baselineSha, targetSha, report, signal}) {
+  await flushArchitectureWrites(scope);
+  return withArchitectureStorageCleanup(scope, async () => {
+    const db = await openCbaIndexedDB();
+    try {
+      const fresh = await previewSourceVersion(scope, 0);
+      const metadata = fresh.current.metadata || {};
+      const update = metadata.assuranceUpdate;
+      if (fresh.sequence !== sequence || update?.rowsRoot !== fresh.current.rows.root || update?.targetSha !== targetSha || update?.baselineSha !== baselineSha || update.pendingImpactCount!==0 || update.reviewedCount!==report.files) {
+        throw Error('The architecture changed during automatic analysis. Run a new repository check.');
+      }
+      const target = {...fresh.current,metadata:{...metadata,commitSha:targetSha,
+        ...(metadata.sourceType === 'github' ? {snapshotId:targetSha} : {}),
+        assuranceBaselineSha:targetSha,assuranceUpdate:{...update,synchronized:true},
+        automaticAssurance:{...report,targetSha,baselineSha,completedAt:new Date().toISOString()}}};
+      const key = scope + ':assurance:automatic-completion:' + report.id;
+      await putRawRecord(db, STORE, key, target);
+      if (signal?.aborted) throw new DOMException('Automatic update stopped','AbortError');
+      await publishVersion(db,scope,{...fresh,target,targetCount:fresh.currentCount},key,target,true,true);
+      return activeSourceRevision(scope);
+    } finally {db.close();}
+  });
+}
+
+// Empty commits still receive an explicit review and an architecture version.
+export async function confirmEmptyCommit(scope,repo,observation) {
+  await flushArchitectureWrites(scope);
+  return withArchitectureStorageCleanup(scope,async()=>{
+    const db=await openCbaIndexedDB();
+    try{
+      const manualGuard=await assertManualReviewOrder(scope,repo,observation);
+      if(!manualGuard)throw Error('Capture repository history before reviewing this commit.');
+      const commit=await rawRecordForEmpty(db,manualGuard.key+':commit:'+observation.targetSha);
+      if(commit.comparisons.find(parent=>parent.parentSha===observation.baselineSha)?.total!==0)throw Error('Review every changed file before completing this commit.');
+      const fresh=await previewSourceVersion(scope,0);
+      const target={...fresh.current,metadata:{...fresh.current.metadata,commitSha:observation.targetSha,assuranceBaselineSha:observation.targetSha}};
+      const key=scope+':assurance:empty-review:'+crypto.randomUUID();
+      await putRawRecord(db,STORE,key,target);
+      await publishVersion(db,scope,{...fresh,target,targetCount:fresh.currentCount,manualGuard},key,target,true);
+      return activeSourceRevision(scope);
+    }finally{db.close();}
+  });
+}
+async function rawRecordForEmpty(db,key){return (await requestValue(db.transaction(STORE).objectStore(STORE).get(key)))?.value;}
+
+export async function completeUnchangedSource(scope,{sequence,baselineSha,targetSha,signal}) {
+  await flushArchitectureWrites(scope);
+  return withArchitectureStorageCleanup(scope,async()=>{
+    const db=await openCbaIndexedDB();
+    try{
+      const fresh=await previewSourceVersion(scope,0),metadata=fresh.current.metadata || {};
+      const active=await activeSourceRevision(scope);
+      if(fresh.sequence!==sequence || active.sequence!==sequence || active.commitSha!==baselineSha ||
+        (metadata.assuranceUpdate&&!metadata.assuranceUpdate.synchronized))throw Error('The architecture changed. Check the current baseline again.');
+      const report={id:crypto.randomUUID(),files:0,detectedFiles:0,impactedFiles:0,counts:{new:0,modified:0,removed:0,impacted:0,unchangedFiles:0},
+        targetSha,baselineSha,completedAt:new Date().toISOString(),reason:'No file differences between pinned revisions.'};
+      const target={...fresh.current,metadata:{...metadata,commitSha:targetSha,assuranceBaselineSha:targetSha,
+        ...(metadata.sourceType==='github'?{snapshotId:targetSha}:{}),assuranceUpdate:null,automaticAssurance:report}};
+      const key=scope+':assurance:automatic-completion:'+report.id;
+      await putRawRecord(db,STORE,key,target);
+      if(signal?.aborted)throw new DOMException('Automatic update stopped','AbortError');
+      await publishVersion(db,scope,{...fresh,target,targetCount:fresh.currentCount},key,target,true,true);
+      return {...report,revision:await activeSourceRevision(scope)};
+    }finally{db.close();}
   });
 }

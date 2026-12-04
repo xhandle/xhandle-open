@@ -145,3 +145,104 @@
   .as-tabs button { gap: 4px; }
   .as-monitor-title { flex-basis: 100%; }
 }
+.assurance .as-source-trigger { display: inline-flex; align-items: center; gap: 10px; padding: 3px 6px; margin-left: -6px; color: var(--muted); border-radius: 6px; text-align: left; }
+.assurance .as-source-trigger:hover { background: var(--hover); }
+.assurance-source-dialog.scenario-catalog { --sc-bg: var(--card); --sc-panel: var(--panel); --sc-line: var(--border); --sc-text: var(--text); --sc-muted: var(--muted); --sc-accent: var(--link); --sc-tint: var(--selected); }
+.as-source-choice { margin-right: auto; min-width: 0; }
+.as-source-choice label { display: flex; gap: 12px; align-items: center; }
+.as-source-choice input { color: var(--text); background: var(--field); border: 1px solid var(--border-strong); border-radius: 6px; padding: 6px 10px; }
+.as-file-workspace > header { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 16px; }
+.as-file-workspace > header p { font-family: ui-monospace, monospace; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.as-file-workspace > p, .as-checkpoint p { color: var(--muted); margin-block: 8px 14px; }
+.assurance .as-secondary, .as-file-workspace button, .as-detail [aria-label="Repository changes"] button { border: 1px solid var(--border); border-radius: 7px; padding: 6px 10px; color: var(--link); background: var(--inset); font-size: 13px; }
+.as-checkpoint { padding: 20px; background: var(--inset); border: 1px solid var(--border); border-radius: 10px; }
+.as-file-workspace th, .as-file-workspace td { padding: 9px 12px; vertical-align: top; }
+@media(max-width:640px) { .as-source-choice { flex-basis: 100%; } .as-source-choice label { flex-wrap: wrap; } }
+.as-review-checkpoint { display: flex; gap: 7px; align-items: center; margin-bottom: 12px; font-size: 12px; color: var(--success-text); }
+.assurance .as-file-workspace .as-primary { color: #fff; background: var(--action); }
+.assurance-source-dialog > .scenario-pages { flex-shrink: 0; margin: 0; padding: 10px 28px; border-top: 1px solid var(--border); }
+.as-code-diff { margin-block: 14px; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--field); }
+.as-code-diff > header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 14px; background: var(--card); border-bottom: 1px solid var(--border); }
+.as-code-diff > header > div { display: flex; align-items: center; gap: 8px; }
+.as-code-diff > header > div[role=group] { margin-left: auto; gap: 3px; }
+.assurance .as-code-diff button[aria-pressed=true] { background: var(--selected); color: var(--selected-text); border-color: var(--border-strong); }
+.as-diff-count { color: var(--muted); font-size: 12px; }
+.as-diff-count b { color: var(--success-text); margin-right: 8px; }
+.as-diff-count em { color: var(--danger-text); margin-right: 5px; font-style: normal; font-weight: 600; }
+.as-diff-revisions { display: grid; grid-template-columns: 1fr 1fr; background: var(--panel); border-bottom: 1px solid var(--border); font-size: 12px; }
+.as-diff-revisions > div { min-width: 0; padding: 10px 14px; }
+.as-diff-revisions > div + div { border-left: 1px solid var(--border); }
+.as-diff-revisions span { display: block; color: var(--muted); margin-bottom: 3px; }
+.as-diff-revisions a { display: flex; align-items: center; gap: 5px; overflow-wrap: anywhere; color: var(--link); font-family: ui-monospace, monospace; }
+.as-diff-message { padding: 16px; font-size: 13px; }
+.as-diff-message button { margin-top: 12px; display: flex; align-items: center; gap: 6px; }
+.as-diff-toolbar, .as-diff-pages { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 9px 14px; background: var(--card); color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--border); }
+.as-diff-toolbar label { display: flex; align-items: center; gap: 7px; }
+.as-diff-toolbar > span { margin-left: auto; }
+.as-diff-scroll { max-height: 420px; overflow: auto; scrollbar-gutter: stable; }
+.assurance .as-code-diff .as-diff-table { width: 100%; border-collapse: collapse; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.65; }
+.assurance .as-code-diff .as-diff-table td { padding: 1px 9px; vertical-align: top; border: 0; white-space: pre; tab-size: 4; }
+.assurance .as-code-diff .as-diff-table td.as-diff-number { width: 4em; min-width: 4em; padding-inline: 8px; user-select: none; text-align: right; color: var(--muted); border-right: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+.assurance .as-code-diff .as-diff-table td.as-diff-marker { width: 2em; user-select: none; text-align: center; }
+.as-diff-table code { font: inherit; color: inherit; white-space: pre; }
+.as-diff-table small { display: block; color: var(--muted); font: 11px/1.6 system-ui; padding-block: 4px; }
+.as-diff-removed { background: var(--danger-bg); }
+.as-diff-added { background: var(--success-bg); }
+.as-diff-empty { background: var(--inset); }
+.as-diff-sign { display: inline-block; width: 2ch; user-select: none; }
+.as-diff-split td:nth-child(2) { border-right: 1px solid var(--border) !important; }
+.as-diff-split td:nth-child(2), .as-diff-split td:nth-child(4) { min-width: 220px; width: 50%; }
+.assurance .as-code-diff .as-diff-table tr.as-diff-gap td { text-align: center; color: var(--muted); background: var(--inset); padding: 6px; font: 12px/1.5 system-ui; }
+.as-diff-pages { border-bottom: 0; border-top: 1px solid var(--border); justify-content: space-between; }
+.as-diff-pages button { display: flex; gap: 6px; align-items: center; }
+.as-update-policy { padding: 12px 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); }
+.as-automation-controls { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 24px; align-items: center; }
+.as-automation-setting { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.as-automation-setting > svg { flex: none; color: var(--link); }
+.as-automation-setting h3 { font-size: 13px; }
+.as-automation-setting > .as-switch { margin-left: auto; flex: none; }
+.as-automation-setting + .as-automation-setting { border-left: 1px solid var(--border); padding-left: 24px; }
+.as-automation-setting select { min-width: 0; max-width: 190px; margin-left: auto; border: 1px solid var(--border); background: var(--field); color: var(--text); padding: 5px 8px; border-radius: 6px; font-size: 12px; }
+.as-update-policy .as-automation-help { margin-top: 7px; font-size: 11px; color: var(--muted); }
+.as-automatic-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; border-top: 1px solid var(--border); margin-top: 9px; padding-top: 9px; }
+.as-automatic-status > strong { font-size: 12px; font-weight: 550; }
+.as-automatic-status p { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.as-automatic-status dl { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.as-automatic-status dl > div { display: flex; align-items: baseline; gap: 5px; font-size: 12px; }
+.as-automatic-status dt { color: var(--muted); }
+.as-automatic-status dd { font-weight: 600; font-variant-numeric: tabular-nums; }
+.as-automatic-status button { margin-left: auto; border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font-size: 12px; }
+@container (max-width: 780px) {
+  .as-automation-controls { grid-template-columns: 1fr; gap: 10px; }
+  .as-automation-setting + .as-automation-setting { border-left: 0; padding-left: 0; border-top: 1px solid var(--border); padding-top: 10px; }
+}
+
+.as-repository-history {border:1px solid var(--as-border,#334155);border-radius:12px;padding:14px;margin-top:12px;font-size:13px;}
+.as-repository-history header,.as-repository-history nav {display:flex;align-items:center;gap:10px;}
+.as-repository-history header h3 {margin:0;font-size:15px;flex:1;}
+.as-repository-history small,.as-repository-history header>span {color:var(--as-muted,#94a3b8);font-size:12px;}
+.as-repository-history button {border:1px solid var(--as-border,#334155);border-radius:6px;padding:4px 8px;font-size:12px;}
+.as-repository-history button:disabled {opacity:.45;}
+.as-journal-workspace {display:grid;grid-template-columns:minmax(220px,36%) minmax(0,1fr);gap:14px;margin-top:12px;}
+.as-journal-queue {border-right:1px solid var(--as-border,#334155);padding-right:12px;}
+.as-journal-queue ol,.as-journal-audit ol {list-style:none;padding:0;margin:0;}
+.as-journal-queue li {margin:0 0 4px;}
+.as-journal-queue li>button {display:flex;gap:9px;width:100%;text-align:left;padding:8px;border-color:transparent;}
+.as-journal-queue li>button[aria-pressed=true] {background:var(--as-accent-soft,rgba(129,140,248,.12));border-color:var(--as-border,#334155);}
+.as-journal-queue strong {display:block;font-size:13px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:280px;}
+.as-journal-queue small {display:block;margin-top:2px;}
+.as-journal-number {color:var(--as-muted,#94a3b8);font-variant-numeric:tabular-nums;}
+.as-journal-review {min-width:0;}
+.as-journal-review header strong {flex:1;}
+.as-repository-history table {width:100%;table-layout:fixed;margin:8px 0;font-size:12px;}
+.as-repository-history td,.as-repository-history th {padding:6px;text-align:left;overflow-wrap:anywhere;border-bottom:1px solid var(--as-border,#334155);}
+.as-repository-history td:first-child,.as-repository-history th:first-child {width:18%;}
+.as-repository-history td:last-child,.as-repository-history th:last-child {width:27%;}
+.as-journal-hint,.as-journal-empty {color:var(--as-muted,#94a3b8);margin:8px 0;}
+.as-journal-file {margin-top:12px;border-top:1px solid var(--as-border,#334155);padding-top:10px;}
+.as-journal-file>header strong {flex:1;}
+.as-journal-audit {margin-top:10px;border-top:1px solid var(--as-border,#334155);padding-top:8px;}
+.as-journal-audit summary {cursor:pointer;font-size:12px;color:var(--as-muted,#94a3b8);}
+.as-journal-audit li {display:flex;justify-content:space-between;gap:12px;padding:5px 0;font-size:12px;}
+@media(max-width:850px){.as-journal-workspace {grid-template-columns:1fr;}.as-journal-queue{border-right:0;padding-right:0;}}
+.as-journal-queue,.as-journal-review {max-height:320px;overflow:auto;}

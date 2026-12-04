@@ -358,3 +358,34 @@ test('integration checkpoint storage failure preserves prior results and allows 
  const checkpoint=await readLatestArchitectureCheckpoint(scope);expect(checkpoint.completed).toBe(1);
  fail=false;const result=await run(['.js'],{resumeCheckpointKey:checkpoint.key});expect(result.rows.filter(row=>row.integrationEvidence)).toHaveLength(2);
 });
+
+test('a tracked architecture run persists its history session before extraction and completes the handoff',async()=>{
+ const {readChangeHistory}=require('../features/continuous-assurance/repositoryChangeHistory');
+ let observedStart=false;
+ sourceHook=async()=>{
+  const history=await readChangeHistory(scope,config);
+  expect(history.entries.some(entry=>entry.type==='analysis-started')).toBe(true);
+  observedStart=true;
+ };
+ const result=await run(['.c'],{trackChangeHistory:true});
+ expect(observedStart).toBe(true);expect(result.metadata.historySessionId).toBeTruthy();
+ let history;
+ for(let attempt=0;attempt<50;attempt++){
+  history=await readChangeHistory(scope,config);
+  if(!history.root.capturePending)break;
+  await new Promise(resolve=>setTimeout(resolve,5));
+ }
+ expect(history.root).toMatchObject({anchorSha:commit,cursor:commit,activeAnalysis:null,capturePending:false});
+ expect(history.entries.some(entry=>entry.type==='analysis-completed')).toBe(true);
+ const published=await readPublishedArchitectureState(scope);
+ expect(published.run.historySessionId).toBe(result.metadata.historySessionId);
+});
+
+test('the non-source impact request uses the configured provider with a JSON response contract',async()=>{
+ const {requestFunctionalFileImpact}=require('./generateFunctionalDecompositionFromGitHub');
+ providerHook=async()=>({result:JSON.stringify({classification:'plain_text',impact:'none',reason:'Synthetic prose note'})});
+ const reply=await requestFunctionalFileImpact('Assess synthetic prose',{signal:new AbortController().signal});
+ expect(JSON.parse(reply).classification).toBe('plain_text');
+ const body=JSON.parse(global.fetch.mock.calls.at(-1)[1].body);
+ expect(body).toMatchObject({response_format:{type:'json_object'},max_tokens:1024});
+});

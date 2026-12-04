@@ -1,3 +1,5 @@
+import {beginDiagnosticOperation} from '../../lib/diagnosticOperations';
+import {diagnosticResource} from '../../lib/diagnosticResources';
 import createHazardRowsWorker from './createHazardRowsWorker';
 import {PAGED_HAZARD} from './hazardRowIndex';
 import {acquireForegroundStoragePriority} from '../../lib/foregroundStoragePriority';
@@ -39,8 +41,10 @@ function execute(run,options={}){
   const release=acquireForegroundStoragePriority();
   let worker;
   try{worker=createHazardRowsWorker();}catch(error){release();reject(error);return;}
+  const diagnostic=beginDiagnosticOperation('hazard.rows.read');
+  const lease=diagnosticResource('hazard.rows',{activeWorkers:1});
   let settled=false;
-  const finish=(error,result)=>{if(settled)return;settled=true;worker.terminate();release();signal?.removeEventListener('abort',abort);if(error)reject(error);else resolve(result);};
+  const finish=(error,result)=>{if(settled)return;settled=true;diagnostic.finish(error?(error.name==='AbortError'?'canceled':'error'):'complete',{resultRows:result?.rows?.length||0,metadataBytes:result?.metadataBytes||0},error);lease.release();worker.terminate();release();signal?.removeEventListener('abort',abort);if(error)reject(error);else resolve(result);};
   const abort=()=>finish(new DOMException('Table read cancelled.','AbortError'));
   signal?.addEventListener('abort',abort,{once:true});
   worker.onerror=event=>{
@@ -50,7 +54,7 @@ function execute(run,options={}){
    event.preventDefault?.();
    finish(new Error(event.message||'Unable to read saved rows.'));
   };
-  worker.onmessage=({data})=>{if(data.type==='progress')onProgress?.(data.progress);else finish(data.type==='error'?new Error(data.message):null,data.result);};
+  worker.onmessage=({data})=>{if(data.type==='progress'){diagnostic.progress(data.progress);onProgress?.(data.progress);}else finish(data.type==='error'?new Error(data.message):null,data.result);};
   try{worker.postMessage({run,options:request});}catch(error){finish(error);}
  });
 }

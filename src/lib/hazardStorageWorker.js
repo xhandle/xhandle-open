@@ -14,15 +14,25 @@ const operations = Object.fromEntries([
 operations.recoveryRecord = recoveryRecord;
 operations.refreshProjectHara = (summary, options) => refreshProjectHaraSheets({ Summary: summary }, options);
 const waiting = [], ready = new Map();
-const drain = () => {
-  while (waiting.length && ready.has(waiting[0])) {
-    const id = waiting.shift(), request = ready.get(id); ready.delete(id);
-    dispatch(id, request.operation, request.args);
-  }
+let draining = false;
+const drain = async () => {
+  if (draining) return;
+  draining = true;
+  try {
+    while (waiting.length && ready.has(waiting[0])) {
+      const id = waiting.shift(), request = ready.get(id); ready.delete(id);
+      // Keep read results and complete workbook copies from accumulating while
+      // an earlier response is still being acknowledged by the renderer.
+      await dispatch(id, request.operation, request.args);
+    }
+  } finally { draining = false; }
 };
 const transport = createHazardGraphTransport(data => globalThis.postMessage(data), (id, args, meta) => {
   ready.set(id, { operation: meta.operation, args }); drain();
-}, id => waiting.push(id));
+}, id => waiting.push(id), id => {
+  const index = waiting.indexOf(id); if (index >= 0) waiting.splice(index,1);
+  ready.delete(id); drain();
+});
 async function dispatch(id, operation, args) {
   try {
     if (!Object.hasOwn(operations, operation)) throw new Error('Unknown hazard storage operation.');

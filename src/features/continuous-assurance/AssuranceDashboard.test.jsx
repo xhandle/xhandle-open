@@ -4,8 +4,16 @@ import {createRoot} from 'react-dom/client';
 import AssuranceDashboard from './AssuranceDashboard';
 import {assessRepository} from './repositoryAssessment';
 
+jest.mock('../../components/generateFunctionalDecompositionFromGitHub',()=>({
+  requestFunctionalFileImpact:jest.fn(),
+  generateFunctionalDecompositionFromGitHub:jest.fn(async()=>{throw Error('Scoped analysis needs additional context');}),
+}));
+jest.mock('./createCodeDiffWorker',()=>()=>({postMessage(){},terminate(){}}));
+jest.mock('./repositoryChangeHistory',()=>({...jest.requireActual('./repositoryChangeHistory'),captureRepositoryHistory:async()=>null}));
 jest.mock('./repositoryAssessment',()=>({assessRepository:jest.fn()}));
 global.IS_REACT_ACT_ENVIRONMENT=true;
+global.TextEncoder=require('util').TextEncoder;
+Object.defineProperty(global,'crypto',{value:require('crypto').webcrypto,configurable:true});
 global.structuredClone=value=>require("v8").deserialize(require("v8").serialize(value));
 test('explicit enablement records a check, pages its changes and restores history on reopen',async()=>{
   const props={projects:[{id:'p',name:'Example',repos:[{id:'s',owner:'example',repo:'source',branch:'main',commitSha:'a'.repeat(40)}]}]};
@@ -32,4 +40,163 @@ test('runner report must match the selected baseline and repeat paths are reject
  expect(validateRunnerReport(report,job)).toBe(report);
  expect(()=>validateRunnerReport({...report,generation:1},job)).toThrow('match');
  expect(()=>validateRunnerReport({...report,changes:[...report.changes,...report.changes]},job)).toThrow('Invalid');
+});
+
+test('selecting a changed file creates its recovery checkpoint and reaches merge and version history', async () => {
+  const {openCbaIndexedDB, XHANDLE_IDB_CBA_STORE: store} = require('../code-architecture-assurance/codeArchitectureStorage');
+  const {putRawRecord} = require('../code-architecture-storage/chunkedRecord');
+  const {codeArchitectureRowsKey} = require('../code-architecture-assurance/codeArchitectureStorage');
+  const acquisition = require('../code-architecture-context/codeSourceAcquisition');
+  const read = jest.spyOn(acquisition, 'readGitHubSnapshotFile').mockResolvedValue({
+    content:'def dispatch():\n    publish()\ndef publish():\n    pass\n', textDigest:'fixture-digest',
+  });
+  const project = {id:'review-ui', name:'Review example', repos:[{id:'source',owner:'example',repo:'control',branch:'main',commitSha:'a'.repeat(40)}]};
+  const scope = codeArchitectureRowsKey(project.id, 'source');
+  const db = await openCbaIndexedDB();
+  await putRawRecord(db, store, scope, []);
+  await putRawRecord(db, store, scope + ':metadata', {commitSha:'a'.repeat(40)});
+  db.close();
+  assessRepository.mockResolvedValue({targetSha:'b'.repeat(40),baselineSha:'a'.repeat(40),
+    outstanding:[{kind:'added',path:'src/dispatch.py'}],sinceLastCheck:null});
+  const host = document.createElement('div'), root = createRoot(host);
+  const button = name => [...host.querySelectorAll('button')].find(item => item.textContent === name);
+  async function waitFor(predicate) {
+    for (let index = 0; index < 100; index++) {
+      await act(async () => {await new Promise(resolve => setTimeout(resolve, 10));});
+      if (predicate()) return;
+    }
+    throw Error(host.textContent);
+  }
+  try {
+    act(() => root.render(<AssuranceDashboard projects={[project]}/>));
+    await waitFor(() => button('Check for changes') && !button('Check for changes').disabled);
+    act(() => button('Check for changes').click());
+    await waitFor(() => host.textContent.includes('1 outstanding file'));
+    act(() => button('Analysis').click());
+    await waitFor(() => button('Review file update'));
+    act(() => button('Review file update').click());
+    await waitFor(() => button('Approve and merge file update') && !button('Approve and merge file update').disabled);
+    expect(host.textContent).toContain('src/dispatch.py');
+    expect(read.mock.calls[0][0].ref).toBe('b'.repeat(40));
+    act(() => button('Approve and merge file update').click());
+    await waitFor(() => host.textContent.includes('Merged ·'));
+    expect(host.textContent).toContain('Merged ·');
+    expect(host.textContent).toContain('Original ·');
+  } finally {act(() => root.unmount());read.mockRestore();}
+});
+
+test('automatic mode is opt-in, applies detected no-impact changes, and persists the mode for this source',async () => {
+  const {openCbaIndexedDB,XHANDLE_IDB_CBA_STORE:store,codeArchitectureRowsKey} = require('../code-architecture-assurance/codeArchitectureStorage');
+  const {putRawRecord,readRecord} = require('../code-architecture-storage/chunkedRecord');
+  const project = {id:'auto-ui',name:'Automatic example',repos:[{id:'s',owner:'example',repo:'source',branch:'main',commitSha:'a'.repeat(40)}]};
+  const scope = codeArchitectureRowsKey(project.id,'s'), db = await openCbaIndexedDB();
+  await putRawRecord(db,store,scope,[]);await putRawRecord(db,store,scope + ':metadata',{commitSha:'a'.repeat(40)});
+  assessRepository.mockResolvedValue({targetSha:'b'.repeat(40),baselineSha:'a'.repeat(40),outstanding:[{kind:'modified',path:'README.md'}]});
+  const host = document.createElement('div'), root = createRoot(host);
+  const settle = () => act(async () => {await new Promise(resolve => setTimeout(resolve,20));});
+  const button = text => [...host.querySelectorAll('button')].find(item => item.textContent === text);
+  function Workspace() {
+    const [saved,setSaved] = React.useState(project);
+    return <AssuranceDashboard projects={[saved]} onSourceUpdated={({revision}) => setSaved(current => ({
+      ...current,repos:current.repos.map(repo => ({...repo,commitSha:revision.commitSha})),
+    }))}/>;
+  }
+  try {
+    act(() => root.render(<Workspace/>));await settle();
+    let mode = host.querySelector('[aria-label="Automatic architecture updates"]');
+    expect(mode.checked).toBe(false);
+    act(() => mode.click());
+    act(() => button('Check for changes').click());
+    for (let index = 0; index < 100 && !host.textContent.includes('Architecture baseline updated'); index++) await settle();
+    expect(host.textContent).toContain('Architecture baseline updated');
+    await settle();await settle();
+    expect(host.textContent).toContain('Architecture baseline updated');
+    expect(host.textContent).toContain('Unchanged files');
+    expect((await readRecord(db,store,scope + ':metadata')).assuranceBaselineSha).toBe('b'.repeat(40));
+    act(() => root.render(null));act(() => root.render(<AssuranceDashboard projects={[project]}/>));await settle();
+    expect(host.querySelector('[aria-label="Automatic architecture updates"]').checked).toBe(true);
+    act(() => button('History').click());
+    let original;
+    for (let index = 0; index < 100 && !original; index++) {
+      await settle();original = [...host.querySelectorAll('button')].find(item => item.textContent.startsWith('Original ·'));
+    }
+    act(() => original.click());
+    for (let index = 0; index < 100 && !button('Confirm source restoration'); index++) await settle();
+    act(() => button('Confirm source restoration').click());
+    for (let index = 0; index < 100 && !host.textContent.includes('Restored ·'); index++) await settle();
+    expect(host.textContent).toContain('Restored ·');
+    act(() => button('Overview').click());await settle();
+    expect(host.querySelector('[aria-label="Automatic architecture updates"]').checked).toBe(false);
+  } finally {act(() => root.unmount());db.close();}
+});
+
+test('a partially applied automatic update can continue in manual review against its latest version',async () => {
+  const {openCbaIndexedDB,XHANDLE_IDB_CBA_STORE:store,codeArchitectureRowsKey} = require('../code-architecture-assurance/codeArchitectureStorage');
+  const {putRawRecord} = require('../code-architecture-storage/chunkedRecord');
+  const {activeSourceRevision} = require('./sourceVersions');
+  const project = {id:'partial-auto-ui',name:'Partial automatic example',repos:[{id:'s',owner:'example',repo:'source',branch:'main',commitSha:'a'.repeat(40)}]};
+  const scope = codeArchitectureRowsKey(project.id,'s'), db = await openCbaIndexedDB();
+  await putRawRecord(db,store,scope,[]);await putRawRecord(db,store,scope + ':metadata',{commitSha:'a'.repeat(40)});
+  const acquisition=require('../code-architecture-context/codeSourceAcquisition');
+  jest.spyOn(acquisition,'readGitHubSnapshotFile').mockResolvedValue({content:'enabled: true\n'});
+  require('../../components/generateFunctionalDecompositionFromGitHub').requestFunctionalFileImpact.mockResolvedValue(JSON.stringify({classification:'configuration',impact:'possible',reason:'Runtime settings changed'}));
+  assessRepository.mockResolvedValue({targetSha:'b'.repeat(40),baselineSha:'a'.repeat(40),outstanding:[
+    {kind:'modified',path:'README.md'},{kind:'modified',path:'settings.yaml'},
+  ]});
+  const host = document.createElement('div'), root = createRoot(host);
+  const button = text => [...host.querySelectorAll('button')].find(item => item.textContent === text);
+  async function waitFor(predicate) {
+    for (let index = 0; index < 100; index++) {
+      await act(async () => {await new Promise(resolve => setTimeout(resolve,10));});
+      if (predicate()) return;
+    }
+    throw Error(host.textContent);
+  }
+  try {
+    act(() => root.render(<AssuranceDashboard projects={[project]}/>));
+    await waitFor(() => !button('Check for changes').disabled);
+    const mode = host.querySelector('[aria-label="Automatic architecture updates"]');
+    act(() => mode.click());
+    act(() => button('Check for changes').click());
+    await waitFor(() => host.textContent.includes('Review this file manually') && button('Check for changes') && !button('Check for changes').disabled);
+    expect(await activeSourceRevision(scope)).toMatchObject({sequence:2,commitSha:'a'.repeat(40)});
+    act(() => button('Changes').click());await waitFor(() => button('Review file update'));
+    act(() => button('Review file update').click());
+    await waitFor(() => host.querySelector('input:not([type=checkbox])'));
+    act(() => {
+      const input = host.querySelector('input:not([type=checkbox])');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'Reviewed configuration impact');
+      input.dispatchEvent(new Event('input',{bubbles:true}));
+    });
+    act(() => button('Stage no-change assessment').click());
+    await waitFor(() => button('Confirm file review') && !button('Confirm file review').disabled);
+    expect(host.textContent).not.toContain('Check for changes against the current baseline');
+  } finally {act(() => root.unmount());db.close();}
+});
+
+test('a scoped automatic failure offers an in-place retry that completes without advancing the failed baseline',async()=>{
+ const {openCbaIndexedDB,XHANDLE_IDB_CBA_STORE:STORE,codeArchitectureRowsKey}=require('../code-architecture-assurance/codeArchitectureStorage');
+ const {putRawRecord,readRecord}=require('../code-architecture-storage/chunkedRecord');
+ const {generateFunctionalDecompositionFromGitHub:generate}=require('../../components/generateFunctionalDecompositionFromGitHub');
+ const project={id:'retry-example',name:'Retry example',repos:[{id:'source',owner:'example',repo:'control',branch:'main',commitSha:'a'.repeat(40)}]};
+ const scope=codeArchitectureRowsKey(project.id,'source'),db=await openCbaIndexedDB();
+ await putRawRecord(db,STORE,scope,[]);await putRawRecord(db,STORE,scope+':metadata',{commitSha:'a'.repeat(40)});
+ assessRepository.mockResolvedValue({targetSha:'b'.repeat(40),baselineSha:'a'.repeat(40),outstanding:[{kind:'added',path:'logic.cpp'}]});
+ generate.mockRejectedValueOnce(Object.assign(new Error('Incomplete table'),{code:'SOURCE_ANALYSIS_INCOMPLETE'}))
+  .mockResolvedValueOnce({rows:[],metadata:{commitSha:'b'.repeat(40),sourceAnalysis:{manifestKey:'synthetic-manifest'}}});
+ const host=document.createElement('div'),root=createRoot(host),settle=()=>act(async()=>{await new Promise(resolve=>setTimeout(resolve,25));});
+ const button=text=>[...host.querySelectorAll('button')].find(item=>item.textContent===text);
+ async function waitFor(test){for(let n=0;n<120;n++){await settle();if(test())return;}throw Error(host.textContent);}
+ try{
+  act(()=>root.render(<AssuranceDashboard projects={[project]}/>));await settle();
+  act(()=>host.querySelector('[aria-label="Automatic architecture updates"]').click());
+  act(()=>button('Check for changes').click());
+  await waitFor(()=>button('Retry automatic update')&&!button('Retry automatic update').disabled);
+  expect((await readRecord(db,STORE,scope+':metadata')).commitSha).toBe('a'.repeat(40));
+  expect(host.textContent).toContain('Scoped analysis could not finish for logic.cpp');
+  act(()=>button('Retry automatic update').click());
+  await waitFor(()=>host.textContent.includes('Architecture baseline updated'));
+  expect((await readRecord(db,STORE,scope+':metadata')).assuranceBaselineSha).toBe('b'.repeat(40));
+  expect(button('Retry automatic update')).toBeUndefined();
+ }finally{act(()=>root.unmount());db.close();}
 });

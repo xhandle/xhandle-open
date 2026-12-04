@@ -1,4 +1,9 @@
+import RepositoryChangeHistory from './RepositoryHistoryPanel';
+import {manualReviewQueue} from './manualReviewQueue';
+import {captureRepositoryHistory} from './repositoryChangeHistory';
 import './assurance.css';
+import {runAutomaticArchitectureUpdate} from './automaticArchitectureUpdate';
+import AssuranceSourcePicker, {assuranceSources} from './AssuranceSourcePicker';
 import {ShieldCheck, GitBranch, RefreshCw, LayoutDashboard, Files, ScanLine, History, Radio, FolderGit2} from 'lucide-react';
 import React, {useEffect, useRef, useState} from 'react';
 import {openDB} from 'idb';
@@ -52,7 +57,7 @@ function ObservationHistory({source,reports}) {
   </section>;
 }
 
-function SourceMonitor({project, repo, sourcePicker}) {
+function SourceMonitor({project, repo, sourcePicker, onSourceUpdated}) {
   const source = JSON.stringify([project.id, repo.id, repo.branch]);
   const storageScope=codeArchitectureRowsKey(project.id,repo.id);
   const [checkpoint,setCheckpoint]=useState(null);
@@ -63,7 +68,7 @@ function SourceMonitor({project, repo, sourcePicker}) {
   },[storageScope]);
   async function protect(){
     setBusy(true);setError('');
-    try{setCheckpoint(await protectSourceCheckpoint(storageScope,{baselineSha:sha}));}
+    try{setCheckpoint(await originalSourceCheckpoint(storageScope) || await protectSourceCheckpoint(storageScope,{baselineSha:sha}));}
     catch(e){setError(e.message);}
     finally{setBusy(false);}
   }
@@ -73,6 +78,15 @@ function SourceMonitor({project, repo, sourcePicker}) {
   const preferenceKey='xhandle:continuous-assurance:schedule:'+source;
   const [schedule,setSchedule]=useState(()=>{try{return JSON.parse(localStorage.getItem(preferenceKey)) || {enabled:false,frequency:'nightly'};}catch{return {enabled:false,frequency:'nightly'};}});
   const [nextCheck, setNextCheck] = useState(null);
+  const updateModeKey = preferenceKey + ':architecture-updates';
+  const [updateMode,setUpdateMode] = useState(() => {
+    try {return localStorage.getItem(updateModeKey) === 'automatic' ? 'automatic' : 'manual';} catch {return 'manual';}
+  });
+  const [automaticState,setAutomaticState] = useState(null);
+  function configureUpdates(mode) {
+    try {localStorage.setItem(updateModeKey,mode);setUpdateMode(mode);}
+    catch (error) {setError(error.message);}
+  }
   const dueKey=preferenceKey+':next:'+schedule.frequency;
   const [history,setHistory] = useState([]);
   const [rows,setRows] = useState([]);
@@ -96,7 +110,7 @@ function SourceMonitor({project, repo, sourcePicker}) {
   useEffect(() => {
     let active=true;
     setRows([]);
-    if (latest && tab==='Changes') {
+    if (latest && (tab==='Changes' || tab==='Analysis')) {
       (async () => {
         const db=await database();
         try {
@@ -124,25 +138,67 @@ function SourceMonitor({project, repo, sourcePicker}) {
         for(let i=0;i<(changes?.length || 0);i+=50)await tx.objectStore('changes').put(changes.slice(i,i+50),[id,i/50]);
         await tx.done;
         if(!signal?.aborted){setHistory(await recent(source));setPage(0);}
+        return {...record,id};
       } finally {db.close();}
   }
-  async function check(baseline=sha.trim(),version=generation) {
+  async function check(baseline=sha.trim(),version=generation,applyAutomatic=updateMode==='automatic') {
     if(controller.current)return;
     const abort=new AbortController();
     controller.current=abort;
-    setBusy(true);setError('');
+    let report, completedRevision, savedGeneration = version;
+    setBusy(true);setError('');setFileReview(null);
+    if (applyAutomatic) setAutomaticState({status:'checking',phase:'Checking repository changes'});
     try {
-      const report=await assessRepository({owner:repo.owner,repo:repo.repo,branch:repo.branch,baselineSha:baseline || null,savedFiles:baseline?null:await savedFileManifest(storageScope,abort.signal),lastObservedSha:version===generation ? latest?.targetSha : null,token:localStorage.getItem('githubToken') || '',signal:abort.signal});
+      report=await assessRepository({owner:repo.owner,repo:repo.repo,branch:repo.branch,baselineSha:baseline || null,savedFiles:baseline?null:await savedFileManifest(storageScope,abort.signal),lastObservedSha:version===generation ? latest?.targetSha : null,token:repo.token || localStorage.getItem('githubToken') || '',signal:abort.signal});
       if(abort.signal.aborted)return;
-      await recordObservation(report,abort.signal,version);
-    } catch(e){if(!abort.signal.aborted)setError(e.message);}
-    finally {controller.current=null;if(!abort.signal.aborted)setBusy(false);}
+      // Repository sequence is independent of the net architecture difference.
+      // A failed capture retains its cursor and is retried at the next check.
+      if(baseline)captureRepositoryHistory({scope:storageScope,repo,baselineSha:checkpoint?.commitSha || baseline,
+        targetSha:report.targetSha,signal:abort.signal,monitoring:true}).catch(()=>{});
+      const observed = await recordObservation(report,abort.signal,version);
+      if (applyAutomatic) {
+        const result = await runAutomaticArchitectureUpdate({scope:storageScope,repo,observation:observed,
+          openObservations:database,signal:abort.signal,onProgress:setAutomaticState});
+        if (abort.signal.aborted) return;
+        setCheckpoint(await originalSourceCheckpoint(storageScope));
+        setGeneration(result.revision.sequence);setSha(result.revision.commitSha);
+        await recordObservation({...report,baselineSha:result.revision.commitSha,outstanding:[],sinceLastCheck:[]},abort.signal,result.revision.sequence);
+        savedGeneration = result.revision.sequence;
+        setAutomaticState({status:'complete',...result});
+        completedRevision = result.revision;
+      } else if (applyAutomatic) setAutomaticState({status:'complete',files:0});
+
+    } catch(e){
+      if(!abort.signal.aborted) {
+        setError(e.message);
+        if (applyAutomatic) setAutomaticState({status:e.code==='ARCHITECTURE_IMPACT_REVIEW_REQUIRED'?'review-required':'error',error:e.message,path:e.sourcePath});
+      }
+    } finally {
+      if (applyAutomatic && report) {
+        try {
+          const live = await activeSourceRevision(storageScope);
+          setCheckpoint(await originalSourceCheckpoint(storageScope));
+          setGeneration(live.sequence);setSha(live.commitSha || baseline);
+          if (live.sequence !== savedGeneration && (!live.commitSha || live.commitSha === report.baselineSha || live.commitSha === report.targetSha)) {
+            const synchronized = live.commitSha === report.targetSha;
+            await recordObservation({...report,baselineSha:live.commitSha || baseline,
+              outstanding:synchronized ? [] : report.outstanding},undefined,live.sequence);
+          }
+        } catch (error) {setError(error.message);}
+      }
+      controller.current=null;setBusy(false);
+      if (abort.signal.aborted) setAutomaticState({status:'stopped',phase:'Automatic update stopped. Completed file updates are saved in History.'});
+      else if (completedRevision) onSourceUpdated?.({projectId:project.id,repo,revision:completedRevision});
+    }
   }
   async function reconcileVersion(revision) {
     const active=await activeSourceRevision(storageScope);
     const baseline=revision ?? active.commitSha;
     setGeneration(active.sequence);setSha(baseline);setPage(0);setFileReview(null);
-    if(baseline)await check(baseline,active.sequence);
+    if(baseline) {
+      await check(baseline,active.sequence,false);
+      onSourceUpdated?.({projectId:project.id,repo,revision:{...active,commitSha:baseline}});
+    }
     else setError('Identify the baseline commit before checking repository drift.');
   }
   const checkRef=useRef(check);
@@ -176,6 +232,18 @@ function SourceMonitor({project, repo, sourcePicker}) {
     catch(e){setError(e.message);return;}
     if(next.enabled&&!schedule.enabled)check();
   }
+  async function reviewFile(change) {
+    try {
+      await captureRepositoryHistory({scope:storageScope,repo,baselineSha:checkpoint?.commitSha || latest.baselineSha,targetSha:latest.targetSha,monitoring:true});
+      const queue=await manualReviewQueue(storageScope,repo);
+      if(queue.root){setTab('Changes');setFileReview(null);return;}
+    }catch(e){setError(e.message);return;}
+    setFileReview({observationId:latest.id,change});
+    setTab('Analysis');
+    if (!checkpoint) await protect();
+  }
+  const changeTable = <ChangeTable scope={storageScope} observation={latest} openDatabase={database}
+    rows={rows} page={page} setPage={setPage} onReview={reviewFile} busy={busy}/>;
   const tabs=[['Overview',LayoutDashboard],['Changes',Files],['Analysis',ScanLine],['History',History]];
   return <section className="assurance">
     <header className="as-heading">
@@ -188,35 +256,74 @@ function SourceMonitor({project, repo, sourcePicker}) {
     <div className={'as-body '+(tab==='Overview'?'':'as-detail')}>
     {tab==='Overview'&&<>
       <DriftOverview generation={generation} latest={latest} history={history} checkpoint={checkpoint} sha={sha} busy={busy} setSha={setSha} check={()=>check()} openTab={setTab}/>
-      <section className="as-monitor"><div className="as-monitor-title"><Radio size={19}/><div><h3>Monitoring</h3><p>{schedule.enabled && schedule.frequency!=='manual' && nextCheck?'Next check · '+new Date(nextCheck).toLocaleString():'Schedule checks while this view is open.'}</p></div></div>
-        <select aria-label="Monitoring frequency" value={schedule.frequency} onChange={e=>configure({...schedule,frequency:e.target.value})}><option value="manual">Manual</option><option value="1">Hourly</option><option value="6">Every 6 hours</option><option value="12">Every 12 hours</option><option value="nightly">Nightly · local midnight</option><option value="168">Weekly</option></select>
-        <label className="as-switch"><input type="checkbox" aria-label="Monitor while this view is open" checked={schedule.enabled} disabled={busy} onChange={e=>configure({...schedule,enabled:e.target.checked})}/><span aria-hidden="true"/>{schedule.enabled?'On':'Off'}</label>
-      </section>
     </>}
+    {(tab==='Overview' || automaticState?.status==='running' || automaticState?.status==='checking') && <section className="as-update-policy">
+      <div className="as-automation-controls">
+        <div className="as-automation-setting"><Radio size={16}/><h3>Monitoring</h3>
+          <select aria-label="Monitoring frequency" value={schedule.frequency} onChange={e=>configure({...schedule,frequency:e.target.value})}>
+            <option value="manual">Manual</option><option value="1">Hourly</option><option value="6">Every 6 hours</option>
+            <option value="12">Every 12 hours</option><option value="nightly">Nightly · local midnight</option><option value="168">Weekly</option>
+          </select>
+          <label className="as-switch"><input type="checkbox" role="switch" aria-label="Monitor while this view is open" checked={schedule.enabled} disabled={busy}
+            onChange={e=>configure({...schedule,enabled:e.target.checked})}/><span aria-hidden="true"/>{schedule.enabled?'On':'Off'}</label>
+        </div>
+        <div className="as-automation-setting"><ShieldCheck size={16}/><h3>Automatic architecture updates</h3>
+          <label className="as-switch"><input type="checkbox" role="switch" aria-label="Automatic architecture updates" checked={updateMode==='automatic'} disabled={busy}
+            onChange={event=>configureUpdates(event.target.checked?'automatic':'manual')}/><span aria-hidden="true"/>{updateMode==='automatic'?'On':'Off'}</label>
+        </div>
+      </div>
+      <p className="as-automation-help">{schedule.enabled && schedule.frequency!=='manual' && nextCheck ?
+        'Next check · '+new Date(nextCheck).toLocaleString()+' · ' : ''}Checks run while this view is open.{updateMode==='automatic'?' Automatic updates use configured AI when needed.':''}</p>
+      {automaticState && <div className="as-automatic-status" role="status">
+        <strong>{automaticState.status==='complete' ? automaticState.files ? 'Architecture baseline updated' : 'No outstanding source changes' :
+          automaticState.status==='review-required' ? 'File impact needs review' : automaticState.status==='error' ? 'Automatic update needs attention' : automaticState.phase || 'Automatic update'}</strong>
+        {automaticState.status==='review-required'&&<button disabled={busy} onClick={()=>setTab('Changes')}>Review file impact</button>}
+        {automaticState.path && automaticState.status!=='review-required' && <p>{automaticState.path} · {automaticState.completed || 0} / {automaticState.total || '…'} files</p>}
+        {automaticState.impactedFiles>0 && <p>{automaticState.impactedFiles} connected source files assessed for architecture impact.</p>}
+        {automaticState.counts && <dl>{[['new','New'],['modified','Modified'],['impacted','Impacted'],['removed','Removed'],['unchangedFiles','Unchanged files']].map(([key,label]) =>
+          <div key={key}><dt>{label}</dt><dd>{automaticState.counts[key].toLocaleString()}</dd></div>)}</dl>}
+        {['error','review-required'].includes(automaticState.status)&&updateMode==='automatic'&&<button disabled={busy} onClick={()=>check(sha.trim(),generation,true)}>Retry automatic update</button>}
+        {busy && <button onClick={()=>controller.current?.abort()}>Stop automatic update</button>}
+      </div>}
+    </section>}
     {tab==='Overview'&&<RunnerSettings job={{format:1,source,generation,owner:repo.owner,repo:repo.repo,branch:repo.branch,baselineSha:sha.trim(),frequency:schedule.frequency==='manual'?'nightly':schedule.frequency,timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone}}
       receive={report=>recordObservation({...report,outstanding:report.changes,origin:'runner'})}/>}
     {tab==='Changes'&&latest?.origin==='runner'&&<p>Runner observation. Check for changes to verify the files before merging.</p>}
-    {tab==='Changes'&&<ChangeTable scope={storageScope} observation={latest} openDatabase={database} rows={rows} page={page} setPage={setPage} onReview={change=>{setFileReview({observationId:latest.id,change});setTab('Analysis');}}/>}
-    {tab==='Analysis'&&<ScopeAssessment key={latest?.id} storageScope={storageScope} observation={latest} openObservations={database}/>}
-    {tab==='Analysis'&&fileReview && fileReview.observationId===latest?.id && (checkpoint ?
-      <FileUpdateReview key={fileReview.change.path} scope={storageScope} repo={repo} observation={latest} change={fileReview.change}
-        onMerged={async()=>{setTab('History');await reconcileVersion();}}/> :
-      <button disabled={busy} onClick={protect}>Protect original source checkpoint to review this update</button>)}
+    {tab==='Changes'&&<><RepositoryChangeHistory scope={storageScope} repo={repo} onMerged={reconcileVersion}/><details><summary>Net file changes</summary>{changeTable}</details></>}
+    {tab==='Analysis'&&<>
+      {fileReview && fileReview.observationId===latest?.id ? <section className="as-file-workspace">
+        <header><div><h3>Review architecture update</h3><p>{fileReview.change.path}</p></div>
+          <button className="as-secondary" onClick={()=>setFileReview(null)}>Choose another file</button></header>
+        {checkpoint ? <><p className="as-review-checkpoint"><ShieldCheck size={15}/>Recovery checkpoint saved · {checkpoint.rowCount.toLocaleString()} relationships</p><FileUpdateReview key={fileReview.change.path} scope={storageScope} repo={repo} observation={latest} change={fileReview.change}
+          onMerged={async()=>{setTab('History');await reconcileVersion();}}/></> :
+          <div className="as-checkpoint">
+            <h3>{busy?'Saving a recovery checkpoint…':'Recovery checkpoint required'}</h3>
+            <p>Keep the current architecture available in History before applying this file update.</p>
+            {busy ? <p role="status">Preparing the original architecture for review…</p> :
+              <button className="as-primary" onClick={protect}>Retry checkpoint and continue</button>}
+          </div>}
+      </section> : <section className="as-file-workspace"><h3>Choose a file to review</h3>
+        <p>Inspect the proposed relationship changes for each file, then approve its architecture update.</p>{changeTable}</section>}
+      <ScopeAssessment key={latest?.id} storageScope={storageScope} observation={latest} openObservations={database}/>
+    </>}
     {tab==='History'&&<div>{checkpoint?<p>Original source checkpoint · {checkpoint.rowCount} relationships · {new Date(checkpoint.createdAt).toLocaleString()}</p>:<button disabled={busy} onClick={protect} className="rounded border px-3 py-1">Protect original source checkpoint</button>}</div>}
-    {tab==='History'&&checkpoint&&<SourceVersionHistory scope={storageScope} onRestored={reconcileVersion}/>}
+    {tab==='History'&&checkpoint&&<SourceVersionHistory scope={storageScope} onRestored={async revision=>{configureUpdates('manual');setAutomaticState(null);await reconcileVersion(revision);}}/>}
     {tab==='History'&&generation>0&&<DownstreamReview key={generation} projectId={project.id} repoId={repo.id} scope={storageScope} generation={generation}/>}
+    {tab==='History'&&<RepositoryChangeHistory scope={storageScope} repo={repo} onMerged={reconcileVersion}/>}
     {tab==='History'&&<ObservationHistory source={source} reports={history}/>}
     </div></section>;
 }
-export default function AssuranceDashboard({projects}) {
-  const connections=projects.flatMap(project=>(project.repos || []).filter(repo=>repo.owner && repo.repo && repo.branch).map(repo=>({project,repo,key:JSON.stringify([project.id,repo.id,repo.branch])})));
-  const [selection,setSelection]=useState('');
-  const connection=connections.find(c=>c.key===selection) || connections[0];
-  if(!connection)return <section className="assurance"><header className="as-heading">
+export default function AssuranceDashboard({projects,onSourceUpdated}) {
+  const entries = assuranceSources(projects);
+  const [selection, setSelection] = useState(null);
+  const connection = entries.find(item => item.key === selection?.key && !item.reason);
+  const selected = connection ? {...connection, repo:{...connection.repo, branch:selection.repo.branch}} :
+    entries.find(item => !item.reason && item.repo.branch);
+  const sourcePicker = <AssuranceSourcePicker projects={projects} selected={selected} onSelect={setSelection}/>;
+  if (!selected) return <section className="assurance"><header className="as-heading">
     <div className="as-mark"><ShieldCheck size={26}/></div><div className="as-title"><h2>Continuous Assurance</h2></div>
   </header><div className="as-body"><section className="as-card as-setup"><FolderGit2 size={26}/>
-    <h4>Connect a repository</h4><p>Choose a GitHub repository and branch in Code-Based Architecture to start tracking changes.</p>
+    <h4>Choose an architecture source</h4><p>Explore saved code-based projects and choose a repository revision to monitor.</p>{sourcePicker}
   </section></div></section>;
-  const sourcePicker=<select aria-label="Project and repository" value={connection.key} onChange={e=>setSelection(e.target.value)}>{connections.map(c=><option key={c.key} value={c.key}>{c.project.name} · {c.repo.owner}/{c.repo.repo} · {c.repo.branch}</option>)}</select>;
-  return <SourceMonitor key={connection.key} project={connection.project} repo={connection.repo} sourcePicker={sourcePicker}/>;
+  return <SourceMonitor key={JSON.stringify([selected.key,selected.repo.owner,selected.repo.repo,selected.repo.branch])} project={selected.project} repo={selected.repo} sourcePicker={sourcePicker} onSourceUpdated={onSourceUpdated}/>;
 }

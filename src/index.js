@@ -1,5 +1,5 @@
 import AppRecoveryBoundary from './components/AppRecoveryBoundary';
-import { installDiagnosticErrorCapture } from './lib/diagnosticOperations';
+import { installDiagnosticErrorCapture, installResourceDiagnosticCapture } from './lib/diagnosticOperations';
 import React from "react";
 import ReactDOM from "react-dom/client";
 import "./index.css";
@@ -8,6 +8,7 @@ import { installAIRequestAuthShim } from "./lib/installAIRequestAuthShim";
 import { installDesktopUpdateSave } from './lib/desktopUpdateSave';
 
 installDiagnosticErrorCapture();
+installResourceDiagnosticCapture();
 installAIRequestAuthShim();
 installDesktopUpdateSave();
 

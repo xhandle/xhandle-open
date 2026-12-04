@@ -1,3 +1,4 @@
+import {beginDiagnosticOperation} from '../../lib/diagnosticOperations';
 import {sha256} from 'hash.js';
 import {hazardChunkKey,hazardChunkDigest,validateHazardDescriptor} from './hazardRunChunks';
 import {incompleteHazardSource} from './hazardSourceIntegrity';
@@ -310,6 +311,7 @@ export async function saveCodeArchitectureHazardRun(run, { notify = true, onSave
   const previous = saveQueues.get(run.id);
   const queuedRevision=run[WORKING_SET]?.revision;
   const previousSourceRevision=queuedSourceRevisions.get(run.id);
+  const diagnostic=beginDiagnosticOperation('hazard.save',{sourceRows:run.generatedSheets?.Summary?.length||0});
   const work = (async () => {
     const priorSaved=await previous?.catch(() => undefined);
     // Preserve existing local save-queue semantics for rapid consecutive edits.
@@ -383,7 +385,8 @@ export async function saveCodeArchitectureHazardRun(run, { notify = true, onSave
   // Reserve the queue slot before synchronous events or callbacks can enqueue
   // another revision. Work yields above before opening storage.
   state('saving'); // Protect results from reload while queued or writing, too.
-  try { return await work; }
+  try { const result=await work;diagnostic.finish('complete');return result; }
+  catch(error){diagnostic.finish(error?.name==='AbortError'?'canceled':'error',{},error);throw error;}
   finally {
     if (saveQueues.get(run.id) === work) {saveQueues.delete(run.id);queuedSourceRevisions.delete(run.id);}
     if (current()) saveOwners.delete(run.id);

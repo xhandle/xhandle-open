@@ -59,3 +59,37 @@ test('throttled console capture snapshots strings instead of retaining mutable E
  const error=new Error('observed failure');target.console.error('Queued failure',error);error.message='changed later';
  jest.advanceTimersByTime(1000);expect(reportFailure.mock.calls.at(-1)[0].error[0].message).toBe('observed failure');dispose();jest.useRealTimers();
 });
+
+test('operation IDs correlate progress and completion with before/after heap observations',()=>{
+ const {beginDiagnosticOperation}=require('./diagnosticOperations');const recordDiagnostic=jest.fn();window.xhandleDesktop={recordDiagnostic};
+ const original=Object.getOwnPropertyDescriptor(performance,'memory');
+ try{
+  Object.defineProperty(performance,'memory',{configurable:true,value:{usedJSHeapSize:1000,totalJSHeapSize:2000,jsHeapSizeLimit:10000}});
+  const operation=beginDiagnosticOperation('hazard.scope.load',{sourceRows:100,prompt:'discard'});
+  operation.progress({completed:25,total:100});performance.memory.usedJSHeapSize=1500;operation.finish('complete',{resultRows:50});operation.finish('error');
+  const calls=recordDiagnostic.mock.calls.map(([event])=>event);expect(calls).toHaveLength(3);expect(new Set(calls.map(event=>event.id)).size).toBe(1);
+  expect(calls[0].memory.heapUsedBytes).toBe(1000);expect(calls[2].memory.heapUsedBytes).toBe(1500);expect(calls[2].stage).toBe('complete');expect(JSON.stringify(calls)).not.toContain('discard');
+ }finally{if(original)Object.defineProperty(performance,'memory',original);else delete performance.memory;}
+});
+test('numeric resource leases snapshot counts without retaining caller objects and release cleanly',()=>{
+ const {diagnosticResource,diagnosticResourceSnapshot,diagnosticCounts}=require('./diagnosticResources');window.xhandleDesktop={recordDiagnostic:jest.fn()};
+ const counts={retainedRows:75000,snapshotBytes:1024,prompt:'discard',rows:[{private:'discard'}]};const lease=diagnosticResource('hazard.scope',counts);counts.retainedRows=1;
+ try{
+  const summary=diagnosticResourceSnapshot();expect(summary.counts.retainedRows).toBe(75000);expect(JSON.stringify(summary)).not.toContain('discard');
+  lease.update({retainedRows:100});expect(diagnosticResourceSnapshot().counts.retainedRows).toBe(100);
+  expect(diagnosticCounts({get sourceRows(){throw Error('getter');},resultRows:1})).toEqual({resultRows:1});
+ }finally{lease.release();}expect(diagnosticResourceSnapshot().counts.retainedRows).toBe(0);
+});
+test('periodic reports include loaded guard flags and uninstall cancels reporting',()=>{
+ jest.useFakeTimers();const recordDiagnostic=jest.fn();window.xhandleDesktop={recordDiagnostic};
+ const {installResourceDiagnosticCapture}=require('./diagnosticOperations'),{registerDiagnosticGuard}=require('./diagnosticResources');
+ registerDiagnosticGuard('snapshotBudgetBytes',134217728);registerDiagnosticGuard('private','discard');
+ const stop=installResourceDiagnosticCapture();try{
+  expect(recordDiagnostic.mock.calls.at(-1)[0].guards.snapshotBudgetBytes).toBe(134217728);expect(recordDiagnostic.mock.calls.at(-1)[0].guards.private).toBeUndefined();
+  jest.advanceTimersByTime(10000);expect(recordDiagnostic).toHaveBeenCalledTimes(3);stop();jest.advanceTimersByTime(10000);expect(recordDiagnostic).toHaveBeenCalledTimes(3);
+ }finally{stop();jest.useRealTimers();}
+});
+test('a hostile result getter cannot turn successful application work into a diagnostic failure',()=>{
+ window.xhandleDesktop={recordDiagnostic:jest.fn()};const getter=jest.fn(()=>{throw Error('unavailable');});const result=Object.defineProperty({},'rows',{get:getter});
+ expect(withDiagnosticSync('test.result',{},()=>result)).toBe(result);expect(getter).not.toHaveBeenCalled();
+});

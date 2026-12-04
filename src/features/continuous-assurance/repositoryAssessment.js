@@ -13,7 +13,7 @@ function indexInventory(entries) {
 
 // Identical blobs may legitimately appear under several paths. Preserve separate
 // additions and deletions unless both sides identify a unique relocation.
-export function compareInventories(before, after) {
+export function compareInventories(before, after, {includeEntryEvidence=false}={}) {
   const original = indexInventory(before);
   const current = indexInventory(after);
   const added = new Map();
@@ -45,7 +45,11 @@ export function compareInventories(before, after) {
   for (const paths of added.values()) {
     for (const path of paths) changes.push({kind:'added', path});
   }
-  return changes.sort((a,b) => compareSourcePaths(a.path,b.path));
+  return changes.sort((a,b) => compareSourcePaths(a.path,b.path)).map(change=>{
+    if(!includeEntryEvidence)return change;
+    const before=original.get(change.previousPath || change.path),after=current.get(change.path);
+    return {...change,...(before?.mode?{beforeMode:before.mode,beforeEntryKind:before.entryKind}:{}),...(after?.mode?{afterMode:after.mode,afterEntryKind:after.entryKind}:{})};
+  });
 }
 
 // Reading both complete pinned trees also handles non-linear histories.
@@ -62,7 +66,7 @@ export async function assessRepository({owner, repo, branch, baselineSha, lastOb
   async function delta(sha) {
     if (!sha) return null;
     if (sha === targetSha) return [];
-    return compareInventories(await inventory(sha), await inventory(targetSha));
+    return compareInventories(await inventory(sha), await inventory(targetSha),{includeEntryEvidence:true});
   }
   let outstanding = await delta(baselineSha);
   let coverage=null;

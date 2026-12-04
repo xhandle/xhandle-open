@@ -106,3 +106,24 @@ it('cancelling a rate-limit pause never tries Contents or raw fallback', async (
  })).rejects.toThrow(/cancelled/);
  expect(fetch).toHaveBeenCalledTimes(1);
 });
+
+it('bounded consumers reject oversized metadata without downloading a raw fallback',async()=>{
+ global.fetch=jest.fn(async()=>({ok:true,json:async()=>({size:1024,encoding:'none',content:''})}));
+ await expect(readGitHubSnapshotFile({owner:'example',repo:'control',ref:revision,path:'large.txt',maxBytes:32})).rejects.toMatchObject({code:'SOURCE_FILE_TOO_LARGE'});
+ expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('a raw streaming fallback stops at the byte limit and cancels its reader',async()=>{
+ const cancel=jest.fn(async()=>{}),releaseLock=jest.fn(),read=jest.fn().mockResolvedValueOnce({done:false,value:new Uint8Array(20)}).mockResolvedValueOnce({done:false,value:new Uint8Array(20)});
+ global.fetch=jest.fn(async url=>url.includes('raw.githubusercontent')?{ok:true,body:{getReader:()=>({read,cancel,releaseLock})},headers:{get:()=>null}}:{ok:true,json:async()=>({encoding:'none',content:''})});
+ await expect(readGitHubSnapshotFile({owner:'example',repo:'control',ref:revision,path:'large.txt',maxBytes:32})).rejects.toMatchObject({code:'SOURCE_FILE_TOO_LARGE'});
+ expect(read).toHaveBeenCalledTimes(2);expect(cancel).toHaveBeenCalledTimes(1);expect(releaseLock).toHaveBeenCalledTimes(1);
+});
+
+it('bounds a content API response before JSON parsing or base64 decoding',async()=>{
+ const cancel=jest.fn(async()=>{}),releaseLock=jest.fn();
+ const read=jest.fn().mockResolvedValueOnce({done:false,value:new Uint8Array(9000)});
+ global.fetch=jest.fn(async()=>({ok:true,headers:{get:()=>null},body:{getReader:()=>({read,cancel,releaseLock})}}));
+ await expect(readGitHubSnapshotFile({owner:'example',repo:'control',ref:revision,path:'large.txt',maxBytes:32})).rejects.toMatchObject({code:'SOURCE_FILE_TOO_LARGE'});
+ expect(fetch).toHaveBeenCalledTimes(1);expect(cancel).toHaveBeenCalledTimes(1);
+});
