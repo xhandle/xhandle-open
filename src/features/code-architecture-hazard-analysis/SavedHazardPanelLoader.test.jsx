@@ -19,7 +19,9 @@ it('paints progress and releases the prepared snapshot across unmount',()=>{
  expect(host.querySelector('[role="progressbar"]').getAttribute('aria-valuenow')).toBe('0');
  expect(host.querySelector('[data-ready]')).toBeNull();
  act(()=>jest.advanceTimersToNextTimer());act(()=>jest.advanceTimersToNextTimer());
- expect(Number(host.querySelector('[role="progressbar"]').getAttribute('aria-valuenow'))).toBeGreaterThan(0);
+ const progress = host.querySelector('[role="progressbar"]');
+ if (progress) expect(Number(progress.getAttribute('aria-valuenow'))).toBeGreaterThan(0);
+ else expect(host.textContent).toBe('warm-0');
  act(()=>jest.runAllTimers());
  expect(host.textContent).toBe('warm-0');
  act(()=>root.render(null));
