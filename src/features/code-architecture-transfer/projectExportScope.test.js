@@ -107,3 +107,16 @@ test('invalid category rejects export and architecture-only selection is support
  const file=await exportProjectArchive(project,{categories:[]});fresh();await importProjectArchive(file);
  expect(JSON.parse(localStorage.getItem('xhandle.codeArchitectureProjects'))[0].id).toBe(project.id);
 });
+
+test('project scenario catalog and scoped hazard results survive export and import',async()=>{
+  const {saveCodeArchitectureHazardContexts,loadCodeArchitectureHazardContexts}=require('../code-architecture-hazard-analysis/codeArchitectureHazardContextStore');
+  const {projectHazardScopeId}=require('../code-architecture-hazard-analysis/projectHazardScope');
+  const contexts=[{id:'scenario',scenario:'Nominal operation',mode:'Automatic'}];
+  saveCodeArchitectureHazardContexts({projectId:project.id,contexts});
+  const repoId=projectHazardScopeId('selected',['csci-key']);
+  const analysisScope={version:1,mode:'selected',csciKeys:['csci-key'],sources:[{id:'r1',label:'Synthetic source'}]};
+  await saveCodeArchitectureHazardRun({id:'scoped-export',projectId:project.id,repoId,analysisScope,runState:'incomplete'});
+  const archive=await exportProjectArchive(project);fresh();await importProjectArchive(archive);
+  expect(loadCodeArchitectureHazardContexts({projectId:project.id,repoId:'any-source'})).toMatchObject(contexts);
+  expect(await getLatestCodeArchitectureHazardRun({projectId:project.id,repoId})).toMatchObject({id:'scoped-export',analysisScope,runState:'incomplete'});
+});

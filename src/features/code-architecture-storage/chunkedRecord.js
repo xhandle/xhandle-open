@@ -360,3 +360,24 @@ export async function writeRecord(db, store, key, value, options) {
   try {await done;}catch(error){throw failure || error;}
   return staged;
 }
+
+// Build an array manifest from bounded batches using the same page format as stageRecord.
+export async function stageArrayBatches(db, store, key, batches, {signal} = {}) {
+  let roots = [];
+  for await (const rows of batches) {
+    if (rows.length) roots.push((await stageRecord(db,store,key,rows,{signal})).root);
+  }
+  if (!roots.length) return stageRecord(db,store,key,[],{signal});
+  while (roots.length > 1) {
+    const next = [];
+    for (let i=0; i<roots.length; i+=PAGE) {
+      aborted(signal);
+      const node = JSON.stringify(['pages',roots.slice(i,i+PAGE)]);
+      const ref = key+PART+await digest(node);
+      await putRawRecord(db,store,ref,node);
+      next.push(ref);
+    }
+    roots = next;
+  }
+  return {format:FORMAT,root:roots[0]};
+}

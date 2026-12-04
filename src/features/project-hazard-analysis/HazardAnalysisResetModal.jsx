@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { AlertTriangle } from "lucide-react";
 
-export default function HazardAnalysisResetModal({ counts, busy = false, onCancel, onConfirm, method = '' }) {
+export default function HazardAnalysisResetModal({ counts, busy = false, onCancel, onConfirm, method = '', sharedProjectContexts = false }) {
   const [scope, setScope] = useState(method === 'HARA' ? 'hara-only' : 'results');
   const [clearContexts, setClearContexts] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
@@ -22,6 +22,7 @@ export default function HazardAnalysisResetModal({ counts, busy = false, onCance
               <div key={label} className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2"><div className="text-lg font-semibold text-gray-900">{count}</div><div className="text-xs text-gray-500">{label}</div></div>
             ))}
           </div>
+          {sharedProjectContexts && <p className="text-sm text-amber-800">Scenarios are shared across this entire project. Clearing contexts removes them from the catalog for every CSCI and saved source.</p>}
           <fieldset className="space-y-2">
             <legend className="mb-2 text-sm font-semibold text-gray-800">Reset scope</legend>
             {method === 'HARA' ? <>

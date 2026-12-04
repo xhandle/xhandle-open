@@ -177,7 +177,7 @@ it('shows the shared working icon and preparation percentage instead of the old 
  try{
   const progress=host.querySelector('[role="progressbar"]');
   expect(progress.getAttribute('aria-valuenow')).toBe('42');
-  expect(progress.textContent).toBe('Preparing hazard analysis… 42%');
+  expect(progress.textContent).toBe('Preparing blank CSV template… 42%');
   expect(progress.querySelector('.xhandle-working-mark img').getAttribute('src')).toBe('/favicon.png');
   expect(host.textContent).not.toContain('Preparing hazard table…');
  }finally{act(()=>root.unmount());host.remove();}
@@ -259,5 +259,19 @@ it('shows automatic review progress and withholds the unfinished table and expor
   expect(host.textContent).toContain('Corrections are applied automatically.');expect(host.textContent).toContain('Retrying automatically.');expect(host.textContent).not.toContain('Summary');
   expect([...host.querySelectorAll('button')].find(b=>b.textContent==='Export CSV').disabled).toBe(true);
   act(()=>root.render(<CodeArchitectureHazardPanel method="STPA-Textbook" cbaRows={[]} operationalContexts={[]} latestRun={{...latestRun,runState:'complete'}}/>));expect(host.textContent).toContain('Summary');
+ }finally{act(()=>root.unmount());host.remove();}
+});
+
+it('prepares a blank CSV only on explicit request and exposes cancellation',()=>{
+ const onPrepareDraft=jest.fn(),onCancelDraft=jest.fn();
+ const props={onPrepareDraft,onCancelDraft,cbaRows:[{from:'Estimate Pose',action:'Publish pose',to:'Plan Motion'}]};
+ const {host,root}=renderPanel(props);
+ try{
+  expect(onPrepareDraft).not.toHaveBeenCalled();
+  const button=[...host.querySelectorAll('button')].find(item=>item.textContent==='Prepare blank CSV template');
+  expect(button.disabled).toBe(false);act(()=>button.click());expect(onPrepareDraft).toHaveBeenCalledTimes(1);
+  act(()=>root.render(<CodeArchitectureHazardPanel {...props} method="STPA-Textbook" draftLoading/>));
+  act(()=>[...host.querySelectorAll('button')].find(item=>item.textContent==='Cancel CSV preparation').click());
+  expect(onCancelDraft).toHaveBeenCalledTimes(1);
  }finally{act(()=>root.unmount());host.remove();}
 });

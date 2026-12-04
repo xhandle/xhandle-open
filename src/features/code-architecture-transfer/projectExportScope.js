@@ -32,6 +32,7 @@ export function projectExportScope(project, ownership, categories) {
   const metadata = repoIds.map(id => `cbaMeta:${project.id}:${id}`);
   const artifacts = repoIds.flatMap(id => selectedKinds.map(kind => `xhandle:cba-${kind}:${project.id}:${id}`));
   const contexts = repoIds.map(id => `xhandle:code-architecture-hazard-contexts:v1:${encodeURIComponent(project.id)}:${encodeURIComponent(id)}`);
+  contexts.push(`xhandle:code-architecture-hazard-contexts:v2:${encodeURIComponent(project.id)}`);
   const layouts = (project.repos || []).flatMap(repo => [repo.id, repo.repoId, repo.repoName, repo.owner && repo.repo && `${repo.owner}/${repo.repo}`]
     .filter(Boolean).flatMap(id => { const key = `diagram:github:${id}:${repo.branch || 'main'}`; return [key, `${key}:function-spacing-v3`]; }));
   const architecture = key => metadata.includes(key) || scopes.some(scope =>

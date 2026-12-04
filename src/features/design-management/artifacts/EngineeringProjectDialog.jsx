@@ -1,3 +1,4 @@
+import ScenarioSourcePicker from '../../scenario-catalog/ScenarioSourcePicker';
 import DesignDialogForm from '../../requirements/components/DesignDialogForm';
 import { ProfileSelect } from '../traceability/TraceabilityProfilesDialog';
 import { defaultSelection } from '../traceability/traceabilityRepository';
@@ -77,6 +78,7 @@ export default function EngineeringProjectDialog({ activeFolderId, onClose, onCr
       <div className="grid gap-2 sm:grid-cols-2 my-3">{ARTIFACT_TEMPLATES.map(template => <label key={template.id} className="rounded border p-3"><span><input type="checkbox" checked={artifacts.some(item => item.templateId === template.id)} onChange={e => toggleDocument(template, e.target.checked)} /> {template.name}</span></label>)}</div>
       {ARTIFACT_TEMPLATES.filter(template => artifacts.some(item => item.templateId === template.id)).map(template => <div key={template.id} className="rounded border p-3 mb-3"><h3 className="font-semibold">{template.name}</h3>
         {artifacts.filter(item => item.templateId === template.id).map((item, index, instances) => <div key={item.key} className="py-2"><label>Document title<input required maxLength={200} value={item.title} onChange={e => changeItem(item.key, { title: e.target.value })} /></label>
+          {template.id === 'conops' && <ScenarioSourcePicker value={item.scenarioSources || []} onChange={scenarioSources => changeItem(item.key, {scenarioSources})}/>}
           {template.id === 'architecture' && <ArchitectureKindSelect value={item.architectureKind} onChange={architectureKind => changeItem(item.key, { architectureKind })} />}
           {template.scope === 'subsystem' && <label>Subsystem<input required value={item.subsystem} onChange={e => changeItem(item.key, { subsystem: e.target.value })} /></label>}
           {template.scope === 'interface' && <div className="artifact-fields"><label>Endpoint A<input required value={item.endpointA} onChange={e => changeItem(item.key, { endpointA: e.target.value })} /></label><label>Endpoint B<input required value={item.endpointB} onChange={e => changeItem(item.key, { endpointB: e.target.value })} /></label></div>}

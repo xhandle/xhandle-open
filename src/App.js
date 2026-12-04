@@ -1,3 +1,10 @@
+import AssuranceDashboard from './features/continuous-assurance/AssuranceDashboard';
+import ScenarioCatalogDialog from './features/scenario-catalog/ScenarioCatalogDialog';
+import {addCatalogScenarios, OPEN_SCENARIO_CATALOG} from './features/scenario-catalog/scenarioCatalog';
+import {isScenarioCatalogShortcut} from './features/scenario-catalog/scenarioShortcut';
+import useProjectHazardScope from './features/code-architecture-hazard-analysis/useProjectHazardScope';
+import ProjectHazardScopeControl from './features/code-architecture-hazard-analysis/ProjectHazardScopeControl';
+import { HAZARD_CONTEXT_CATALOG_CHANGED, mergeRecoveredProjectScenarios } from './features/code-architecture-hazard-analysis/codeArchitectureHazardContextStore';
 import { codeArchitectureProgress } from './features/code-architecture-context/codeArchitectureProgress';
 import { refreshHazardWorkbookInBackground } from './lib/hazardStorageClient';
 import { currentArchitectureSample } from './features/collaborator-performance/currentViewEvidence';
@@ -299,7 +306,6 @@ import {
   buildProjectHazardDiagramSummary,
   resolveProjectHazardArtifactNavigation,
 } from "./features/project-hazard-analysis/projectHazardDiagramSummary";
-import HazardOperationalContextManager from "./features/project-hazard-analysis/HazardOperationalContextManager";
 import HazardAnalysisResetModal from "./features/project-hazard-analysis/HazardAnalysisResetModal";
 import { clearCodeHazardAnalysis, restoreCodeHazardAnalysis, readCodeHazardReset, codeHazardResetCounts } from './features/code-architecture-hazard-analysis/codeHazardReset';
 import { WORKING_SET } from './features/code-architecture-hazard-analysis/hazardWorkingSet';
@@ -7672,6 +7678,16 @@ function handleCreateProjectFromSelection({ name, selectedNodes, filteredRows })
   const [collapsedHazardInterfaceKeys, setCollapsedHazardInterfaceKeys] = useState(new Set());
   const [expandedHazardVariantKeys, setExpandedHazardVariantKeys] = useState(new Set());
   const [hazardOperationalContexts, setHazardOperationalContexts] = useState([]);
+  const [showScenarioCatalog, setShowScenarioCatalog] = useState(false);
+  const [scenarioArtifactTarget, setScenarioArtifactTarget] = useState(null);
+  useEffect(() => {
+    const open = () => setShowScenarioCatalog(true);
+    const shortcut = event => { if (!event.defaultPrevented && isScenarioCatalogShortcut(event)) { event.preventDefault(); open(); } };
+    window.addEventListener(OPEN_SCENARIO_CATALOG, open);
+    window.addEventListener('keydown', shortcut, true);
+    return () => { window.removeEventListener(OPEN_SCENARIO_CATALOG, open); window.removeEventListener('keydown', shortcut, true); };
+  }, []);
+
   const [selectedHazardContextId, setSelectedHazardContextId] = useState("all");
   const [showHazardResetModal, setShowHazardResetModal] = useState(false);
   const [isResettingHazardAnalysis, setIsResettingHazardAnalysis] = useState(false);
@@ -7928,12 +7944,38 @@ useEffect(() => {
     return () => window.removeEventListener('xhandle:hazard-save-state', onSaveState);
   }, []);
 
+  const projectHazardScope = useProjectHazardScope({
+    project: activeCodeArchitectureProject,
+    enabled: section === 'code-architecture' && codeArchitectureWorkspaceTab !== 'architecture',
+    revision: cbaTableData,
+    loadSource: async (project, source, signal) => {
+      const key = codeArchitectureRowsKey(project.id, source.id);
+      await flushArchitectureWrites(key);
+      const {rows} = await readCodeArchitectureRowsForRepo(project, source, key, {signal});
+      const stored = JSON.parse(localStorage.getItem(codeArchitectureMetaKey(project.id, source.id)) || '{}') || {};
+      return {error:stored.functionalProcessingError ? `Complete Functional processing for ${source.repoName || source.name || 'this source'} before project analysis.` : '', id:source.id, label:source.repoName || source.name || source.repoId || source.id, rows,
+        repoMeta:{...codeSourceProvenance(source), owner:source.owner, repo:source.repo, repoName:source.repoName, repoUrl:source.repoUrl, repoPath:source.repoPath, branch:source.branch, commitSha:source.commitSha, analysisContext:source.analysisContext, repoId:source.repoId || normalizeRepoIdentity(source),
+          operationalContext:stored.operationalContext || source.operationalContext || '',
+          contextSources:stored.contextSources || source.contextSources || null}};
+    },
+  });
+  const projectHazardEnabled = projectHazardScope.mode !== 'legacy';
+  const projectScopedHazardRows = projectHazardEnabled ? projectHazardScope.rows : cbaTableData;
+  const hazardAnalysisRepoMeta = useMemo(() => projectHazardEnabled ? {
+    ...projectHazardScope.context,
+    repoId:projectHazardScope.id, repoName:activeCodeArchitectureProject?.name || 'Project',
+    analysisScope:{version:1, mode:projectHazardScope.mode === 'entire' ? 'entire' : 'selected',
+      csciKeys:projectHazardScope.mode === 'entire' ? [] : [...projectHazardScope.selected].sort(), sources:projectHazardScope.analyzedSources, relationshipCount:projectScopedHazardRows.length},
+  } : activeCodeArchitectureRepoMeta, [projectHazardEnabled, projectHazardScope.id, projectHazardScope.mode,
+    projectHazardScope.selected, projectHazardScope.analyzedSources, projectScopedHazardRows.length, projectHazardScope.context, activeCodeArchitectureProject?.name, activeCodeArchitectureRepoMeta]);
+  const hazardConnectionId = projectHazardEnabled ? projectHazardScope.id : activeCodeArchitectureRepo?.id;
+  const [projectScenarioError, setProjectScenarioError] = useState('');
   const hazardContextSaveVersion = useRef(0);
   const hazardContextSavePending = useRef(null);
   const hazardContextScope = useRef(null);
-  hazardContextScope.current = `${activeCodeArchitectureProjectId}:${activeCodeArchitectureRepo?.id || activeCodeArchitectureRepoMeta.repoId || activeCodeArchitectureRepoMeta.repoName || ""}`;
+  hazardContextScope.current = `${activeCodeArchitectureProjectId}:${hazardConnectionId || ""}`;
   const diagramAssuranceArtifacts = useDiagramAssuranceArtifacts(activeCodeArchitectureProjectId, activeCodeArchitectureRepo?.id);
-  const hazardLoadRepoId = activeCodeArchitectureRepoMeta.repoId || activeCodeArchitectureRepoMeta.repoName || "";
+  const hazardLoadRepoId = hazardAnalysisRepoMeta.repoId || hazardAnalysisRepoMeta.repoName || "";
   const hazardPagedView = codeArchitectureWorkspaceTab === 'safety' && hazardRemediationTab === 'hazard-analysis';
   const hazardRestoration = useHazardRunRestoration({
     readMode: hazardPagedView ? 'paged' : 'complete',
@@ -7941,7 +7983,7 @@ useEffect(() => {
     // Safety, requirements, design and traceability views may consume those results.
     enabled: section === 'code-architecture' && (codeArchitectureWorkspaceTab !== 'architecture' || diagramHazardRequestedScope === activeCodeArchitectureRowsKey),
     projectId: activeCodeArchitectureProjectId,
-    connectionId: activeCodeArchitectureRepo?.id,
+    connectionId: hazardConnectionId,
     repoId: hazardLoadRepoId,
     registry: codeHazardRunsRef,
     pendingContextSave: hazardContextSavePending,
@@ -7975,20 +8017,28 @@ useEffect(() => {
 
   useEffect(() => {
     const projectId = activeCodeArchitectureProject?.id || "";
-    const repoId = activeCodeArchitectureRepo?.id
-      || activeCodeArchitectureRepoMeta?.repoId
-      || activeCodeArchitectureRepoMeta?.repoName
-      || "";
-    if (!projectId || !repoId) {
+    if (!projectId) {
       setCodeArchitectureHazardContexts([]);
       setSelectedCodeArchitectureHazardContextId("all");
       setShowCodeArchitectureHazardContextManager(false);
       return;
     }
-    setCodeArchitectureHazardContexts(loadCodeArchitectureHazardContexts({ projectId, repoId }));
-    setSelectedCodeArchitectureHazardContextId("all");
+    const refresh = () => {
+      try {
+        const contexts = loadCodeArchitectureHazardContexts({projectId});
+        setCodeArchitectureHazardContexts(contexts);
+        setSelectedCodeArchitectureHazardContextId(current => current === 'all' || contexts.some(context => context.id === current) ? current : 'all');
+        setProjectScenarioError('');
+      } catch (error) { setProjectScenarioError(error.message); }
+    };
+    refresh();
+    const changed = event => { if (!event.detail?.projectId || event.detail.projectId === projectId) refresh(); };
+    window.addEventListener(HAZARD_CONTEXT_CATALOG_CHANGED, changed);
+    window.addEventListener('storage', refresh);
     setShowCodeArchitectureHazardContextManager(false);
-  }, [activeCodeArchitectureProject?.id, activeCodeArchitectureRepo?.id, activeCodeArchitectureRepoMeta?.repoId, activeCodeArchitectureRepoMeta?.repoName]);
+    return () => { window.removeEventListener(HAZARD_CONTEXT_CATALOG_CHANGED, changed); window.removeEventListener('storage', refresh); };
+  }, [activeCodeArchitectureProject?.id]); // Shared across sources and CSCIs.
+
 
   useEffect(() => {
     if (!activeCodeArchitectureProject || !activeCodeArchitectureRepo) return;
@@ -9062,13 +9112,12 @@ const handleGenerateAgentReport = async (customPromptOverride = null) => {
 
   const handleSaveHazardOperationalContexts = (contexts) => {
     const normalized = normalizeHazardOperationalContexts(contexts);
+    addCatalogScenarios(normalized);
+    if (activeProjectId && !saveProjectPatch(activeProjectId, {hazardOperationalContexts:normalized})) throw new Error('Project scenarios could not be saved. Existing selections were preserved.');
     setHazardOperationalContexts(normalized);
     setSelectedHazardContextId((current) => (
       current === "all" || normalized.some((context) => context.id === current) ? current : "all"
     ));
-    if (activeProjectId) {
-      saveProjectPatch(activeProjectId, { hazardOperationalContexts: normalized });
-    }
   };
   const handleGenerateHazardOperationalContexts = (description, existingContexts) => {
     const projectName = projects.find((project) => project.id === activeProjectId)?.name || "Active project";
@@ -9087,6 +9136,51 @@ const handleGenerateAgentReport = async (customPromptOverride = null) => {
       functionalRows: responseRows,
       existingContexts,
     });
+  };
+
+  const scenarioCatalogOpen = showScenarioCatalog || showHazardContextManager || showCodeArchitectureHazardContextManager;
+  const scenarioOwners = useMemo(() => {
+    if (!scenarioCatalogOpen) return [];
+    return [...projects.map(project => {
+      try { return {id:project.id,name:project.name || project.id,workspaceType:'functional',
+        contexts:project.id === activeProjectId && loadedProjectId === activeProjectId ? hazardOperationalContexts : loadProjectData(project.id)?.hazardOperationalContexts || [],
+        locked:project.id === activeProjectId && (isAnalyzing || isResettingHazardAnalysis || draftHazardGeneratingIndex !== null)}; }
+      catch (error) { return {id:project.id,name:project.name,workspaceType:'functional',contexts:[],error:error.message}; }
+    }), ...codeArchitectureProjects.map(project => {
+      try { return {id:project.id,name:project.name || project.id,workspaceType:'code-architecture',
+        contexts:loadCodeArchitectureHazardContexts({projectId:project.id}),locked:codeHazardRunsRef.current.hasPendingWork() || codeHazardResetBusy}; }
+      catch (error) { return {id:project.id,name:project.name,workspaceType:'code-architecture',contexts:[],error:error.message}; }
+    })];
+  }, [scenarioCatalogOpen,projects,codeArchitectureProjects,activeProjectId,loadedProjectId,hazardOperationalContexts,
+    codeArchitectureHazardContexts,isAnalyzing,isResettingHazardAnalysis,draftHazardGeneratingIndex,isRunningCodeArchitectureHazard,codeHazardResetBusy]);
+  const closeScenarioCatalog = () => { setShowScenarioCatalog(false);setShowHazardContextManager(false);setShowCodeArchitectureHazardContextManager(false); };
+  const applyCatalogScenarios = async (owner, contexts) => {
+    if (owner.error || owner.locked) throw new Error(owner.error || 'Stop the active analysis before changing its scenarios.');
+    if (owner.workspaceType === 'functional') {
+      if (owner.id === activeProjectId) handleSaveHazardOperationalContexts(contexts);
+      else if (!saveProjectPatch(owner.id,{hazardOperationalContexts:contexts})) throw new Error('Project scenarios could not be saved.');
+    } else if (owner.id === activeCodeArchitectureProjectId) await handleSaveCodeArchitectureHazardContexts(contexts);
+    else saveCodeArchitectureHazardContexts({projectId:owner.id,contexts});
+    window.dispatchEvent(new Event('xhandle:backup-data-changed'));
+  };
+  const generateCatalogScenarios = (description, existingContexts, owner) => {
+    if (owner?.workspaceType === 'functional' && owner.id === activeProjectId) return handleGenerateHazardOperationalContexts(description,existingContexts);
+    if (owner?.workspaceType === 'code-architecture' && owner.id === activeCodeArchitectureProjectId) return handleGenerateCodeArchitectureHazardContexts(description,existingContexts);
+    return generateHazardOperationalContexts({description,existingContexts,projectName:owner?.name || 'Workspace scenario catalog',functionalRows:[],
+      organizationContext:owner ? getProjectOrganizationCalibration(owner.id).context : ''});
+  };
+  const openScenarioUsage = usage => {
+    if (usage.kind === 'document') {setScenarioArtifactTarget(usage.id);setSection('requirements');return;}
+    const owner = usage.owner || {id:usage.projectId,workspaceType:'code-architecture'};
+    if (owner.workspaceType === 'functional') {setSection('projects');setActiveProjectId(owner.id);setActiveTab('Hazard Analysis');}
+    else {
+      setSection('code-architecture');setActiveCodeArchitectureProjectId(owner.id);setCodeArchitectureWorkspaceTab('safety');setHazardRemediationTab('hazard-analysis');
+      projectHazardScope.selectForProject(owner.id,usage.analysisScope?.mode === 'selected' ? 'selected' : usage.kind === 'hazard-run' && !usage.analysisScope ? 'legacy' : 'entire',usage.analysisScope?.csciKeys || []);
+      if (usage.kind === 'hazard-run' && !usage.analysisScope) {
+        const source=codeArchitectureProjects.find(project=>project.id===owner.id)?.repos?.find(repo=>[repo.id,repo.repoId,repo.repoName].includes(usage.repoId));
+        if(source) updateCodeArchitectureProject(owner.id,{activeRepoId:source.id});
+      }
+    }
   };
 
   const getUniqueDraftHazardColumnValues = (colIdx, searchText = '') => {
@@ -9567,7 +9661,7 @@ const handleGenerateAgentReport = async (customPromptOverride = null) => {
 
   const codeArchitectureHazardReviewItems = useMemo(() => {
     const projectId = activeCodeArchitectureProjectId || codeArchitectureHazardRun?.projectId || "default";
-    const projectArtifactPrefixes = activeCodeArchitectureRepoReviewIds.map(
+    const projectArtifactPrefixes = (projectHazardEnabled ? [hazardConnectionId] : activeCodeArchitectureRepoReviewIds).map(
       (repoId) => `code-architecture-hazard-summary:${projectId}:${repoId}:row:`
     );
     return (resultsReview.reviewItems || []).filter((item) =>
@@ -9575,7 +9669,7 @@ const handleGenerateAgentReport = async (customPromptOverride = null) => {
       projectArtifactPrefixes.some((prefix) => String(item.artifactId || "").startsWith(prefix)) &&
       (!codeArchitectureHazardRun?.id || item.sourceRunId === codeArchitectureHazardRun.id)
     );
-  }, [activeCodeArchitectureProjectId, activeCodeArchitectureRepoReviewIds, codeArchitectureHazardRun?.id, codeArchitectureHazardRun?.projectId, resultsReview.reviewItems]);
+  }, [activeCodeArchitectureProjectId, activeCodeArchitectureRepoReviewIds, codeArchitectureHazardRun?.id, codeArchitectureHazardRun?.projectId, resultsReview.reviewItems, projectHazardEnabled, hazardConnectionId]);
 
   const codeArchitectureHazardReviewByRow = useMemo(() => {
     const map = new Map();
@@ -12084,13 +12178,13 @@ const handleGenerateAgentReport = async (customPromptOverride = null) => {
       if (project && repo) {
         const rows = ensureCodeArchitectureTraceIds(await readCbaRowsFromIndexedDB(codeArchitectureRowsKey(project.id, repo.id)));
         setCbaTableData(rows);
-        const repoId = repo.repoId || repo.repoName || normalizeRepoIdentity(repo);
+        const repoId = hazardLoadRepoId;
         let latestRun = await getLatestCodeArchitectureHazardRun({ projectId: project.id, repoId });
 
         setCodeArchitectureHazardRun(latestRun || null);
       }
     }
-  }, [activeCodeArchitectureProjectId, activeProjectId, codeArchitectureProjects, setCbaTableData]);
+  }, [activeCodeArchitectureProjectId, activeProjectId, codeArchitectureProjects, setCbaTableData, hazardLoadRepoId]);
 
   const executeCollaboratorWorkspacePlan = useCallback(async ({ plan } = {}) => {
     const result = await executeWorkspaceActionPlan(plan);
@@ -14544,11 +14638,10 @@ Rules:
 
   const handleSaveCodeArchitectureHazardContexts = async (contexts) => {
     const projectId = activeCodeArchitectureProject?.id || "";
-    const repoId = activeCodeArchitectureRepo?.id
-      || activeCodeArchitectureRepoMeta?.repoId
-      || activeCodeArchitectureRepoMeta?.repoName
-      || "";
+    const repoId = hazardConnectionId || "";
+    if (projectScenarioError) throw new Error(projectScenarioError);
     const normalized = normalizeHazardOperationalContexts(contexts);
+    addCatalogScenarios(normalized);
     if (JSON.stringify(normalized) === JSON.stringify(codeArchitectureHazardContexts)) return;
     const scope = `${projectId}:${repoId}`;
     const currentRun = codeArchitectureHazardRunRef.current;
@@ -14581,7 +14674,7 @@ Rules:
       projectContext: [activeCodeArchitectureRepo?.analysisContext?.text,
         activeCodeArchitectureRepo?.operationalContext].filter(Boolean).join('\n\n'),
       projectName: activeCodeArchitectureProject?.name || "Active Code-Based Architecture project",
-      functionalRows: (functionalModelIsReady(cbaTableData) ? buildFunctionalModelRows(cbaTableData).filter(row => !row.functionalModel.internal) : cbaTableData).map((row) => ({
+      functionalRows: (functionalModelIsReady(projectScopedHazardRows) ? buildFunctionalModelRows(projectScopedHazardRows).filter(row => !row.functionalModel.internal) : projectScopedHazardRows).map((row) => ({
         subsystem: row?.architecture?.subsystem || row?.subsystem || "",
         fromFunction: row?.from || row?.fromFunction || "",
         controlAction: row?.action || row?.controlAction || "",
@@ -14595,14 +14688,14 @@ Rules:
     });
   };
 
-  codeHazardScopeRef.current = `${activeCodeArchitectureProjectId}:${activeCodeArchitectureRepo?.id || ''}`;
+  codeHazardScopeRef.current = `${activeCodeArchitectureProjectId}:${hazardConnectionId || ''}`;
   useEffect(() => {
     const record=codeHazardRunsRef.current.get(codeHazardScopeRef.current);
     codeArchitectureHazardAbortRef.current=record?.running?record.controller:null;
     setIsRunningCodeArchitectureHazard(Boolean(record?.running));
     setCodeArchitectureHazardProgress(record?.progress || {step:0,message:''});
     if(record?.run)setCodeArchitectureHazardRun(record.run);
-  }, [activeCodeArchitectureProjectId, activeCodeArchitectureRepo?.id]);
+  }, [activeCodeArchitectureProjectId, hazardConnectionId]);
 
   const handleCancelCodeArchitectureHazardAnalysis = () => {
     codeHazardRunsRef.current.stop(codeHazardScopeRef.current);
@@ -14616,12 +14709,12 @@ Rules:
     selectedMethod = codeArchitectureHazardMethod,
     options = {}
   ) => {
-    if (codeHazardResetBusyRef.current) return;
+    if (codeHazardResetBusyRef.current || projectHazardScope.blocked || projectScenarioError) return;
     setCodeHazardResetStatus(null);
     const reportStart=safeHazardObserver(startActivity),reportUpdate=safeHazardObserver(updateActivity),reportFinish=safeHazardObserver(finishActivity);
-    const repoMeta = activeCodeArchitectureRepoMeta;
+    const repoMeta = hazardAnalysisRepoMeta;
     const repoId = repoMeta.repoId || repoMeta.repoName || "repo";
-    const reviewRepoId = activeCodeArchitectureRepo?.id || repoId;
+    const reviewRepoId = projectHazardEnabled ? hazardConnectionId : activeCodeArchitectureRepo?.id || repoId;
     const cbaProjectId = activeCodeArchitectureProjectId || activeProjectId || "";
     if(isHazardCsvImportBusy(cbaProjectId,repoId)){
       setCodeArchitectureHazardProgress(previous=>({...previous,error:true,message:'Finish or cancel the CSV import before starting hazard analysis.'}));return;
@@ -14654,7 +14747,7 @@ Rules:
       const run = await abortableHazardTask(()=>codeHazardRunsRef.current.track(runScope,record,()=>runCodeArchitectureHazardAnalysis({
         regenerate: Boolean(options.regenerate),
         previousRun: priorRunForPreprocessing,
-        cbaRows: cbaTableData,
+        cbaRows: projectScopedHazardRows,
         method: selectedMethod,
         repoMeta,
         projectId: cbaProjectId,
@@ -14751,13 +14844,13 @@ Rules:
   };
 
   useAutomaticStpaReview({run:codeArchitectureHazardRun,isRunning:isRunningCodeArchitectureHazard,
-    enabled:hazardRestoration.status==='loaded' && codeArchitectureHazardRun?.projectId===activeCodeArchitectureProjectId && !isCodeArchitectureHazardAnalysisStale({run:codeArchitectureHazardRun,cbaRows:cbaTableData,operationalContexts:codeArchitectureHazardContexts,organizationContext:getProjectOrganizationCalibration(activeCodeArchitectureProjectId).context}),
+    enabled:!projectHazardScope.blocked && !projectScenarioError && hazardRestoration.status==='loaded' && codeArchitectureHazardRun?.projectId===activeCodeArchitectureProjectId && !isCodeArchitectureHazardAnalysisStale({run:codeArchitectureHazardRun,cbaRows:projectScopedHazardRows,operationalContexts:codeArchitectureHazardContexts,organizationContext:getProjectOrganizationCalibration(activeCodeArchitectureProjectId).context}),
     onContinue:()=>handleRunCodeArchitectureHazardAnalysis(codeArchitectureHazardRun.hazardMethod)});
 
   const handleClearCodeArchitectureHazardContents = async () => {
     if (isRunningCodeArchitectureHazard || codeHazardResetBusyRef.current || !codeArchitectureHazardRunRef.current) return;
     const dialog = { projectId: activeCodeArchitectureProjectId, repoId: hazardLoadRepoId,
-      contextRepoId: activeCodeArchitectureRepo?.id || hazardLoadRepoId,
+      contextRepoId: hazardConnectionId || hazardLoadRepoId,
       run: codeArchitectureHazardRunRef.current, runScope: codeHazardScopeRef.current, reviewCount: 'Loading…' };
     setCodeHazardResetDialog(dialog);
     try {
@@ -14811,36 +14904,42 @@ Rules:
     const contextScopeAtStart = hazardContextScope.current;
     try {
       const snapshot = await restoreCodeHazardAnalysis(scope);
-      await persistHazardContexts({ run: null, projectId: scope.projectId, repoId: snapshot.contextRepoId, contexts: snapshot.contexts });
+      const currentContexts = loadCodeArchitectureHazardContexts({projectId:scope.projectId});
+      const contexts = snapshot.resetScope === 'results-and-contexts' ? mergeRecoveredProjectScenarios(currentContexts, snapshot.contexts) : currentContexts;
+      if (snapshot.resetScope === 'results-and-contexts') await persistHazardContexts({ run: null, projectId: scope.projectId, contexts });
       await resultsReview.createReviewItems(snapshot.reviewItems);
       const restored = await getLatestCodeArchitectureHazardRun(scope, { paged: true, workingSet: true });
       if (hazardContextScope.current !== `${scope.projectId}:${snapshot.contextRepoId}`) return;
       commitCodeArchitectureHazardRun(restored);
       if (restored?.hazardMethod) setCodeArchitectureHazardMethod(restored.hazardMethod);
-      setCodeArchitectureHazardContexts(snapshot.contexts);
+      setCodeArchitectureHazardContexts(contexts);
       setSelectedCodeArchitectureHazardContextId('all');
       setCodeHazardResetStatus({ kind: 'restored', canUndo: false, message: 'The cleared hazard analysis was restored.' });
     } catch (error) { if (hazardContextScope.current === contextScopeAtStart) setCodeHazardResetStatus({ kind: 'error', canUndo: true, message: error.message }); }
     finally { codeHazardResetBusyRef.current = false; setCodeHazardResetBusy(false); }
   };
 
-  const codeArchitectureCsvSnapshotHash = useMemo(() => computeArchitectureSnapshotHash(ensureCodeArchitectureTraceIds(cbaTableData)), [cbaTableData]);
-  const codeArchitectureCsvRepoId=normalizeRepoId(activeCodeArchitectureRepoMeta);
+  const codeArchitectureCsvSnapshotHash = useMemo(() => computeArchitectureSnapshotHash(ensureCodeArchitectureTraceIds(projectScopedHazardRows)), [projectScopedHazardRows]);
+  const codeArchitectureCsvRepoId=normalizeRepoId(hazardAnalysisRepoMeta);
   const needsCodeArchitectureCsvDraft = section === 'code-architecture' && codeArchitectureWorkspaceTab === 'safety' && hazardRemediationTab === 'hazard-analysis';
   useHazardCsvImportOwner(needsCodeArchitectureCsvDraft?activeCodeArchitectureProjectId:null,codeArchitectureCsvRepoId);
   const hasCodeArchitectureHazardRun = Boolean(codeArchitectureHazardRun);
   const codeArchitectureDraftInput = useMemo(() => ({options:{
     architectureSnapshotHash:codeArchitectureCsvSnapshotHash,
-    cbaRows:cbaTableData,repoMeta:activeCodeArchitectureRepoMeta,
+    cbaRows:projectScopedHazardRows,repoMeta:hazardAnalysisRepoMeta,
+    projectFunctionalRows:projectHazardEnabled && functionalModelIsReady(projectScopedHazardRows),
     projectId:activeCodeArchitectureProjectId,method:codeArchitectureHazardMethod,
     operationalContexts:codeArchitectureHazardContexts,
   },headers:getCbaMethodDraftHeaders(codeArchitectureHazardMethod,getProjectDraftHazardHeaders(codeArchitectureHazardMethod))}),[
-    codeArchitectureCsvSnapshotHash,cbaTableData,activeCodeArchitectureRepoMeta,activeCodeArchitectureProjectId,
+    codeArchitectureCsvSnapshotHash,projectScopedHazardRows,hazardAnalysisRepoMeta,projectHazardEnabled,activeCodeArchitectureProjectId,
     codeArchitectureHazardMethod,codeArchitectureHazardContexts,
   ]);
-  const {run:codeArchitectureCsvDraft,loading:codeArchitectureDraftLoading,progress:codeArchitectureDraftProgress,error:codeArchitectureDraftError,retry:retryCodeArchitectureDraft} = useHazardDraft(!hasCodeArchitectureHazardRun && needsCodeArchitectureCsvDraft,codeArchitectureDraftInput);
+  const [requestedHazardDraft,setRequestedHazardDraft]=useState(null);
+  const hazardDraftRequested=requestedHazardDraft===codeArchitectureDraftInput;
+  useEffect(()=>{if(!needsCodeArchitectureCsvDraft || hasCodeArchitectureHazardRun || isRunningCodeArchitectureHazard)setRequestedHazardDraft(null);},[needsCodeArchitectureCsvDraft,hasCodeArchitectureHazardRun,isRunningCodeArchitectureHazard]);
+  const {run:codeArchitectureCsvDraft,loading:codeArchitectureDraftLoading,progress:codeArchitectureDraftProgress,error:codeArchitectureDraftError,retry:retryCodeArchitectureDraft} = useHazardDraft(hazardDraftRequested && !isRunningCodeArchitectureHazard && !projectHazardScope.blocked && !hasCodeArchitectureHazardRun && needsCodeArchitectureCsvDraft,codeArchitectureDraftInput);
 
-  const codeArchitectureCsvWorkspaceKey = `${activeCodeArchitectureProjectId}:${normalizeRepoId(activeCodeArchitectureRepoMeta)}:${codeArchitectureCsvSnapshotHash}:${codeArchitectureHazardMethod}`;
+  const codeArchitectureCsvWorkspaceKey = `${activeCodeArchitectureProjectId}:${normalizeRepoId(hazardAnalysisRepoMeta)}:${codeArchitectureCsvSnapshotHash}:${codeArchitectureHazardMethod}`;
   const codeArchitectureCsvWorkspaceRef = useRef(null);
   codeArchitectureCsvWorkspaceRef.current = { key: codeArchitectureCsvWorkspaceKey, running: isRunningCodeArchitectureHazard };
 
@@ -15218,18 +15317,18 @@ const currentCbaOrganizationContext = useMemo(
 
 const hazardPreparedViewRef = useHazardPreparationCache({
   latestRun: hazardRestoration.scopeReady ? codeArchitectureHazardRun : null,
-  cbaRows: cbaTableData,
+  cbaRows: projectScopedHazardRows,
   operationalContexts: codeArchitectureHazardContexts,
   selectedOperationalContextId: selectedCodeArchitectureHazardContextId,
   organizationContext: currentCbaOrganizationContext,
-}, activeCodeArchitectureRowsKey);
+}, `${activeCodeArchitectureProjectId}:${hazardConnectionId}`);
 
 const isCodeHazardResetReviewItem = useCallback(item => (
   item.artifactType === CODE_ARCHITECTURE_HAZARD_ARTIFACT_TYPE
-  && activeCodeArchitectureRepoReviewIds.some(repoId => String(item.artifactId || '').startsWith(
+  && (projectHazardEnabled ? [hazardConnectionId] : activeCodeArchitectureRepoReviewIds).some(repoId => String(item.artifactId || '').startsWith(
     `code-architecture-hazard-summary:${activeCodeArchitectureProjectId}:${repoId}:row:`,
   ))
-), [activeCodeArchitectureProjectId, activeCodeArchitectureRepoReviewIds]);
+), [activeCodeArchitectureProjectId, activeCodeArchitectureRepoReviewIds, projectHazardEnabled, hazardConnectionId]);
 
 useEffect(() => {
   setCodeHazardResetDialog(null);
@@ -15507,6 +15606,7 @@ useEffect(() => {
   return () => { cancelled = true; };
 }, [codeArchitectureProjects, activeCodeArchitectureProjectId, cbaOwnedSnapshot]);
 
+const [showContinuousAssurance,setShowContinuousAssurance]=useState(false);
 const [architectureDashboardSort, setArchitectureDashboardSort] = useState({ key: 'updatedAt', direction: 'desc' });
 const codeArchitectureDashboardRows = useMemo(() => {
   return (codeArchitectureProjects || [])
@@ -16204,7 +16304,7 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
               setHaraItem(null);setHaraItemDefinition('');
             }}/>
         </ProjectTabToolbarField>}
-        <ProjectTabToolbarField label="Operational context" collapsed={hazardTabToolbarCollapsed}>
+        <ProjectTabToolbarField label="Scenario" collapsed={hazardTabToolbarCollapsed}>
         <select
           id="hazard-operational-context"
           className="w-full rounded-md border border-gray-200 bg-white px-2 py-2 text-xs"
@@ -16223,7 +16323,7 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
         </ProjectTabToolbarField>
         <ProjectTabToolbarButton
           icon={<SettingsIcon size={16} />}
-          label="Manage contexts"
+          label="Scenario catalog"
           collapsed={hazardTabToolbarCollapsed}
           onClick={() => setShowHazardContextManager(true)}
           disabled={isAnalyzing || draftHazardGeneratingIndex !== null}
@@ -16400,6 +16500,7 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
     setSection('projects');
     setShowNewProject(true);
   }}
+  onOpenScenarios={() => setShowScenarioCatalog(true)}
   onOpenSettings={() => setShowSettingsModal(true)}
   onOpenReadme={() => setShowReadmeModal(true)}
   onSignOut={signOut}
@@ -17556,7 +17657,11 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
       className="hidden"
       onChange={importCodeArchitectureProjectFromFile}
     />
-    {!activeCodeArchitectureProject && !activeCodeArchitectureFolder && (
+    {!activeCodeArchitectureProject && !activeCodeArchitectureFolder && <nav aria-label="Code architecture dashboard views" className="as-workspace-tabs">
+      {['Architecture','Continuous Assurance'].map((label,index)=><button key={label} aria-pressed={showContinuousAssurance===Boolean(index)} onClick={()=>setShowContinuousAssurance(Boolean(index))}>{label}</button>)}
+    </nav>}
+    {!activeCodeArchitectureProject && !activeCodeArchitectureFolder && showContinuousAssurance && <AssuranceDashboard projects={codeArchitectureProjects}/>}
+    {!activeCodeArchitectureProject && !activeCodeArchitectureFolder && !showContinuousAssurance && (
       <section className="flex min-h-0 flex-1 flex-col overflow-hidden pb-3">
         <div className="mb-4 flex shrink-0 flex-wrap items-center justify-between gap-3">
           <div>
@@ -18209,7 +18314,9 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
                   collaboratorSelection={activeCodeArchitectureSelection}
                       organizationContext={currentCbaOrganizationContext}
                       importInputRef={codeArchitectureHazardCsvInputRef}
-                      cbaRows={cbaTableData}
+                      cbaRows={projectScopedHazardRows}
+                      analysisBlocked={projectHazardScope.blocked || !!projectScenarioError}
+                      analysisScopeControl={<><ProjectHazardScopeControl scope={projectHazardScope} disabled={isRunningCodeArchitectureHazard || codeHazardResetBusy}/>{projectScenarioError && <p role="alert">{projectScenarioError}</p>}</>}
                       latestRun={hazardRestoration.scopeReady ? codeArchitectureHazardRun : null}
                       restoration={hazardRestoration}
                       splitView={codeArchitectureHazardSplitView}
@@ -18240,6 +18347,8 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
                       draftLoading={codeArchitectureDraftLoading}
                       draftProgress={codeArchitectureDraftProgress}
                       draftError={codeArchitectureDraftError}
+                      onPrepareDraft={()=>setRequestedHazardDraft(codeArchitectureDraftInput)}
+                      onCancelDraft={()=>setRequestedHazardDraft(null)}
                       onRetryDraft={retryCodeArchitectureDraft}
                       onImportSummary={handleImportCodeArchitectureSummary}
                       streamingCsvImport
@@ -18284,6 +18393,24 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
                       onDeleteSummaryRow={handleDeleteCodeArchitectureHazardSummaryRow}
                       onCollaboratorSelectionChange={setActiveCodeArchitectureSelection}
                       onOpenArchitectureTarget={(target) => {
+                        if (projectHazardEnabled) {
+                          let sourceId;
+                          const decoded = {...target};
+                          for (const field of ['traceId','rowRef','nodeId','edgeId','fromNodeId','toNodeId']) {
+                            try {
+                              const value = JSON.parse(target[field]);
+                              if (Array.isArray(value) && value.length === 2 && activeCodeArchitectureProject.repos.some(source => source.id === value[0])) {
+                                sourceId = value[0]; decoded[field] = value[1];
+                              }
+                            } catch {}
+                          }
+                          if (sourceId) {
+                            updateCodeArchitectureProject(activeCodeArchitectureProjectId, {activeRepoId:sourceId});
+                            setPendingCodeArchitectureDiagramTarget({...decoded, __scope:codeArchitectureRowsKey(activeCodeArchitectureProjectId,sourceId)});
+                            setCodeArchitectureWorkspaceTab('architecture');
+                            return;
+                          }
+                        }
                         setPendingCodeArchitectureDiagramTarget({ ...target, __scope: codeArchitectureScopeRef.current });
                         if (!codeArchitectureHazardSplitView) setCodeArchitectureWorkspaceTab("architecture");
                       }}
@@ -18302,7 +18429,7 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
                       hazardAnalysisReady={Boolean(codeArchitectureHazardRun) || hazardRestoration.status === 'empty'}
                       isCodeArchitectureHazardAnalysisStale={
                         codeArchitectureHazardRun
-                          ? isCodeArchitectureHazardAnalysisStale({ run: codeArchitectureHazardRun, cbaRows: cbaTableData, organizationContext: currentCbaOrganizationContext })
+                          ? isCodeArchitectureHazardAnalysisStale({ run: codeArchitectureHazardRun, cbaRows: projectScopedHazardRows, organizationContext: currentCbaOrganizationContext })
                           : false
                       }
                       riskRegister={riskRegister}
@@ -18346,20 +18473,16 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
   </div>
 )}
 
-{section === 'code-architecture' && activeCodeArchitectureProject && activeCodeArchitectureRepo && (
-  <HazardOperationalContextManager
-    open={showCodeArchitectureHazardContextManager}
-    contexts={codeArchitectureHazardContexts}
-    scopeLabel="code-based architecture project and repository"
-    onClose={() => setShowCodeArchitectureHazardContextManager(false)}
-    onSave={handleSaveCodeArchitectureHazardContexts}
-    onGenerate={handleGenerateCodeArchitectureHazardContexts}
-  />
-)}
+{scenarioCatalogOpen && <ScenarioCatalogDialog owners={scenarioOwners}
+  initialOwner={(showCodeArchitectureHazardContextManager || (!showHazardContextManager && section === 'code-architecture'))
+    ? {id:activeCodeArchitectureProjectId,workspaceType:'code-architecture'}
+    : section === 'projects' || showHazardContextManager ? {id:activeProjectId,workspaceType:'functional'} : null}
+  onClose={closeScenarioCatalog} onApply={applyCatalogScenarios} onGenerate={generateCatalogScenarios} onOpenUsage={openScenarioUsage}/>}
 
 {section === 'code-architecture' && codeHazardResetDialog && (
   <HazardAnalysisResetModal
     key={`${codeHazardResetDialog.projectId}:${codeHazardResetDialog.repoId}:${codeHazardResetDialog.run.id}`}
+    sharedProjectContexts
     counts={codeHazardResetCounts(codeHazardResetDialog.run, codeArchitectureHazardContexts, codeHazardResetDialog.reviewCount)}
     busy={codeHazardResetBusy}
     onCancel={() => { if (!codeHazardResetBusy) setCodeHazardResetDialog(null); }}
@@ -19189,13 +19312,6 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
               )}
               </>
             )}
-{activeProjectId && <HazardOperationalContextManager
-  open={showHazardContextManager}
-  contexts={hazardOperationalContexts}
-  onClose={() => setShowHazardContextManager(false)}
-  onSave={handleSaveHazardOperationalContexts}
-  onGenerate={handleGenerateHazardOperationalContexts}
-/>}
 <HazardCsvIssuesModal issues={hazardCsvIssues} onClose={() => setHazardCsvIssues([])} />
 {activeProjectId && showHazardResetModal && (
   <HazardAnalysisRecoveryModal
@@ -21281,6 +21397,8 @@ const updateRiskInProject = async (projectId, predicate) => {
     }
   >
     <DesignManagementView
+      scenarioArtifactTarget={scenarioArtifactTarget}
+      onScenarioArtifactOpened={() => setScenarioArtifactTarget(null)}
       requirements={requirements}
       setRequirements={setRequirements}
       onApplyWorkflowArtifacts={applyWorkflowArtifacts}
@@ -21358,7 +21476,7 @@ const updateRiskInProject = async (projectId, predicate) => {
     const architecture = item.dbName === 'xhandle' && item.storeName === XHANDLE_IDB_CBA_STORE;
     if (architecture || localKeys.includes(CBA_PROJECTS_KEY)) {
       const next = normalizeCodeArchitectureProjects(JSON.parse(localStorage.getItem(CBA_PROJECTS_KEY) || '[]'));
-      codeHazardRunsRef.current.retainScopes(new Set(next.flatMap(project=>(project.repos || []).map(repo=>`${project.id}:${repo.id}`))));
+      codeHazardRunsRef.current.retainScopes(new Set(next.flatMap(project=>(project.repos || []).map(repo=>`${project.id}:${repo.id}`))), scope => next.some(project => scope.startsWith(`${project.id}:project-hazard:`)));
       setCodeArchitectureProjects(next);
       const current = next.find(project => project.id === activeCodeArchitectureProjectId);
       if (!current || !current.repos?.some(repo => repo.id === activeCodeArchitectureRepo?.id)) {

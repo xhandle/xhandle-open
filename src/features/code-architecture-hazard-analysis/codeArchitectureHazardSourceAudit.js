@@ -242,6 +242,20 @@ function usageAuditsForRow(row = {}, allRecords = []) {
 
 export async function enrichHazardTableRowsWithSourceContent(tableRows = [], repoMeta = {}, options = {}) {
   const rows = Array.isArray(tableRows) ? tableRows : [];
+  if (repoMeta.analysisScope) {
+    const groups = new Map(), result = new Map();
+    for (const row of rows) {
+      const source = row.originalArchitectureRow?.projectHazardSource;
+      if (!source) throw new Error('Project hazard evidence is missing its source identity.');
+      if (!groups.has(source.id)) groups.set(source.id, {meta:source.repoMeta, rows:[]});
+      groups.get(source.id).rows.push(row);
+    }
+    for (const group of groups.values()) {
+      const enriched = await enrichHazardTableRowsWithSourceContent(group.rows, group.meta, options);
+      enriched.forEach((row,index) => result.set(group.rows[index], row));
+    }
+    return rows.map(row => result.get(row));
+  }
   const { owner, repo } = repoPartsFromMeta(repoMeta);
   const source = { owner, repo, ...codeSourceProvenance(repoMeta) };
   if (!codeSourceIndexPrefix(source)) return rows;

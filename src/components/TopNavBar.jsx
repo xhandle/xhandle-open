@@ -1,10 +1,11 @@
 import QuickSearch from "./QuickSearch.js";
 // TopNavBar.jsx
-import { Settings } from "lucide-react";
+import { Settings, BookOpen } from "lucide-react";
 import UserProfileButton from "./UserProfileButton";
 
 export default function TopNavBar({
   onOpenSettings,
+  onOpenScenarios,
   onOpenReadme,
   onSignOut,
   rightActions,
@@ -38,6 +39,7 @@ export default function TopNavBar({
         {/* RIGHT: actions */}
         <div className="relative flex items-center gap-3 shrink-0">
           <QuickSearch />
+          {onOpenScenarios && <button type="button" onClick={onOpenScenarios} aria-label="Open scenario catalog" title="Scenario catalog · ⌘S / Ctrl+S outside text editors" className="inline-flex items-center gap-2 h-8 px-3 rounded-md border text-xs font-medium hover:bg-gray-100 dark:hover:bg-zinc-800 border-gray-200 dark:border-zinc-700 text-gray-700 dark:text-zinc-100"><BookOpen size={15}/><span>Scenarios</span></button>}
           <button
             type="button"
             onClick={onOpenReadme}

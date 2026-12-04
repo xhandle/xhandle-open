@@ -23,6 +23,12 @@ const sealed = new WeakSet();
 const fingerprints = new WeakMap();
 const readiness = new WeakMap();
 const derived = new WeakMap();
+const preparedProjectModels = new WeakSet();
+export function adoptProjectFunctionalRows(rows) {
+  immutableFunctionalRows(rows);
+  preparedProjectModels.add(rows);
+  return rows;
+}
 const traceIndexes = new WeakMap();
 export function immutableFunctionalRows(value) {
   if (!value || typeof value !== 'object' || sealed.has(value)) return value;
@@ -63,6 +69,7 @@ export function functionalInputKey(row) {
   return result;
 }
 export function functionalModelIsReady(rows = []) {
+  if (preparedProjectModels.has(rows)) return true;
   if (sealed.has(rows) && readiness.has(rows)) return readiness.get(rows);
   const items = current(rows);
   let result = false;
@@ -418,6 +425,7 @@ Consolidation input: ${JSON.stringify({ functions: compact, interactions: links 
 // Internal rows are excluded from hazard guide-phrase expansion, but remain
 // reachable from their function and the supporting-call table.
 export function buildFunctionalModelRows(rows = [], onProgress) {
+  if (preparedProjectModels.has(rows)) { onProgress?.(1); return rows; }
   if (sealed.has(rows) && derived.has(rows)) { onProgress?.(1); return derived.get(rows); }
   const result = buildFunctionalModelRowsUncached(rows, onProgress);
   onProgress?.(1);

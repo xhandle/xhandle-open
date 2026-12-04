@@ -8,7 +8,7 @@ import { requirementDerivationMode } from './requirementDerivation';
 
 // Update evidence selection without discarding accepted objects or historical links.
 // Invalidate old run tokens so late generation responses cannot publish old sources.
-export async function updateArchitectureSources(id, selections) {
+export async function updateArchitectureSources(id, selections, {scenarioSources} = {}) {
   const initial = await readArtifactStorage(db => db.get('metadata', id));
   if (!initial || initial.deleted) throw new Error('This design item no longer exists.');
   if (initial.programId) throw new Error('Change source diagrams from the owning systems engineering project.');
@@ -16,7 +16,7 @@ export async function updateArchitectureSources(id, selections) {
   const mode = requirementDerivationMode({ architectureSources: selections, ownerProjects: initial.ownerProjects || initial.config.ownerProjects, workspaceType: initial.config.workspaceType });
   const records = isProgram ? await Promise.all(initial.members.map(member => loadArtifact(member.id).then(data => data.meta))) : [initial];
   const updates = await Promise.all(records.map(async meta => {
-    const config = { ...meta.config, requirementDerivation: mode, architectureSources: isSafetyArtifact(meta.templateId) ? [] : selections.filter(source => meta.templateId !== 'architecture' || (source.workspaceType === 'code-architecture') === (meta.config.architectureKind === 'code-based')) };
+    const config = { ...meta.config, ...(scenarioSources !== undefined && meta.templateId === 'conops' ? {scenarioSources} : {}), requirementDerivation: mode, architectureSources: isSafetyArtifact(meta.templateId) ? [] : selections.filter(source => meta.templateId !== 'architecture' || (source.workspaceType === 'code-architecture') === (meta.config.architectureKind === 'code-based')) };
     return { meta, config, sources: await captureLiveSources(config) };
   }));
   return writeArtifactStorage(['metadata', 'jobs'], async tx => {

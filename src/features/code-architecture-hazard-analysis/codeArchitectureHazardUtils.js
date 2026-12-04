@@ -361,6 +361,7 @@ export function buildAffectedCodeRefsFromTraceability(trace = {}, repoMeta = {})
 }
 
 export function buildTraceabilityForArchitectureRow(row = {}, index = 0, repoMeta = {}) {
+  repoMeta = row.projectHazardSource?.repoMeta || repoMeta;
   const rowRef = row?.rowRef || index + 1;
   const functions = sourceFunctionsFromArchitectureRow(row);
   const sourceFiles = uniqueList([
@@ -587,14 +588,15 @@ export function filterEligibleCodeArchitectureRowsForHazardAnalysis(cbaRows = []
 }
 
 export function codeArchitectureRowsToHazardTableRows(cbaRows = [], repoMeta = {}, onProgress) {
-  const repoId = normalizeRepoId(repoMeta);
   const sourceRows = ensureCodeArchitectureTraceIds(filterEligibleCodeArchitectureRowsForHazardAnalysis(cbaRows));
   return sourceRows.map((row, index) => {
+    const sourceMeta = row.projectHazardSource?.repoMeta || repoMeta;
+    const repoId = normalizeRepoId(sourceMeta);
     const rowRef = row?.rowRef || index + 1;
     const sourceFiles = [row?.fromFile, row?.toFile]
       .filter(Boolean)
       .filter((value, valueIndex, arr) => arr.indexOf(value) === valueIndex);
-    const traceability = buildTraceabilityForArchitectureRow(row, index, repoMeta);
+    const traceability = buildTraceabilityForArchitectureRow(row, index, sourceMeta);
     const result = {
       ...codeSourceProvenance(row),
       lineage: row.lineage || null,
@@ -615,10 +617,11 @@ export function codeArchitectureRowsToHazardTableRows(cbaRows = [], repoMeta = {
       toDetails: row?.toDetails || "",
       sourceFiles,
       repoId,
-      repoName: repoMeta.repoName || repoId,
-      repoUrl: repoMeta.repoUrl || "",
-      repoPath: repoMeta.repoPath || "",
-      branch: repoMeta.branch || "",
+      sourceConnectionId: row.projectHazardSource?.id || null,
+      repoName: sourceMeta.repoName || repoId,
+      repoUrl: sourceMeta.repoUrl || "",
+      repoPath: sourceMeta.repoPath || "",
+      branch: sourceMeta.branch || "",
       fromFile: row?.fromFile || "",
       toFile: row?.toFile || "",
       architecture: row?.architecture || null,
@@ -1656,6 +1659,7 @@ export function normalizeCodeArchitectureHazardRun(raw = {}, context = {}) {
     id: raw.id || makeCodeArchitectureHazardId(),
     projectId: raw.projectId || context.projectId || "",
     repoId,
+    analysisScope: raw.analysisScope || context.repoMeta?.analysisScope || null,
     repoName: raw.repoName || context.repoMeta?.repoName || repoId,
     repoUrl: raw.repoUrl || context.repoMeta?.repoUrl || "",
     repoPath: raw.repoPath || context.repoMeta?.repoPath || "",

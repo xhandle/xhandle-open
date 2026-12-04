@@ -4,6 +4,15 @@ import {estimateTableRowHeight} from '../../components/useDeferredTableRow';
 
 const EMPTY_ENTRIES = [];
 
+function firstEndingAt(entries, pixel) {
+ let low=0, high=entries.length;
+ while(low<high){
+  const middle=low+Math.floor((high-low)/2), entry=entries[middle];
+  if(entry.offset+entry.height<pixel)low=middle+1;else high=middle;
+ }
+ return low;
+}
+
 // Keep the viewport attached to a row, rather than an estimated pixel offset.
 export default function useHazardRowWindow(groups,collapsed,columns,widths,tableRef,datasetKey,rowIdentity,enabled=true){
  const [viewport,setViewport]=useState({top:0,height:800}),[revision,setRevision]=useState(0);
@@ -35,7 +44,7 @@ export default function useHazardRowWindow(groups,collapsed,columns,widths,table
   const result=entries.map(entry=>{
    const cached=measured.current.get(entry.key);
    const height=cached && cached.datasetKey===datasetKey && cached.columns===columns && cached.widths===widths ? cached.height : entry.height;
-   const next={...entry,offset,height};offset+=height;return next;
+   const next={key:entry.key,group:entry.group,parentKey:entry.parentKey,item:entry.item,offset,height};offset+=height;return next;
   });
   return {entries:result,byKey:new Map(result.map(e=>[e.key,e])),total:offset};
  // Measurement revision invalidates offsets stored outside React state.
@@ -65,7 +74,10 @@ export default function useHazardRowWindow(groups,collapsed,columns,widths,table
  }
  const requested=retainedEntry ? retainedEntry.offset+boundedDelta : sameDataset?viewport.top:0;
  const top=Math.max(0,Math.min(requested,Math.max(0,layout.total-viewport.height)));
- const visible=layout.entries.filter(e=>e.offset+e.height>=Math.max(0,top-600)&&e.offset<=top+viewport.height+600);
+ const start=firstEndingAt(layout.entries,Math.max(0,top-600));
+ let end=start;
+ while(end<layout.entries.length && layout.entries[end].offset<=top+viewport.height+600)end++;
+ const visible=layout.entries.slice(start,end);
  const visibleKey=visible.map(e=>e.key).join('|');
  useLayoutEffect(()=>{
   if(!enabled){scrollCorrection.current=null;return;}
@@ -82,7 +94,9 @@ export default function useHazardRowWindow(groups,collapsed,columns,widths,table
   if(!enabled)return;
   const root=tableRef.current?.parentElement,latest=current.current;
   if(!root||!latest)return;
-  const entry=latest.layout.entries.find(e=>e.offset+e.height>root.scrollTop);
+  let index=firstEndingAt(latest.layout.entries,root.scrollTop);
+  if(latest.layout.entries[index]?.offset+latest.layout.entries[index]?.height===root.scrollTop)index++;
+  const entry=latest.layout.entries[index];
   if(scrollCorrection.current==null || Math.abs(root.scrollTop-scrollCorrection.current)>=0.5){
    scrollCorrection.current=null;
    anchor.current=entry?{key:entry.key,delta:root.scrollTop-entry.offset}:null;

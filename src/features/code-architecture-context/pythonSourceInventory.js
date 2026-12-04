@@ -9,7 +9,7 @@ const RAISED_BUILTINS = new Set(['Exception', 'ValueError', 'TypeError', 'Runtim
 
 // This is a syntax inventory, not a Python interpreter or a whole-program call graph.
 // Receiver calls are recorded even when their runtime target cannot be resolved.
-export function buildPythonSourceInventory(path, source) {
+export function buildPythonSourceInventory(path, source, {includeSymbols=false}={}) {
   if (!path.endsWith('.py')) return { version: 2, supported: false, relationships: [], limitation: 'Syntax inventory is currently available for Python only.' };
   const tree = parser.parse(source);
   const text = node => source.slice(node.from, node.to);
@@ -56,6 +56,7 @@ export function buildPythonSourceInventory(path, source) {
       if (!nameNode) return;
       const name = text(nameNode), kind = node.name === 'ClassDefinition' ? 'class' : 'def';
       const record = { kind, name, qualified: scope === moduleScope ? name : `${scope.qualified}.${name}`, parent: scope, line: lineAt(node.from), bindings: new Map(), conditional, decorated: node.parent?.name === 'DecoratedStatement' };
+      if(includeSymbols){record.start=node.from;record.end=node.to;}
       record.bases = [];
       if (kind === 'class') {
         const args = parts.find(part => part.name === 'ArgList');
@@ -176,6 +177,7 @@ export function buildPythonSourceInventory(path, source) {
   }
   return {
     version: 2, supported: true, relationships: [...relationships.values()].sort((a, b) => a.canonicalId < b.canonicalId ? -1 : 1), presentationExclusions,
+    ...(includeSymbols ? {symbols:definitions.filter(d=>d.kind==='def').map(d=>({name:d.qualified,start:d.start,end:d.end}))} : {}),
     definitionCount: definitions.length, callExpressionCount: calls.length, parseErrors: errors,
     limitation: 'Python syntax inventory: class membership, explicit base expressions and call expressions. Imported references do not prove runtime dispatch; receiver/dynamic targets remain unresolved. Operators, implicit calls, data flows and cross-file dispatch are not a complete semantic graph.',
   };

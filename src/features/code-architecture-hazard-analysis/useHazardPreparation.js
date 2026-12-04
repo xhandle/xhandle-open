@@ -11,7 +11,9 @@ export default function useHazardPreparation(job, immediate = null) {
     const next = () => {
       if (cancelled) return;
       try {
-        const step = iterator.next();
+        const deadline = performance.now() + 6;
+        let step;
+        do { step = iterator.next(); } while (!step.done && performance.now() < deadline);
         setState({ job, result: step.done ? step.value : null, progress: step.done ? 100 : step.value, error: null });
         if (!step.done) timer = setTimeout(next, 0);
       } catch (error) { setState({ job, result: null, progress: 0, error }); }

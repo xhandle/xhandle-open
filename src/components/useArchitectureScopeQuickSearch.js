@@ -9,11 +9,16 @@ export async function searchArchitectureScopes({rows, groups, query, signal, sto
   const add = entry => {
     if (found.length < 200 && !seen.has(entry.id) && filterSearchEntries([entry], query).length) {seen.add(entry.id);found.push(entry);}
   };
+  let groupIndex=0, groupDeadline=performance.now()+8;
   for (const group of groups || []) {
     if (signal?.aborted || !available()) return [];
     add({id: `${storageKey}:scope:${group.key}`, kind: 'CSCI', label: group.label, text: `${group.count} relationships`,
       activate: () => available() && openScope(group.key)});
     if (found.length >= 200) return found;
+    if (++groupIndex % 256 === 0 && performance.now() >= groupDeadline) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      groupDeadline=performance.now()+8;
+    }
   }
   for (let index = 0; index < rows.length && found.length < 200; index++) {
     if (signal?.aborted || !available()) return [];

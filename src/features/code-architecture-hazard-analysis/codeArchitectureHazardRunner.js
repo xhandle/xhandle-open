@@ -116,7 +116,7 @@ export async function runLegacyCodeArchitectureHazardAnalysis({
   const sourceRunId = id;
   const currentFolder = "CodeBasedArchitecture";
   let currentGeneratedSheets = input.sheets;
-  const buildRun = (generatedSheets) => normalizeCodeArchitectureHazardRun({
+  const buildRun = (generatedSheets) => normalizeCodeArchitectureHazardRun({analysisScope: repoMeta.analysisScope || null,
     id,
     sourceRunId,
     projectId,
@@ -230,7 +230,7 @@ export async function runLegacyCodeArchitectureHazardAnalysis({
   if (hasPreprocessing && input.tableRows.some(row => row.userPreprocessing && !reconciled.ownership[row.userPreprocessingId])) {
     throw new Error('Generated results could not be matched uniquely to the user assessments. The prior saved run remains available.');
   }
-  const run = normalizeCodeArchitectureHazardRun({
+  const run = normalizeCodeArchitectureHazardRun({analysisScope: repoMeta.analysisScope || null,
     id,
     sourceRunId,
     projectId,

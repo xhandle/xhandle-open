@@ -1,3 +1,4 @@
+import ScenarioSourcePicker from '../../scenario-catalog/ScenarioSourcePicker';
 import DesignActionGroup from './DesignActionGroup';
 import RequirementSourceFields from './RequirementSourceFields';
 import { upstreamRequirementTemplate } from './requirementDerivation';
@@ -87,6 +88,7 @@ export function ArtifactCreateDialog({ onClose, onCreated, activeFolderId, libra
       const checked = config.sources.some(s => s.folderId === source.folderId && s.moduleId === source.moduleId);
       return <label key={`${source.folderId}/${source.moduleId}`}><input type="checkbox" checked={checked} onChange={() => change('sources', checked ? config.sources.filter(s => !(s.folderId === source.folderId && s.moduleId === source.moduleId)) : [...config.sources, { folderId: source.folderId, moduleId: source.moduleId }])} />{source.label}</label>;
     })}{!catalog.sources.length && <p>Create a design folder and source module, or supply source notes below.</p>}</div></fieldset>
+    {config.templateId === 'conops' && <ScenarioSourcePicker value={config.scenarioSources || []} onChange={value => change('scenarioSources',value)}/>}
     <label>Source notes<textarea rows={4} maxLength={20000} value={config.notes} onChange={e => change('notes', e.target.value)} placeholder="Operational needs, scope, decisions and known constraints…" /></label>
     </>}
 

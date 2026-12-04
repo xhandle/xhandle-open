@@ -167,7 +167,7 @@ export async function runFastCodeArchitectureHazardAnalysis({previousRun=null,re
   const sources=compactHazardSources(input.tableRows);
   // Publish a small durable recovery record before any provider work. Row
   // checkpoints hold the assessments; this record makes them discoverable after reload.
-  const interrupted=normalizeCodeArchitectureHazardRun({
+  const interrupted=normalizeCodeArchitectureHazardRun({analysisScope: repoMeta.analysisScope || null,
     id:attemptId,sourceRunId:attemptId,projectId,repoId:input.repoId,repoName:repoMeta.repoName || input.repoId,
     pipelineVersion:FAST_HAZARD_VERSION,hazardMethod:method,runState:'incomplete',
     totalAssessments:sources.length,validatedAssessments:0,
@@ -250,7 +250,7 @@ export async function runFastCodeArchitectureHazardAnalysis({previousRun=null,re
     }
   }
   const id=attemptId;
-  return normalizeCodeArchitectureHazardRun({id,sourceRunId:id,projectId,repoId:input.repoId,repoName:repoMeta.repoName || input.repoId,repoUrl:repoMeta.repoUrl,repoPath:repoMeta.repoPath,branch:repoMeta.branch,
+  return normalizeCodeArchitectureHazardRun({analysisScope: repoMeta.analysisScope || null,id,sourceRunId:id,projectId,repoId:input.repoId,repoName:repoMeta.repoName || input.repoId,repoUrl:repoMeta.repoUrl,repoPath:repoMeta.repoPath,branch:repoMeta.branch,
     pipelineVersion:FAST_HAZARD_VERSION,runState:'complete',retainedUserInputs,preprocessingIdentitySheet:interrupted.preprocessingIdentitySheet,
     summaryRows,narrativeReviewInput:packer.result,narrativeReviewContext:context,
 hazardMethod:method,hazardGenerationMode:'compact',

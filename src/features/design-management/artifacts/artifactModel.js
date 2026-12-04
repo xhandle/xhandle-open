@@ -1,3 +1,4 @@
+import {validateScenarioSources} from '../../scenario-catalog/scenarioCatalog';
 import { DRAFT_ITEM_KINDS, normalizeSectionResponse, sectionResponseError } from './sectionResponse';
 import { validateArchitectureSelection } from './architectureSources';
 import { sha256 } from 'hash.js';
@@ -80,13 +81,14 @@ export function semanticHash(value) {
 export function validateConfig(config) {
   const t = getTemplate(config.templateId);
   validateArchitectureSelection(config);
+  validateScenarioSources(config.scenarioSources);
   for (const key of ['projectId', 'workspaceType', 'folderId', 'title', 'system']) if (typeof config[key] !== 'string' || !config[key].trim()) throw new Error(`${key} is required.`);
   if (!['functional', 'code-architecture'].includes(config.workspaceType)) throw new Error('Invalid workspace.');
   if (t.scope === 'subsystem' && !config.subsystem?.trim()) throw new Error('Select the subsystem scope.');
   if (t.scope === 'interface' && (!config.endpointA?.trim() || !config.endpointB?.trim())) throw new Error('Both interface endpoints are required.');
   if ((config.notes || '').length > 20000 || config.title.length > 200) throw new Error('Title or source notes are too long.');
   if (!Array.isArray(config.sources) || config.sources.length > 30) throw new Error('Select up to 30 source modules.');
-  if (!isSafetyArtifact(config.templateId) && !upstreamRequirementTemplate(config) && !config.architectureSources?.length && !config.sources.length && !config.notes?.trim() && !Object.values(config.projectNotes || {}).some(text => text?.trim())) throw new Error('Select source diagrams, a source module, or provide source notes.');
+  if (!isSafetyArtifact(config.templateId) && !upstreamRequirementTemplate(config) && !config.architectureSources?.length && !config.sources.length && !config.scenarioSources?.length && !config.notes?.trim() && !Object.values(config.projectNotes || {}).some(text => text?.trim())) throw new Error('Select source diagrams, a source module, or provide source notes.');
   return t;
 }
 // One canonical object tree drives all four presentations and exports.

@@ -1,3 +1,4 @@
+import {scenarioEvidenceEntries} from '../../scenario-catalog/scenarioCatalog';
 import { captureArchitectureSources } from './architectureSources';
 import { semanticHash, validateConfig } from './artifactModel';
 import { getOrganizationPromptContext } from '../../organization-profile/organizationPromptContext';
@@ -38,7 +39,7 @@ export function captureSources(config, storage = localStorage, architectureEntri
   if (!destination) throw new Error('The destination folder is unavailable.');
   if (destination.engineeringProjectId && !owners.some(owner => owner.id === String(destination.engineeringProjectId))) throw new Error('The destination belongs to another project.');
   const rows = readArray('xhandle:requirements', storage);
-  const entries = [...architectureEntries];
+  const entries = [...architectureEntries, ...scenarioEvidenceEntries(config.scenarioSources, storage)];
   const modules = [];
   const identities = new Set();
   for (const source of config.sources) {

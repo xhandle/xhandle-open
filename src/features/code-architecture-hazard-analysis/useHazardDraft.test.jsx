@@ -12,7 +12,7 @@ test('worker prepares asynchronously, reuses one cached revision, and ignores ob
  const render=(enabled,input)=>act(()=>root.render(<Probe enabled={enabled} input={input}/>));
  try{
   render(false,one);expect(workers).toHaveLength(0);
-  render(true,one);expect(host.textContent).toBe('Loading');expect(workers[0].postMessage).toHaveBeenCalledWith(one);
+  render(true,one);expect(host.textContent).toBe('Loading');expect(workers[0].postMessage).toHaveBeenCalledWith({type:'input-start'});
   expect(result.progress).toBe(0);
   act(()=>workers[0].onmessage({data:{type:'progress',progress:42}}));expect(result.progress).toBe(42);expect(result.run).toBeNull();expect(workers[0].terminate).not.toHaveBeenCalled();
   act(()=>workers[0].onmessage({data:{type:'progress',progress:20}}));expect(result.progress).toBe(42);
@@ -63,5 +63,15 @@ test('worker startup failures expose a retry instead of leaving preparation runn
  try{
   act(()=>root.render(<Probe/>));expect(result.loading).toBe(false);expect(result.error).toBe('Worker unavailable');
   act(()=>result.retry());expect(result.loading).toBe(true);expect(result.error).toBeUndefined();
+ }finally{act(()=>root.unmount());}
+});
+
+test('large blank templates fail before starting a worker, while merely opening remains idle',()=>{
+ createWorker.mockClear();let result;const root=createRoot(document.createElement('div'));
+ const input={options:{cbaRows:new Array(120000),method:'STPA'},headers:[]};
+ function Probe({enabled}){result=useHazardDraft(enabled,input);return null;}
+ try{
+  act(()=>root.render(<Probe enabled={false}/>));expect(createWorker).not.toHaveBeenCalled();expect(result.error).toBeNull();
+  act(()=>root.render(<Probe enabled/>));expect(createWorker).not.toHaveBeenCalled();expect(result.error).toContain('smaller CSCI scope');expect(result.loading).toBe(false);
  }finally{act(()=>root.unmount());}
 });

@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Loader2, Plus, Sparkles, Trash2, X } from "lucide-react";
+import { Loader2, Plus, Sparkles, Trash2, X, ArrowLeft } from "lucide-react";
 import { normalizeHazardOperationalContexts } from "./hazardOperationalContexts";
 import { handleMarkdownPaste } from "../../lib/markdownClipboard";
 
@@ -16,12 +16,20 @@ function newContext() {
 
 export default function HazardOperationalContextManager({
   open,
+  title = "Operational contexts",
+  saveLabel = "Save contexts",
+  startWithBlank = false,
+  zIndex = 1200,
+  modal = false,
+  embedded = false,
+  generationHint,
   contexts = [],
   scopeLabel = "project",
   onClose,
   onSave,
   onGenerate,
 }) {
+  const dialogRef = useRef(null);
   const [drafts, setDrafts] = useState([]);
   const [description, setDescription] = useState("");
   const [generating, setGenerating] = useState(false);
@@ -30,10 +38,17 @@ export default function HazardOperationalContextManager({
 
   useEffect(() => {
     if (open) {
-      setDrafts(normalizeHazardOperationalContexts(contexts));
+      setDrafts(startWithBlank && !contexts.length ? [newContext()] : normalizeHazardOperationalContexts(contexts));
       setGenerationError("");
     }
-  }, [contexts, open]);
+  }, [contexts, open, startWithBlank]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const previous = document.activeElement;
+    const timer = setTimeout(() => dialogRef.current?.querySelector('input,textarea,button')?.focus(), 0);
+    return () => {clearTimeout(timer);previous?.focus?.({preventScroll:true});};
+  }, [open]);
 
   if (!open) return null;
 
@@ -88,12 +103,21 @@ export default function HazardOperationalContextManager({
     }
   };
 
-  return createPortal(
+  const content = (
       <section
-        role="dialog"
+        ref={dialogRef}
+        style={embedded ? undefined : {zIndex}}
+        aria-modal={(!embedded && modal) || undefined}
+        role={embedded ? undefined : "dialog"}
         aria-labelledby="hazard-context-title"
-        className="xhandle-hazard-context-tray fixed z-[1200] flex min-h-0 min-w-0 flex-col border-l border-gray-200 bg-white shadow-xl"
+        className={embedded ? "scenario-editor flex min-h-0 min-w-0 flex-1 flex-col" : "xhandle-hazard-context-tray fixed z-[1200] flex min-h-0 min-w-0 flex-col border-l border-gray-200 bg-white shadow-xl"}
         onKeyDown={(event) => {
+          if (modal && event.key === 'Tab') {
+            const items = [...dialogRef.current.querySelectorAll('button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled)')];
+            const first = items[0], last = items[items.length - 1];
+            if (event.shiftKey && document.activeElement === first) {event.preventDefault();last?.focus();}
+            else if (!event.shiftKey && document.activeElement === last) {event.preventDefault();first?.focus();}
+          }
           if (event.key === "Escape" && !generating && !saving) {
             event.stopPropagation();
             onClose();
@@ -102,7 +126,8 @@ export default function HazardOperationalContextManager({
       >
         <header className="flex shrink-0 items-start justify-between gap-4 border-b border-gray-200 px-6 py-5">
           <div>
-            <h2 id="hazard-context-title" className="text-lg font-semibold text-gray-950">Operational contexts</h2>
+            {embedded && <button type="button" className="scenario-editor-back" onClick={onClose} disabled={generating || saving}><ArrowLeft size={16}/>Back to catalog</button>}
+            <h2 id="hazard-context-title" className="text-lg font-semibold text-gray-950">{title}</h2>
             <p className="mt-1 text-sm text-gray-600">
               Define only applicable scenario–mode combinations. Each combination is analyzed independently.
             </p>
@@ -110,13 +135,13 @@ export default function HazardOperationalContextManager({
               Saved to the current {scopeLabel}.
             </p>
           </div>
-          <button type="button" onClick={onClose} className="rounded-md p-2 text-gray-500 hover:bg-gray-100" aria-label="Close operational contexts">
+          {!embedded && <button type="button" onClick={onClose} disabled={generating || saving} className="rounded-md p-2 text-gray-500 hover:bg-gray-100" aria-label="Close operational contexts">
             <X size={18} />
-          </button>
+          </button>}
         </header>
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-6">
-          <div className="rounded-xl border border-blue-200 bg-blue-50 p-4">
+          {(!embedded || onGenerate) && <div className="rounded-xl border border-blue-200 bg-blue-50 p-4">
             <div className="flex items-center gap-2 text-sm font-semibold text-blue-950">
               <Sparkles size={16} /> Generate with AI
             </div>
@@ -132,7 +157,7 @@ export default function HazardOperationalContextManager({
               className="mt-3 w-full resize-y rounded-md border border-blue-200 bg-white px-3 py-2 text-sm text-gray-900 focus:border-blue-400 focus:outline-none"
             />
             <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-              <span className="text-xs text-blue-900/70">Uses the configured AI provider and the current {scopeLabel} architecture.</span>
+              <span className="text-xs text-blue-900/70">{generationHint || <>Uses the configured AI provider and the current {scopeLabel} architecture.</>}</span>
               <button
                 type="button"
                 onClick={generate}
@@ -144,16 +169,16 @@ export default function HazardOperationalContextManager({
               </button>
             </div>
             {generationError && <p role="alert" className="mt-2 text-xs font-medium text-rose-700">{generationError}</p>}
-          </div>
+          </div>}
           {drafts.length === 0 && (
             <div className="rounded-xl border border-dashed border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
-              No context is configured. Hazard generation will use an “Unspecified scenario · Unspecified mode” context until you add one.
+              {embedded ? "Describe your operations above to generate suggestions, or add a scenario manually. Review each scenario before saving it to the catalog." : 'No context is configured. Hazard generation will use an “Unspecified scenario · Unspecified mode” context until you add one.'}
             </div>
           )}
           {drafts.map((context, index) => (
             <article key={context.id} className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
               <div className="mb-3 flex items-center justify-between gap-3">
-                <div className="text-sm font-semibold text-gray-900">Context {index + 1}</div>
+                <div className="text-sm font-semibold text-gray-900">{embedded ? "Scenario" : "Context"} {index + 1}</div>
                 <button
                   type="button"
                   onClick={() => setDrafts((current) => current.filter((item) => item.id !== context.id))}
@@ -184,15 +209,15 @@ export default function HazardOperationalContextManager({
             </article>
           ))}
           <button type="button" onClick={() => setDrafts((current) => [...current, newContext()])} className="inline-flex items-center gap-2 rounded-md border border-blue-500 bg-white px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50">
-            <Plus size={16} /> Add context
+            <Plus size={16} /> {embedded ? "Add scenario" : "Add context"}
           </button>
         </div>
 
         <footer className="flex shrink-0 justify-end gap-2 border-t border-gray-200 px-6 py-4">
           <button type="button" onClick={onClose} disabled={generating || saving} className="rounded-md border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-60">Cancel</button>
-          <button type="button" onClick={save} disabled={generating || saving} className="rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-60">{saving ? "Saving…" : "Save contexts"}</button>
+          <button type="button" onClick={save} disabled={generating || saving} className="rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-60">{saving ? "Saving…" : saveLabel}</button>
         </footer>
-      </section>,
-    document.body,
+      </section>
   );
+  return embedded ? content : createPortal(content, document.body);
 }

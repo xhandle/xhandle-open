@@ -1,6 +1,8 @@
 // Disposable profile and synthetic data only; no installed workspace access.
 const {app,BrowserWindow}=require('electron');
 const fs=require('fs'),os=require('os'),path=require('path'),http=require('http'),webpack=require('webpack');
+const rowCount = Number(process.env.HAZARD_BENCH_ROWS || 15000);
+if (!Number.isSafeInteger(rowCount) || rowCount < 1) throw Error('HAZARD_BENCH_ROWS must be a positive integer');
 const temp=fs.mkdtempSync(path.join(os.tmpdir(),'xhandle-tab-stress-'));
 app.setPath('userData',path.join(temp,'profile'));
 app.commandLine.appendSwitch('enable-precise-memory-info');
@@ -19,14 +21,14 @@ window.seed=async()=>{
  const fixture={id:'table-benchmark',projectId:'bench',repoId:'repo',runState:'incomplete',
   architectureRowsSnapshot:[{source:'stored evidence '.repeat(1500000)}],
   narrativeReviewInput:{evidence:['review evidence '.repeat(500000)]},
-  generatedSheets:{Summary:[['Raw Analysis Row ID','Hazard'],...Array.from({length:15000},(_,i)=>['HA-'+i,'saved hazard '+i])]}};
+  generatedSheets:{Summary:[['Raw Analysis Row ID','Hazard'],...Array.from({length:${rowCount}},(_,i)=>['HA-'+i,'saved hazard '+i])]}};
  const db=await openCodeArchitectureHazardDB();
  const root=await stageHazardRun(db,fixture);await publishHazardRun(db,root,hazardMetadata(fixture));
  const legacy={...root,payload:{...root.payload}};delete legacy.payload.tableIndex;await db.put('hazardAnalysisRuns',legacy);db.close();
  await upgradeHazardTable(fixture.id);
  const verified=await openCodeArchitectureHazardDB();const upgraded=await verified.get('hazardAnalysisRuns',fixture.id);verified.close();
  if(!upgraded.payload.tableIndex)throw Error('Worker upgrade did not publish index');
- return {rows:15000,sourceCharacters:32000000,chunks:root.payload.count,indexedPages:root.payload.tableIndex.pages.length};
+ return {rows:${rowCount},sourceCharacters:32000000,chunks:root.payload.count,indexedPages:root.payload.tableIndex.pages.length};
 };
 window.audit=async()=>{
  const samples=[];
@@ -48,7 +50,7 @@ window.audit=async()=>{
       while(!document.querySelector('tbody td')){if(performance.now()-begin>30000)throw Error('Table render timed out');await new Promise(r=>setTimeout(r,10));}
       usableTableMs=performance.now()-begin;renderedRows=document.querySelectorAll('tbody tr').length;if(renderedRows>100)throw Error('Table viewport is not bounded');view.unmount();
     }
-    if(loaded.generatedSheets.Summary.length!==15001 || loaded.generatedSheets.Summary[15000][0]!=='HA-14999')throw Error('Table mismatch');
+    if(loaded.generatedSheets.Summary.length!==${rowCount+1} || loaded.generatedSheets.Summary[${rowCount}][0]!=='HA-${rowCount-1}')throw Error('Table mismatch');
     if(mode!=='full' && loaded.architectureRowsSnapshot!==undefined)throw Error('Evidence loaded into table');
 
     await new Promise(r=>setTimeout(r,20));

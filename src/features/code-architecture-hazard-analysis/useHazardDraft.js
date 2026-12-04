@@ -1,5 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import createWorker from './createHazardDraftWorker';
+import {assertDraftScope,draftInputBudget,draftTransferPages,draftReceiver,DRAFT_OUTPUT_BYTES} from './hazardDraftTransfer';
 
 // Retain only the current input revision across tab switches. A stale worker can
 // never publish into another project, method, or context.
@@ -9,12 +10,20 @@ export default function useHazardDraft(enabled,input){
  useEffect(()=>{
   if(cache.current?.input!==input)cache.current=null;
   if(!enabled || cache.current)return undefined;
-  let worker,closed=false;
+  let worker,closed=false,pages;
+  const receiver=draftReceiver(DRAFT_OUTPUT_BYTES);
+  const fail=error=>{if(closed)return;closed=true;worker?.terminate();setState({input,status:'error',error:error.message});};
+  const sendNext=async()=>{try{const page=await pages.next();if(!closed)worker.postMessage(page.done?{type:'input-end'}:{type:'input-page',tokens:page.value});}catch(error){fail(error);}};
   setState({input,status:'loading',progress:0});
   try{
+   assertDraftScope(input);
+   pages=draftTransferPages(input,draftInputBudget(input));
    worker=createWorker();
    worker.onmessage=({data})=>{
     if(closed)return;
+    if(data.type==='input-ready'){sendNext();return;}
+    if(data.type==='output-page'){try{receiver.add(data.tokens);worker.postMessage({type:'output-ready'});}catch(error){fail(error);}return;}
+    if(data.type==='output-end'){try{data={run:receiver.finish()};}catch(error){fail(error);return;}}
     if(data.type==='progress'){
      if(Number.isFinite(data.progress))setState(previous=>({input,status:'loading',progress:Math.max(previous?.input===input?previous.progress||0:0,Math.min(99,Math.max(0,data.progress)))}));
      return;
@@ -34,7 +43,7 @@ export default function useHazardDraft(enabled,input){
     setState({input,status:'error',error:event.message || 'Unable to prepare hazard table. Reload xHandle and retry.'});
     worker.terminate();
    };
-   worker.postMessage(input);
+   worker.postMessage({type:'input-start'});
   }catch(error){closed=true;worker?.terminate();setState({input,status:'error',error:error.message});}
   return ()=>{closed=true;worker?.terminate();};
  },[enabled,input,attempt]);

@@ -30,6 +30,7 @@ export function projectOwnsStorageKey(key, projectId) {
     'hazard-summary', 'code-architecture-functional-decomposition', 'code-architecture-hazard-summary'];
   if (roots.some(root => scoped(key, `${root}:${projectId}`))) return true;
   if (scoped(key, `functional-decomposition-checkpoint:cba:${projectId}`)) return true;
+  if (key === `xhandle:code-architecture-hazard-contexts:v2:${encodeURIComponent(projectId)}`) return true;
   if (scoped(key, `xhandle:code-architecture-hazard-contexts:v1:${encodeURIComponent(projectId)}`)) return true;
   if (/^xhandle:cba-[^:]+:/.test(key) && scoped(key.replace(/^xhandle:cba-[^:]+:/, ''), projectId)) return true;
   // LiteSummaryDiagram uses a lossy normalized ID; it cannot prove ownership.

@@ -1,3 +1,4 @@
+import {SCENARIO_CATALOG_KEY,scenarioCatalogSnapshot} from '../../scenario-catalog/scenarioCatalog';
 import { captureLiveSourcesInline, configOwners } from './artifactSourceCapture';
 import { PROJECT_DELETION_PREFIX } from '../../../lib/projectDeletionRegistry';
 import { requestArtifactWorker } from './requestArtifactWorker';
@@ -30,12 +31,14 @@ export function artifactStorageSnapshot(config, storage) {
     const prefix = `diagram:positions:${source.projectId}`;
     for (const suffix of ['', ':groups:v1', ':manual:v1', ':comments:v1', ':deleted-auto-groups:v1', ':ungrouped-auto-nodes:v1', ':edge-aggregation:v1', ':edge-routing:v1', ':auto-categories:v1']) keys.add(prefix + suffix);
   }
-  return Object.fromEntries([...keys].map(key => [key, storage.getItem(key)]));
+  const result = Object.fromEntries([...keys].map(key => [key, storage.getItem(key)]));
+  if (config.scenarioSources?.length) result[SCENARIO_CATALOG_KEY] = scenarioCatalogSnapshot(config.scenarioSources,storage);
+  return result;
 }
 const capturedInputs = new WeakMap();
 export function checkedCapturedSources(config, sources, storage = localStorage) {
   const saved = capturedInputs.get(sources);
-  if (!saved || JSON.stringify(config) !== saved.config || Object.entries(saved.inputs).some(([key, value]) => storage.getItem(key) !== value)) throw new Error('Source inputs changed while the snapshot was being prepared. Retry with the current sources.');
+  if (!saved || JSON.stringify(config) !== saved.config || JSON.stringify(artifactStorageSnapshot(config,storage)) !== JSON.stringify(saved.inputs)) throw new Error('Source inputs changed while the snapshot was being prepared. Retry with the current sources.');
   return sources;
 }
 export async function captureLiveSources(config, storage = localStorage, options = {}) {

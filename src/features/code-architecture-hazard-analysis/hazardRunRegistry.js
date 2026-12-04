@@ -32,8 +32,8 @@ export function createHazardRunRegistry() {
    record.controller.abort(); // Retire background storage work before another run starts.
    if(!record.workPending && !record.run?.finalSavePending)runs.delete(scope);
   },
-  retainScopes(scopes){
-   for(const [scope,record] of runs)if(!scopes.has(scope)){record.controller.abort();runs.delete(scope);bump(scope);}
+  retainScopes(scopes, preserve = () => false){
+   for(const [scope,record] of runs)if(!scopes.has(scope) && !preserve(scope,record)){record.controller.abort();runs.delete(scope);bump(scope);}
   },
   reconcileSave(run){
    for(const [scope,record] of runs){

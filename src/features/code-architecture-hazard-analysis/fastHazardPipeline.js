@@ -14,6 +14,7 @@ export {generateFastHazards} from './resultsFirstHazardPipeline';
 // Small source snapshots can be read across helper boundaries in every batch.
 // Larger/ambiguous snapshots retain their unchanged per-interface evidence.
 export function sharedHazardCodeEvidence(rows,{maxChars=24000}={}) {
+  if (new Set(rows.map(row => row.sourceConnectionId || row.repoId).filter(Boolean)).size > 1) return [];
   const files=new Map();let size=0;
   for(const row of rows)for(const file of row.codeEvidence?.files || []) {
     if(!file?.filePath || typeof file.content!=='string')continue;
@@ -34,6 +35,7 @@ export function compactHazardSources(rows) {
     details:[row.fromDetails,row.controlDetails,row.toDetails].filter(Boolean),
     evidence:{relationship:row.relationshipEvidence,code:row.codeEvidence,source:row.sourceEvidence},
     allocation:row.architecture,
+    source:{repoId:row.repoId, connectionId:row.sourceConnectionId, branch:row.branch},
     lifecycle:row.lifecyclePhase,interfaceType:row.interfaceType,
     context:{scenario:row.operationalScenario,mode:row.operationalMode,conditions:row.operatingConditions,assumptions:row.contextAssumptions},
     phrase:row.guidePhrase,

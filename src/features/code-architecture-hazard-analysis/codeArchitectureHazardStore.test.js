@@ -66,3 +66,16 @@ test('Clear revokes late and queued recovery saves but allows a fresh attempt an
  expect(await getLatestCodeArchitectureHazardRun(filters)).toMatchObject({id:'clear-fresh'});
  await expect(saveCodeArchitectureHazardRun(manifest)).rejects.toMatchObject({code:'HAZARD_SAVE_SUPERSEDED'});
 });
+
+test('restores and clears an exact CSCI scope without replacing the entire project run',async()=>{
+ const {projectHazardScopeId}=require('./projectHazardScope');
+ const projectId='scope-isolation';
+ const entire={id:'scope-all',projectId,repoId:projectHazardScopeId('entire'),analysisScope:{mode:'entire'},updatedAt:'2026-01-01T00:00:00Z',generatedSheets:{Summary:[['Function'],['All']]}};
+ const partial={...entire,id:'scope-one',repoId:projectHazardScopeId('single',['csci-one']),analysisScope:{mode:'selected',csciKeys:['csci-one']},updatedAt:'2026-01-02T00:00:00Z',runState:'incomplete'};
+ await saveCodeArchitectureHazardRun(entire);await saveCodeArchitectureHazardRun(partial);
+ expect(await getLatestCodeArchitectureHazardRun({projectId,repoId:entire.repoId})).toMatchObject({id:entire.id,analysisScope:entire.analysisScope});
+ expect(await getLatestCodeArchitectureHazardRun({projectId,repoId:partial.repoId})).toMatchObject({id:partial.id,runState:'incomplete'});
+ await deleteCodeArchitectureHazardRuns({projectId,repoId:partial.repoId});
+ expect(await getLatestCodeArchitectureHazardRun({projectId,repoId:partial.repoId})).toBeNull();
+ expect(await getLatestCodeArchitectureHazardRun({projectId,repoId:entire.repoId})).toMatchObject({id:entire.id});
+});

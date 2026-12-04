@@ -60,6 +60,8 @@ function downloadSummaryCsv(summarySheet, repoName = "code_architecture") {
 }
 
 export function PreparedCodeArchitectureHazardPanel({
+  analysisScopeControl,
+  analysisBlocked = false,
   preparedView,
   tablePage,
   cbaRows = [],
@@ -67,7 +69,7 @@ export function PreparedCodeArchitectureHazardPanel({
   restoration,
   draftRun,
   csvProjectId, csvRepoId,
-  draftLoading=false, draftProgress=0, draftError=null, onRetryDraft,
+  draftLoading=false, draftProgress=0, draftError=null, onRetryDraft, onPrepareDraft, onCancelDraft,
   diagram,
   splitView = false,
   onSplitViewChange,
@@ -243,7 +245,7 @@ export function PreparedCodeArchitectureHazardPanel({
       {restorationNotice}
       {restoration.errorCode === HAZARD_SOURCE_INCOMPLETE && !reviewMode && <div className="p-3">
         <button type="button" className="rounded bg-blue-600 px-3 py-2 text-sm text-white disabled:opacity-50"
-          disabled={!onRunAnalysis || eligibilitySummary.include === 0}
+          disabled={analysisBlocked || !onRunAnalysis || eligibilitySummary.include === 0}
           onClick={() => onRunAnalysis?.(method, {regenerate:true})}>Start a new hazard analysis</button>
         <p className="mt-2 text-sm text-slate-600">This creates a new analysis from the current architecture. Existing saved records are retained.</p>
       </div>}
@@ -303,6 +305,7 @@ export function PreparedCodeArchitectureHazardPanel({
               onClick={() => onToolbarCollapsedChange?.(false)}
             />
           )}
+          {!toolbarCollapsed && <fieldset disabled={isRunning || importing || reviewMode}>{analysisScopeControl}</fieldset>}
           <ProjectTabToolbarField label="Method" collapsed={toolbarCollapsed}>
             <select
               value={method}
@@ -316,7 +319,7 @@ export function PreparedCodeArchitectureHazardPanel({
               ))}
             </select>
           </ProjectTabToolbarField>
-          <ProjectTabToolbarField label="Operational context" collapsed={toolbarCollapsed}>
+          <ProjectTabToolbarField label="Project scenario" collapsed={toolbarCollapsed}>
             <select
               value={selectedOperationalContextId}
               onChange={(event) => onSelectedOperationalContextChange?.(event.target.value)}
@@ -332,7 +335,7 @@ export function PreparedCodeArchitectureHazardPanel({
           </ProjectTabToolbarField>
           <ProjectTabToolbarButton
             icon={<Settings size={16} />}
-            label="Manage contexts"
+            label="Project scenario catalog"
             collapsed={toolbarCollapsed}
             onClick={onManageOperationalContexts}
             disabled={isRunning || importing || reviewMode}
@@ -355,13 +358,13 @@ export function PreparedCodeArchitectureHazardPanel({
               collapsed={toolbarCollapsed}
               tone="primary"
               onClick={() => onRunAnalysis?.(method)}
-              disabled={reviewPending || isRunning || importing || eligibilitySummary.include === 0}
+              disabled={analysisBlocked || reviewPending || isRunning || importing || eligibilitySummary.include === 0}
             />
           )}
           {latestRun && !isRunning && !reviewMode && (
             <ProjectTabToolbarButton icon={<Sparkles size={17} />} label="Regenerate hazard analysis"
               collapsed={toolbarCollapsed} onClick={() => onRunAnalysis?.(method, {regenerate: true})}
-              disabled={importing || eligibilitySummary.include === 0} />
+              disabled={analysisBlocked || importing || eligibilitySummary.include === 0} />
           )}
           {isRunning && !reviewMode && (
             <ProjectTabToolbarButton
@@ -378,6 +381,12 @@ export function PreparedCodeArchitectureHazardPanel({
             collapsed={toolbarCollapsed}
             onClick={() => onSplitViewChange?.(!splitView)}
             title={splitView ? "Show only the hazard table" : "Show the code architecture diagram beside the hazard table"}
+          />}
+          {!latestRun && !draftRun && onPrepareDraft && !reviewMode && <ProjectTabToolbarButton
+            icon={draftLoading ? <X size={17}/> : <Download size={17}/>}
+            label={draftLoading ? 'Cancel CSV preparation' : 'Prepare blank CSV template'}
+            collapsed={toolbarCollapsed} onClick={draftLoading ? onCancelDraft : onPrepareDraft}
+            disabled={analysisBlocked || isRunning || importing || eligibilitySummary.include === 0}
           />}
           <ProjectTabToolbarButton
             icon={<Download size={17} />}
@@ -446,8 +455,8 @@ export function PreparedCodeArchitectureHazardPanel({
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <HazardClearRecoveryNotice status={clearStatus} busy={isResetting} onRestore={onRestoreCleared} />
         {!reviewPending && tablePage?.controls}
-        {showDraftPreparation && <TablePreparationProgress label="Preparing hazard analysis" progress={draftProgress} />}
-        {draftError && <div role="alert" className="p-3">Unable to prepare hazard table: {draftError} <button onClick={onRetryDraft}>Retry preparation</button></div>}
+        {showDraftPreparation && <TablePreparationProgress label="Preparing blank CSV template" progress={draftProgress} />}
+        {draftError && <div role="alert" className="p-3">Unable to prepare blank CSV template: {draftError} <button onClick={onRetryDraft}>Retry preparation</button></div>}
         <HazardRunRecoveryNotice run={latestRun} onExport={tablePage ? tablePage.exportCsv : downloadSummaryCsv} onRetrySave={onRetrySave} isRunning={isRunning} />
         {!isRunning && progress?.error && !latestRun?.pendingAttempt && latestRun?.runState !== 'incomplete' && <div role="alert" className="m-3 text-red-700">{progress.message}</div>}
         {SHOW_TABLE_REVIEW_NOTICES && latestRun?.userPreprocessingConflicts?.length > 0 && <details className="m-3 rounded border border-amber-300 bg-amber-50 p-3 text-sm">

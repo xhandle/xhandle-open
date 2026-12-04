@@ -16,6 +16,8 @@ import TraceabilityProfilesDialog from './traceability/TraceabilityProfilesDialo
 import TraceabilityMatrix from './traceability/TraceabilityMatrix';
 
 export default function DesignManagementView({
+  scenarioArtifactTarget,
+  onScenarioArtifactOpened,
   requirements,
   setRequirements,
   onApplyWorkflowArtifacts,
@@ -48,6 +50,10 @@ export default function DesignManagementView({
     setSearchTarget({ objectId, draft, nonce: Date.now() });
     setFocusObjectId(objectId || null); selectArtifact(id);
   }, [setFocusObjectId, selectArtifact]);
+  React.useEffect(() => {
+    if (!scenarioArtifactTarget) return;
+    openSearchArtifact(scenarioArtifactTarget);onScenarioArtifactOpened?.();
+  }, [scenarioArtifactTarget,onScenarioArtifactOpened,openSearchArtifact]);
   const openSearchLibrary = React.useCallback(detail => {
     setMode('natural'); setSearchTarget(null); selectArtifact(null);
     // RequirementsManager may mount when leaving SysML. Deliver after commit.
