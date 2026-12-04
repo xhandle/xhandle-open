@@ -71,7 +71,7 @@ function orderedCommits(commits) {
   return result;
 }
 
-export async function captureRepositoryHistory({scope,repo,baselineSha,targetSha,signal,monitoring=false,json=fetchGitHubJson,tree=listGitHubSnapshot}) {
+export async function captureRepositoryHistory({scope,repo,baselineSha,targetSha,signal,monitoring=false,background=false,json=fetchGitHubJson,tree=listGitHubSnapshot}) {
   const key=historyKey(scope,repo);
   return serialized(key+':capture',async()=>{
     const db=await openCbaIndexedDB();
@@ -83,7 +83,7 @@ export async function captureRepositoryHistory({scope,repo,baselineSha,targetSha
         root=await rawRecord(db,STORE,key);
       }
       const token=repo.token || localStorage.getItem('githubToken') || '';
-      const head=targetSha || await resolveGitHubRevision(repo.owner,repo.repo,token,repo.branch,signal);
+      const head=targetSha || await resolveGitHubRevision(repo.owner,repo.repo,token,repo.branch,signal,undefined,{background});
       if(!sha(head))throw Error('History capture did not resolve a pinned branch revision.');
       if(root.cursor===head){
         return patchRoot(db,key,{capturePending:false,lastCapturedAt:Date.now(),lastError:null});
@@ -94,7 +94,7 @@ export async function captureRepositoryHistory({scope,repo,baselineSha,targetSha
       try{
         for(let page=1;;page++){
           cancelled(signal);
-          const result=await json(base+'/compare/'+root.cursor+'...'+head+'?per_page=100&page='+page,token,signal);
+          const result=await json(base+'/compare/'+root.cursor+'...'+head+'?per_page=100&page='+page,token,signal,undefined,{background});
           if(!Array.isArray(result.commits)||!Number.isSafeInteger(result.total_commits)||result.total_commits<0)throw Error('Repository history response is incomplete.');
           if(page===1){
             status=result.status;total=result.total_commits;
@@ -124,7 +124,7 @@ export async function captureRepositoryHistory({scope,repo,baselineSha,targetSha
       async function inventory(revision){
         if(!revision)return [];
         if(!cache.has(revision)){
-          const rows=await tree(repo.owner,repo.repo,token,revision,signal);
+          const rows=await tree(repo.owner,repo.repo,token,revision,signal,undefined,{background});
           cache.set(revision,rows);
           while(cache.size>2)cache.delete(cache.keys().next().value);
         }
@@ -189,10 +189,12 @@ export async function beginAnalysisHistory({scope,repo,baselineSha,sessionId,sta
   let pending=null,closed=false;
   const capture=()=>{
     if(pending)return pending;
-    pending=captureHistory({scope,repo,baselineSha}).finally(()=>{pending=null;});
+    pending=captureHistory({scope,repo,baselineSha,background:true}).finally(()=>{pending=null;});
     pending.catch(()=>{});return pending;
   };
-  const timer=setInterval(capture,60000);
+  // Every commit can be backfilled later, including add/modify/delete sequences.
+  // Minute polling can exhaust an unauthenticated user's entire hourly quota.
+  const timer=setInterval(capture,15*60000);
   return {
     id:session.id,startedAt:session.startedAt,
     async finish(status){

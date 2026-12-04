@@ -46,6 +46,27 @@ test('workers with the same credential share a cooldown; unrelated credentials c
   expect(fetch).toHaveBeenCalledTimes(4);
 });
 
+test('background history yields before spending the source-analysis reserve without delaying interactive requests', async()=>{
+  const reset=Date.now()/1000+3600;
+  const fetch=jest.fn().mockResolvedValue(response(200,{'x-ratelimit-remaining':'9','x-ratelimit-reset':String(reset)}));
+  const request=createGitHubRateLimitClient({fetch});
+  await request(url,{}, {background:true});
+  await expect(request(url,{}, {background:true})).rejects.toMatchObject({code:'GITHUB_BACKGROUND_DEFERRED',retryable:false});
+  expect(fetch).toHaveBeenCalledTimes(1);
+  await request(url);expect(fetch).toHaveBeenCalledTimes(2);
+  await advance(3601000);
+  await request(url,{}, {background:true});expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+test('background capture receiving a rate limit saves its work instead of waiting or retrying',async()=>{
+  const fetch=jest.fn().mockResolvedValueOnce(response(429,{'retry-after':'180'})).mockResolvedValue(response());
+  const wait=jest.fn(),request=createGitHubRateLimitClient({fetch,wait});
+  await expect(request(url,{}, {background:true})).rejects.toMatchObject({code:'GITHUB_BACKGROUND_DEFERRED'});
+  expect(wait).not.toHaveBeenCalled();expect(fetch).toHaveBeenCalledTimes(1);
+  await advance(181000);
+  await request(url);expect(fetch).toHaveBeenCalledTimes(2);
+});
+
 test('a successful last request gates the next one before it exhausts the quota', async () => {
   const reset = Date.now() / 1000 + 60;
   const fetch = jest.fn().mockResolvedValueOnce(response(200, { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(reset) })).mockResolvedValue(response());

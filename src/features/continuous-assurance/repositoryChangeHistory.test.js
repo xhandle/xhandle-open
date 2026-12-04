@@ -82,7 +82,9 @@ test('long captures coalesce polling and completion queues one final handoff cap
  const captureHistory=jest.fn().mockImplementationOnce(()=>new Promise(resolve=>{release=resolve;})).mockResolvedValue(null);
  try{
   const session=await beginAnalysisHistory({scope:'history-coalescing',repo,baselineSha:revision(1),captureHistory});
+  expect(timer).toHaveBeenCalledWith(expect.any(Function),900000);
   for(let i=0;i<5;i++)tick();expect(captureHistory).toHaveBeenCalledTimes(1);
+  expect(captureHistory).toHaveBeenCalledWith(expect.objectContaining({background:true}));
   await session.finish('completed');expect(clear).toHaveBeenCalledWith(123);
   release();await new Promise(resolve=>setTimeout(resolve,10));
   expect(captureHistory).toHaveBeenCalledTimes(2);

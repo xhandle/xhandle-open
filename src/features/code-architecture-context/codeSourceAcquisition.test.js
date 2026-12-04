@@ -7,7 +7,7 @@ const revision = 'a'.repeat(40);
 it('decodes Unicode bytes identically and verifies the listed Git blob', async () => {
   const content = 'def café():\n    return "车辆"\n';
   const sha = await gitBlobDigest(new TextEncoder().encode(content));
-  global.fetch = jest.fn(async () => ({ok:true,json:async()=>({encoding:'base64',content:Buffer.from(content).toString('base64')})}));
+  global.fetch = jest.fn(async () => ({ok:true,json:async()=>({encoding:'base64',content:Buffer.from(content).toString('base64')}),arrayBuffer:async()=>new TextEncoder().encode(content).buffer}));
   expect((await readGitHubSnapshotFile({owner:'o',repo:'r',ref:revision,sha,path:'a.py'})).content).toBe(content);
   expect(fetch).toHaveBeenCalledTimes(1);
 });
@@ -74,7 +74,7 @@ it('completes a truncated inventory by walking pinned subtrees', async () => {
 it('retains large Unicode GitHub files including the final function', async () => {
  const content='# café 车辆\n'.repeat(50000)+'def last(): return endpoint()\n';
  const sha=await gitBlobDigest(new TextEncoder().encode(content));
- global.fetch=jest.fn(async()=>({ok:true,json:async()=>({encoding:'base64',content:Buffer.from(content).toString('base64')})}));
+ global.fetch=jest.fn(async()=>({ok:true,json:async()=>({encoding:'base64',content:Buffer.from(content).toString('base64')}),arrayBuffer:async()=>new TextEncoder().encode(content).buffer}));
  expect((await readGitHubSnapshotFile({owner:'o',repo:'r',ref:revision,sha,path:'large.py'})).content).toBe(content);
 });
 
@@ -86,7 +86,7 @@ it('waits past the normal timeout, then retries the same pinned private blob wit
  global.fetch=jest.fn().mockResolvedValueOnce({ok:false,status:403,headers:{get:name=>({'x-ratelimit-remaining':'0','x-ratelimit-reset':String(reset)})[name]??null}})
   .mockResolvedValue({ok:true,status:200,json:async()=>({encoding:'base64',content:Buffer.from(content).toString('base64')})});
  try {
-  const pending=readGitHubSnapshotFile({owner:'private',repo:'fixture',token:'private-blob-resume',ref:revision,sha,path:'pinned.py',onProgress});
+  const pending=readGitHubSnapshotFile({owner:'private',repo:'fixture',token:'private-blob-resume',preferRaw:false,ref:revision,sha,path:'pinned.py',onProgress});
   for(let i=0;i<30;i++)await Promise.resolve();
   expect(fetch).toHaveBeenCalledTimes(1);expect(onProgress.mock.calls[0][0].phase).toBe('github-rate-limit');
   for(let second=0;second<300;second+=30){jest.advanceTimersByTime(30000);for(let i=0;i<30;i++)await Promise.resolve();}
@@ -101,7 +101,7 @@ it('waits past the normal timeout, then retries the same pinned private blob wit
 it('cancelling a rate-limit pause never tries Contents or raw fallback', async () => {
  const controller=new AbortController();
  global.fetch=jest.fn(async()=>({ok:false,status:403,headers:{get:name=>({'x-ratelimit-remaining':'0','x-ratelimit-reset':String(Date.now()/1000+3600)})[name]??null}}));
- await expect(readGitHubSnapshotFile({owner:'private',repo:'fixture',token:'private-blob-cancel',ref:revision,sha:'b'.repeat(40),path:'pinned.py',signal:controller.signal,
+ await expect(readGitHubSnapshotFile({owner:'private',repo:'fixture',token:'private-blob-cancel',preferRaw:false,ref:revision,sha:'b'.repeat(40),path:'pinned.py',signal:controller.signal,
   onProgress:progress=>{if(progress.phase==='github-rate-limit')controller.abort();},
  })).rejects.toThrow(/cancelled/);
  expect(fetch).toHaveBeenCalledTimes(1);
@@ -109,14 +109,14 @@ it('cancelling a rate-limit pause never tries Contents or raw fallback', async (
 
 it('bounded consumers reject oversized metadata without downloading a raw fallback',async()=>{
  global.fetch=jest.fn(async()=>({ok:true,json:async()=>({size:1024,encoding:'none',content:''})}));
- await expect(readGitHubSnapshotFile({owner:'example',repo:'control',ref:revision,path:'large.txt',maxBytes:32})).rejects.toMatchObject({code:'SOURCE_FILE_TOO_LARGE'});
+ await expect(readGitHubSnapshotFile({owner:'example',repo:'control',ref:revision,path:'large.txt',maxBytes:32,preferRaw:false})).rejects.toMatchObject({code:'SOURCE_FILE_TOO_LARGE'});
  expect(fetch).toHaveBeenCalledTimes(1);
 });
 
 it('a raw streaming fallback stops at the byte limit and cancels its reader',async()=>{
  const cancel=jest.fn(async()=>{}),releaseLock=jest.fn(),read=jest.fn().mockResolvedValueOnce({done:false,value:new Uint8Array(20)}).mockResolvedValueOnce({done:false,value:new Uint8Array(20)});
  global.fetch=jest.fn(async url=>url.includes('raw.githubusercontent')?{ok:true,body:{getReader:()=>({read,cancel,releaseLock})},headers:{get:()=>null}}:{ok:true,json:async()=>({encoding:'none',content:''})});
- await expect(readGitHubSnapshotFile({owner:'example',repo:'control',ref:revision,path:'large.txt',maxBytes:32})).rejects.toMatchObject({code:'SOURCE_FILE_TOO_LARGE'});
+ await expect(readGitHubSnapshotFile({owner:'example',repo:'control',ref:revision,path:'large.txt',maxBytes:32,preferRaw:false})).rejects.toMatchObject({code:'SOURCE_FILE_TOO_LARGE'});
  expect(read).toHaveBeenCalledTimes(2);expect(cancel).toHaveBeenCalledTimes(1);expect(releaseLock).toHaveBeenCalledTimes(1);
 });
 
@@ -124,6 +124,42 @@ it('bounds a content API response before JSON parsing or base64 decoding',async(
  const cancel=jest.fn(async()=>{}),releaseLock=jest.fn();
  const read=jest.fn().mockResolvedValueOnce({done:false,value:new Uint8Array(9000)});
  global.fetch=jest.fn(async()=>({ok:true,headers:{get:()=>null},body:{getReader:()=>({read,cancel,releaseLock})}}));
- await expect(readGitHubSnapshotFile({owner:'example',repo:'control',ref:revision,path:'large.txt',maxBytes:32})).rejects.toMatchObject({code:'SOURCE_FILE_TOO_LARGE'});
+ await expect(readGitHubSnapshotFile({owner:'example',repo:'control',ref:revision,path:'large.txt',maxBytes:32,preferRaw:false})).rejects.toMatchObject({code:'SOURCE_FILE_TOO_LARGE'});
  expect(fetch).toHaveBeenCalledTimes(1);expect(cancel).toHaveBeenCalledTimes(1);
+});
+
+it('reads 6000 pinned public files without spending a REST request or sending credentials to the raw host',async()=>{
+ const bytes=new TextEncoder().encode('def control(): return command()\n'),sha=await gitBlobDigest(bytes);
+ global.fetch=jest.fn(async(url,options)=>{
+  expect(url).toMatch(/^https:\/\/raw\.githubusercontent\.com\/example\/large\//);
+  expect(options.headers?.Authorization).toBeUndefined();
+  return {ok:true,arrayBuffer:async()=>bytes.buffer};
+ });
+ for(let i=0;i<6000;i++)expect((await readGitHubSnapshotFile({owner:'example',repo:'large',token:'synthetic-token',ref:revision,sha,path:`src/file-${i}.py`})).ok).toBe(true);
+ expect(fetch).toHaveBeenCalledTimes(6000);
+},15000);
+
+it('private raw misses fall back to the authenticated pinned blob without exposing its token',async()=>{
+ const bytes=new TextEncoder().encode('private synthetic source'),sha=await gitBlobDigest(bytes);
+ global.fetch=jest.fn(async(url,options)=>{
+  if(url.includes('raw.githubusercontent')){expect(options.headers?.Authorization).toBeUndefined();return {ok:false,status:404};}
+  expect(options.headers.Authorization).toBe('Bearer synthetic-private');
+  return {ok:true,json:async()=>({encoding:'base64',content:Buffer.from(bytes).toString('base64')})};
+ });
+ expect((await readGitHubSnapshotFile({owner:'example',repo:'private',token:'synthetic-private',ref:revision,sha,path:'control.py'})).content).toBe('private synthetic source');
+ expect(fetch).toHaveBeenCalledTimes(2);
+ await readGitHubSnapshotFile({owner:'example',repo:'private',token:'synthetic-private',ref:revision,sha,path:'second.py'});
+ expect(fetch).toHaveBeenCalledTimes(3);
+ expect(fetch.mock.calls.filter(([url])=>url.includes('raw.githubusercontent'))).toHaveLength(1);
+});
+
+it('conditionally resolves branch heads and isolates cached evidence by credential',async()=>{
+ global.fetch=jest.fn().mockResolvedValueOnce({ok:true,status:200,headers:{get:n=>n==='etag'?'"head-v1"':null},json:async()=>({sha:revision})})
+  .mockResolvedValueOnce({ok:false,status:304})
+  .mockResolvedValueOnce({ok:false,status:404});
+ expect(await resolveGitHubRevision('example','conditional','synthetic-a','main')).toBe(revision);
+ expect(await resolveGitHubRevision('example','conditional','synthetic-a','main')).toBe(revision);
+ expect(fetch.mock.calls[1][1].headers['If-None-Match']).toBe('"head-v1"');
+ await expect(resolveGitHubRevision('example','conditional','synthetic-b','main')).rejects.toThrow('404');
+ expect(fetch.mock.calls[2][1].headers['If-None-Match']).toBeUndefined();
 });

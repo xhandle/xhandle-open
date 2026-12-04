@@ -154,7 +154,7 @@ function SourceMonitor({project, repo, sourcePicker, onSourceUpdated}) {
       // Repository sequence is independent of the net architecture difference.
       // A failed capture retains its cursor and is retried at the next check.
       if(baseline)captureRepositoryHistory({scope:storageScope,repo,baselineSha:checkpoint?.commitSha || baseline,
-        targetSha:report.targetSha,signal:abort.signal,monitoring:true}).catch(()=>{});
+        targetSha:report.targetSha,signal:abort.signal,monitoring:true,background:true}).catch(()=>{});
       const observed = await recordObservation(report,abort.signal,version);
       if (applyAutomatic) {
         const result = await runAutomaticArchitectureUpdate({scope:storageScope,repo,observation:observed,
