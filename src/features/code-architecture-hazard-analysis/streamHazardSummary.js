@@ -1,3 +1,4 @@
+import {openBoundedHazardStore} from './boundedHazardStore';
 import { openHazardSchema, HAZARD_CHUNKS } from './hazardSchema';
 import { hazardChunkKey, hazardChunkDigest } from './hazardRunChunks';
 import { validateHazardRowIndex, PAGED_HAZARD } from './hazardRowIndex';
@@ -13,6 +14,19 @@ const check = signal => { if (signal?.aborted) throw new DOMException('Hazard so
 export async function* streamHazardSummary(run, { signal, onProgress = () => {} } = {}) {
   const descriptor = run[PAGED_HAZARD];
   if (!descriptor) throw new Error('This run has no saved row provider.');
+  if(descriptor.kind==='ordinal'){
+    const store=await openBoundedHazardStore();
+    try{
+      const verify=async()=>{const current=await store.manifest(run.id);if(!current || current.clearedSnapshot || `${current.id}:${current.revision||0}:${current.committed}`!==descriptor.revision)throw Error('Saved results changed. Reload before continuing.');return current;};
+      const snapshot=await verify();let headers;
+      for await(const page of store.pages(run.id,{signal})){
+        await verify();headers ||= Object.keys(page.rows[0]?.cells || {});
+        yield {headers,rows:page.rows.map(row=>headers.map(header=>row.cells[header]??'')),offset:page.offset,total:snapshot.committed,records:false};
+        onProgress({completed:page.offset+page.rows.length,total:snapshot.committed});
+      }
+      await verify();return;
+    }finally{store.close();}
+  }
   const db = await openHazardSchema({ signal });
   try {
     const verifyRevision = async () => {

@@ -303,6 +303,18 @@ function localArtifactRecord(key) {
   throw new Error("Saved requirements fallback is incomplete or damaged.");
 }
 
+// Discovery needs only the legacy publication revision, never its row chunks.
+export async function readArtifactStorageRevision(kind,projectId,repoId){
+  const key=storageKeyFor(kind,projectId,repoId);
+  const pending=artifactWrites.get(key);if(pending)await pending;
+  let localRevision=0;
+  try{localRevision=localArtifactRecord(key)?.revision || 0;}catch{}
+  if(typeof indexedDB==='undefined' || indexedDB.databases && !(await indexedDB.databases()).some(db=>db.name===ARTIFACT_DB_NAME))return localRevision;
+  const db=await openArtifactDb();
+  try{return Math.max(localRevision,await new Promise((resolve,reject)=>{const request=db.transaction(ARTIFACT_STORE).objectStore(ARTIFACT_STORE).get(key);request.onsuccess=()=>resolve(request.result?.revision || 0);request.onerror=()=>reject(request.error);}));}
+  finally{db.close();}
+}
+
 export function loadArtifactRows(kind, projectId, repoId) {
   const key = storageKeyFor(kind, projectId, repoId);
   if (artifactRowsMemoryCache.has(key)) return artifactRowsMemoryCache.get(key);
@@ -329,6 +341,11 @@ export function loadArtifactRowsAsync(kind, projectId, repoId) {
 }
 
 async function readLatestArtifactRows(kind, projectId, repoId) {
+  if (kind === ARTIFACT_KINDS.SOFTWARE && typeof indexedDB !== 'undefined') {
+    const {readBoundedArtifactRows} = await import('./readBoundedArtifactRows');
+    const paged = await readBoundedArtifactRows(kind, projectId, repoId);
+    if (paged !== null) return paged;
+  }
   const key = storageKeyFor(kind, projectId, repoId);
   // A notification/read must observe the completed write, never an older snapshot.
   if (unsavedArtifactRows.has(key)) return unsavedArtifactRows.get(key);

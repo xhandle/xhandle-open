@@ -1,3 +1,4 @@
+import requestOrdinalHazardRows from './requestOrdinalHazardRows';
 import {beginDiagnosticOperation} from '../../lib/diagnosticOperations';
 import {diagnosticResource} from '../../lib/diagnosticResources';
 import createHazardRowsWorker from './createHazardRowsWorker';
@@ -16,6 +17,7 @@ function cacheKey(run,options){
  return JSON.stringify([run.projectId,run.repoId,run.id,d.generation,d.revision,Boolean(options.partial),options.context||'all']);
 }
 export default async function requestHazardRows(run,options={}){
+ if(run?.[PAGED_HAZARD]?.kind==='ordinal')return requestOrdinalHazardRows(run,options);
  const key=cacheKey(run,options),saved=key&&layouts.get(key);
  if(saved){
   try{await execute(run,{operation:'validate',signal:options.signal});}

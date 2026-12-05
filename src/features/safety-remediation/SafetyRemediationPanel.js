@@ -1,3 +1,4 @@
+import BoundedSafetyRemediationPanel from './BoundedSafetyRemediationPanel';
 import CopyTableButton from '../../components/CopyTableButton';
 import React, { useEffect, useMemo, useState } from "react";
 import SafetyFindingList from "./SafetyFindingList";
@@ -94,7 +95,14 @@ const FINDING_COPY_COLUMNS = [
   { key: 'coveredHazardRowRefs', label: 'Covered hazard rows', getValue: row => (Array.isArray(row.coveredHazardRowRefs) ? row.coveredHazardRowRefs.join(', ') : '') || row.hazardRowRef },
 ];
 
-export default function SafetyRemediationPanel({
+export default function SafetyRemediationPanel(props){
+ const [legacy,setLegacy]=useState(false);
+ const [workflowFindingId,setWorkflowFindingId]=useState(null);
+ useEffect(()=>{setLegacy(false);setWorkflowFindingId(null);},[props.projectId,props.repoMeta?.repoId,props.repoMeta?.repoName]);
+ if(props.codeArchitectureHazardAnalysis?.__xhandlePagedHazard?.kind==='ordinal' && !(props.reviewMode && props.initialState))return <div className="flex h-full min-h-0 flex-col"><button onClick={()=>setLegacy(value=>!value)}>{legacy?'Return to paged findings':'Open saved legacy findings'}</button>{legacy?<LegacySafetyRemediationPanel {...props} initialFindingId={workflowFindingId} codeArchitectureHazardAnalysis={null} hazardSummarySheet={null}/>:<BoundedSafetyRemediationPanel key={JSON.stringify([props.projectId,props.repoMeta?.repoId,props.repoMeta?.repoName])} {...props} onOpenFindingWorkflow={finding=>{setWorkflowFindingId(finding.id);setLegacy(true);}}/>}</div>;
+ return <LegacySafetyRemediationPanel {...props}/>;
+}
+function LegacySafetyRemediationPanel({
   project,
   projectId,
   cbaRows = [],
@@ -107,14 +115,16 @@ export default function SafetyRemediationPanel({
   repoMeta = {},
   compact = false,
   onOpenHazardSummaryRow,
+  onOpenSavedHazardTrace,
   reviewMode = false,
   initialState = null,
+  initialFindingId = null,
 }) {
   const [findings, setFindings] = useState([]);
   const [patches, setPatches] = useState([]);
   const [decisions, setDecisions] = useState([]);
   const [verificationRuns, setVerificationRuns] = useState([]);
-  const [selectedFindingId, setSelectedFindingId] = useState("");
+  const [selectedFindingId, setSelectedFindingId] = useState(initialFindingId || "");
   const [findingFilters, setFindingFilters] = useState(DEFAULT_FINDING_FILTERS);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -190,10 +200,15 @@ export default function SafetyRemediationPanel({
       return undefined;
     }
     let cancelled = false;
+    let focusPending = Boolean(initialFindingId);
     async function load() {
       const state = await safetyRemediationStore.loadAll();
       if (cancelled) return;
       setFindings(state.safetyFindings || []);
+      if (focusPending) {
+        const target = state.safetyFindings?.find(finding=>finding.id===initialFindingId);
+        if (target) {focusPending=false;setSelectedFindingId(initialFindingId);setFindingFilters(current=>({...current,view:target.deletedAt?SAFETY_FINDING_VIEWS.REMOVED:target.archivedAt?SAFETY_FINDING_VIEWS.ARCHIVED:SAFETY_FINDING_VIEWS.ACTIVE}));}
+      }
       setPatches(state.patchProposals || []);
       setDecisions(state.reviewDecisions || []);
       setVerificationRuns(state.verificationRuns || []);
@@ -205,7 +220,7 @@ export default function SafetyRemediationPanel({
       cancelled = true;
       window.removeEventListener("xhandle:safety-remediation:changed", onChanged);
     };
-  }, [initialState, reviewMode]);
+  }, [initialState, reviewMode, initialFindingId]);
 
   useEffect(() => {
     if (!selectedFindingId && scopedFindings[0]) setSelectedFindingId(scopedFindings[0].id);
@@ -732,6 +747,12 @@ export default function SafetyRemediationPanel({
   const handleOpenCoveredHazardRow = (rowRef) => {
     const ref = String(rowRef || "").trim();
     if (!ref) return;
+    const savedSource=selectedFinding?.pagedFindingSource;
+    if(savedSource && onOpenSavedHazardTrace){
+      const ordinal=ref.match(/(?:hazard-row-|HZ-)?(\d+)$/)?.[1];
+      if(ordinal)onOpenSavedHazardTrace({linkType:'hazard-row',value:`HZ-${ordinal}`,row:{hazardAnalysisRunId:savedSource.hazardRunId}});
+      return;
+    }
     let targetIndex = hazardSummaryRows.findIndex((row, index) => rowRefForHazardSummaryRow(row, index) === ref);
     if (targetIndex < 0) {
       const numeric = ref.match(/(?:hazard-row|row|summary-row|cba-hazard-row)-?(\d+)$/i)?.[1] || ref.match(/^(\d+)$/)?.[1];

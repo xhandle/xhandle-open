@@ -43,7 +43,18 @@ function assessment(input,action='Brake command') {
   causalBasis:'Hypothesis',causalEvidence:'Assumed brake command transmission fault; inject command loss to verify.',executionDependency:'None',operatorDependency:'None',executionEvidenceQuote:'',operatorContextQuote:'',
  };
 }
-function respond(prompt) {
+function respond(prompt,{applicability='all'}={}) {
+ if(prompt.startsWith('You are generating human-review-required Safety Findings')){
+  const ref=/"hazardRowRef":\s*"(hazard-row-\d+)"/.exec(prompt)?.[1];
+  if(!ref)throw Error('Synthetic remediation request has no saved hazard reference.');
+  return [{title:'Reject expired braking commands',hazard:'The vehicle enters an occupied crossing without commanded braking.',causalFactor:'A command validity deadline is not enforced.',proposedMitigation:'Reject expired braking commands and verify the allocated stopping interval.',hazardRowRef:ref,coveredHazardRowRefs:[ref],coverageRationale:'The supplied saved assessment identifies the braking-command validity obligation.'}];
+ }
+
+ if(prompt.includes('derive_software_requirements_from_functional_decomposition_batch')){
+  const payload=JSON.parse(prompt.slice(prompt.indexOf('{'),prompt.lastIndexOf('}')+1));
+  return {requirements:payload.functionalDecomposition.map((row,index)=>({id:'SWR-'+String(payload.rowStart+index).padStart(3,'0'),sourceTraceId:row.traceId,requirementText:'The software shall reject a braking command received after its validity deadline.',requirementType:'Functional',derivedFromFunction:row.fromFunction,derivedFromInterface:row.controlAction,linkedSourceCode:row.sourceFiles,rationale:'The complete synthetic function checks the supplied validity deadline.'}))};
+ }
+
  if(prompt.startsWith('Identify the HARA Item represented by the FULL functional decomposition below.'))return {
   name:'Automated braking item',
   definition:'The vehicle controller and brake actuator together provide commanded stopping before occupied crossings. The item includes brake-command generation and execution; pedestrians and the crossing environment are external.',
@@ -51,8 +62,20 @@ function respond(prompt) {
  };
  if(prompt.includes('Return ONLY one JSON object with arrays losses and hazards'))return {losses:[{id:'L1',statement:'Fatal injury to pedestrians.'}],hazards:[{id:'H1',statement:'The vehicle enters an occupied crossing without stopping.'}]};
  const inputs=inputsFromPrompt(prompt);
+ if(prompt.includes('Extract hazard-analysis evidence, not hazard decisions.')){
+  // Preserve every reference and executable line. Synthetic comment padding
+  // carries no behavior; summarizing it exercises the real evidence chunker.
+  const compact=value=>{
+   if(typeof value==='string'){const lines=value.split('\n'),kept=lines.filter(line=>!/^\s*\/\/ Complete (?:extended )?synthetic evidence \d+:\d+\s*$/.test(line));return kept.length===lines.length?value:kept.join('\n')+`\n[${lines.length-kept.length} non-executable synthetic comment lines]`;}
+   if(Array.isArray(value))return value.map(compact);
+   if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).map(([key,item])=>[key,compact(item)]));
+   return value;
+  };
+  return {coveredRefs:inputs.map(item=>item.ref),facts:inputs.map(item=>({text:JSON.stringify(compact(item.value)),refs:[item.ref]})),constraints:[],safeguards:[],conflicts:[],unknowns:[]};
+ }
+ if(prompt.startsWith('Review the semantic consistency'))return inputs.map(input=>({id:input.source.id,issues:[]}));
  const results=inputs.map(input=>assessment(input));
- if(prompt.startsWith('First-pass '))return results.map(row=>({id:row.id,applicable:'Yes',rationale:row.applicabilityRationale}));
+ if(prompt.startsWith('First-pass '))return results.map(row=>({id:row.id,applicable:applicability==='mixed'&&Number(row.id.slice(3))%3===0?'No':'Yes',rationale:applicability==='mixed'&&Number(row.id.slice(3))%3===0?'This synthetic scenario excludes the selected timing deviation under its stated preconditions.':row.applicabilityRationale}));
  if(prompt.includes('Perform the ISO 26262-3 HARA'))return {assessments:results};
  return results;
 }

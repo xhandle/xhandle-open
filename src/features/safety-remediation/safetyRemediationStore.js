@@ -275,6 +275,20 @@ async function patchFindings(ids, patchOrUpdater) {
 }
 
 export const safetyRemediationStore = {
+  // Opening a paged finding must not replace a previously reviewed workflow or
+  // scan/copy every saved finding. The transaction also handles double clicks.
+  async ensureFinding(finding) {
+    const db = await openSafetyRemediationDB();
+    if (!db) throw new Error('Finding storage is unavailable. Retry opening the remediation workflow.');
+    try {
+      const tx = db.transaction(STORES.findings, 'readwrite');
+      const existing = await tx.store.get(finding.id);
+      if (!existing) await tx.store.add(finding);
+      await tx.done;
+      if (!existing) emitChanged({ storeName: STORES.findings });
+      return existing || finding;
+    } finally { db.close(); }
+  },
   async loadAll() {
     const [safetyFindings, patchProposals, reviewDecisions, summaryArtifacts, verificationRuns, safetyRemediationEvidence] = await Promise.all([
       readStore(STORES.findings),

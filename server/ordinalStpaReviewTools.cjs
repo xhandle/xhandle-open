@@ -1,0 +1,61 @@
+const {ensureOrdinalReviewIndex}=require('./ordinalStpaReviewIndex.cjs');
+const path=require('node:path'),{fork}=require('node:child_process');
+const {openOrdinalReview,get,put,pack,unpack,indexReferences,hash,failure}=require('./ordinalStpaReviewStore.cjs');
+const {connectionEnvironment}=require('./claudeCodeConnection');
+const referenceFields=['Hazard → Loss ID','UCA → Hazard ID','Causal Scenario → UCA ID','Safety Constraint → UCA ID'];
+async function validateOrdinalReview(directory){
+ const contract=await import('../src/lib/claudeCodeStpaReviewContract.mjs'),db=openOrdinalReview(directory);try{
+  const header=get(db,'header'),progress=get(db,'progress'),issues=[];let issueCount=0,totalRows=0;
+  const add=issue=>{issueCount++;if(issues.length<60)issues.push(issue);};
+  if(progress.rows!==header.total||progress.sources!==header.sourceCount)add('The complete input dataset has not been uploaded.');
+  const columns=header.columns.filter(column=>!referenceFields.includes(column.name));
+  for(const record of db.prepare('SELECT id,cells FROM review_rows WHERE active=1 ORDER BY ordinal').iterate()){
+   const row={id:record.id,cells:unpack(record.cells)};totalRows++;for(const issue of contract.assessmentIssues({...header,columns,rows:[row]}))add(issue);
+   if(row.cells['Guide Phrase Applicable']==='Yes')for(const field of referenceFields)if(Object.hasOwn(row.cells,field)&&!row.cells[field].trim())add(row.id+': Broken '+field+' reference.');
+  }
+  for(const row of db.prepare('SELECT row_id,kind FROM entity_refs r WHERE NOT EXISTS(SELECT 1 FROM entity_ids e WHERE e.kind=r.kind AND e.value=r.value)').iterate())add(row.row_id+': Missing '+row.kind+' reference.');
+  for(const row of db.prepare('SELECT DISTINCT original_case FROM review_rows original WHERE original_case IS NOT NULL AND NOT EXISTS(SELECT 1 FROM review_rows current WHERE current.active=1 AND current.case_key=original.original_case)').iterate())add('Missing modeled case '+row.original_case);
+  return {valid:issueCount===0,totalRows,issueCount,issues,issuesTruncated:issueCount>issues.length};
+ }finally{db.close();}
+}
+function queryOrdinalReview(directory,sql){
+ if(typeof sql!=='string'||sql.length>32768||!/^\s*(?:SELECT|WITH)\b/i.test(sql)||sql.includes(';'))throw failure('Use a single bounded read-only SELECT.');
+ return new Promise((resolve,reject)=>{
+  const child=fork(__filename,['--query',directory],{env:connectionEnvironment({...process.env,ELECTRON_RUN_AS_NODE:'1'}),stdio:['ignore','ignore','ignore','ipc']}),timer=setTimeout(()=>{child.kill('SIGKILL');reject(failure('Review query exceeded 60 seconds. Restrict its range and retry.'));},60000);
+  let settled=false;const done=(error,value)=>{if(settled)return;settled=true;clearTimeout(timer);child.kill();error?reject(error):resolve(value);};
+  child.once('message',message=>done(message.error?failure(message.error):null,message.rows));child.once('error',error=>done(error));child.once('exit',()=>done(failure('Review query process stopped.')));child.send({sql});
+ });
+}
+async function ordinalReviewAdvisory(directory){
+ await ensureOrdinalReviewIndex(directory);
+ const db=openOrdinalReview(directory,{readOnly:true});try{const byKind=Object.fromEntries(db.prepare('SELECT kind,count(*) AS count FROM review_findings GROUP BY kind').all().map(row=>[row.kind,row.count])),examples=db.prepare('SELECT assessment_id AS id,kind,field,issue,related_ids FROM review_findings LIMIT 12').all(),concerns=Object.values(byKind).reduce((sum,n)=>sum+n,0);return {advisory:true,scope:'whole_dataset',concerns,byKind,examples,examplesTruncated:concerns>examples.length};}finally{db.close();}
+}
+async function createOrdinalDataTools(directory){
+ const contract=await import('../src/lib/claudeCodeStpaReviewContract.mjs');
+ const state=()=>{const db=openOrdinalReview(directory);try{return {header:get(db,'header'),progress:get(db,'progress')};}finally{db.close();}};
+ const update=patch=>{const db=openOrdinalReview(directory);try{put(db,'progress',{...get(db,'progress'),...patch});}finally{db.close();}};
+ const readRow=(db,id)=>{const record=db.prepare('SELECT * FROM review_rows WHERE id=? AND active=1').get(id);if(!record)throw failure('Unknown assessment '+id);return {...record,cells:unpack(record.cells),locked:unpack(record.locked)};};
+ const change=(row,values)=>{const touched=new Set();for(const field of values){if(!contract.EDITABLE.has(field.column)||!Object.hasOwn(row.cells,field.column)||typeof field.value!=='string'||field.value.length>32000||touched.has(field.column))throw failure('Invalid correction or protected source field.');if(Object.hasOwn(row.locked,field.column)&&row.locked[field.column]!==field.value)throw failure('An analyst-owned value is locked.');touched.add(field.column);row.cells[field.column]=field.value;}return row;};
+ const operations={
+  inspect_dataset:async()=>{const reviewAdvisory=await ordinalReviewAdvisory(directory),{header,progress}=state();update({analysisCalls:(progress.analysisCalls||0)+1});return {totalRows:progress.rows,columns:header.columns,context:header.context,reviewNotes:progress.reviewNotes||'',reviewAdvisory,sourceAccess:progress.sourceAccess,tables:{assessments:'All active assessments, all Summary columns. _assessment_id is the stable ID.',evidence:'Complete immutable source records as ordinal/value JSON. Use json_extract to select bounded source fields.',review_rows:'Durable row ordinals, active flags and case indexes. Cells are compressed; use assessments for narratives.',entity_ids:'Global loss/hazard/UCA entity index.',entity_refs:'Global cross-reference index.',review_findings:'Whole-dataset semantic and generic-fallback concerns: assessment_id,kind,field,issue,related_ids.',interfaces:'Exact modeled interfaces and operating contexts.',assessment_interfaces:'Assessment to interface identity.',related_interfaces:'Same-context shared-function dependencies.',interface_evidence:'Exact endpoint links to complete evidence and architecture.',ordering_dependencies:'Before/after clauses for applicable requirements and constraints.',context:'Complete operational context as name/value JSON.',architecture:'Complete immutable Functional source records.',evidence_fields:'Lossless source leaf index: source_table,ordinal,path,value_type,value,content_id.',source_parts:'Deduplicated long source text; read every part in ordered bounded ranges.'},classificationCounts:await queryOrdinalReview(directory,'SELECT "Safety Classification",count(*) AS count FROM assessments GROUP BY "Safety Classification"'),guidePhraseCounts:await queryOrdinalReview(directory,'SELECT "Guide Phrase",count(*) AS count FROM assessments GROUP BY "Guide Phrase"'),instruction:'Inspect whole-dataset patterns and connected interfaces using SQL. Source, assessment cardinality and analyst-owned values are immutable. Every modeled source/scenario/phrase identity already exists; correct it in place. Tool output is bounded; use ordered ranges for detail. A query timeout is not a successful review.'};},
+  query_dataset:async({sql})=>{await ensureOrdinalReviewIndex(directory);const rows=await queryOrdinalReview(directory,sql),{progress}=state();update({analysisCalls:(progress.analysisCalls||0)+1});return {rows,returned:rows.length,completeResult:true,totalAssessments:progress.rows};},
+  apply_corrections:async({updates=[],additions=[],deletions=[],updatesSql,deletionsSql}={})=>{
+   if(additions.length || deletions.length || deletionsSql)throw failure('This ordinal plan fixes every required assessment identity. Correct rows in place; identity changes require a new analysis scope.');
+   if(updatesSql){const fields=await queryOrdinalReview(directory,updatesSql),grouped=new Map();for(const field of fields){if(typeof field.id!=='string'||typeof field.column!=='string'||typeof field.value!=='string')throw failure('Correction SQL must return id,column,value strings.');if(!grouped.has(field.id))grouped.set(field.id,[]);grouped.get(field.id).push({column:field.column,value:field.value});}updates=[...updates,...[...grouped].map(([id,values])=>({id,values}))];}
+   if(deletionsSql)deletions=[...deletions,...await queryOrdinalReview(directory,deletionsSql)];
+   if(updates.length+additions.length+deletions.length>256)throw failure('Apply at most 256 corrections per tool call using an ordered SQL range.');
+   const db=openOrdinalReview(directory);try{db.exec('BEGIN IMMEDIATE');const header=get(db,'header'),progress=get(db,'progress'),columns=header.columns.filter(column=>!referenceFields.includes(column.name)),touched=new Set();
+    for(const patch of updates){if(touched.has(patch.id))throw failure('Duplicate correction identity.');touched.add(patch.id);const row=change(readRow(db,patch.id),patch.values);const errors=contract.assessmentIssues({...header,columns,rows:[row]});if(errors.length)throw failure(errors.slice(0,8).join('\n'));db.prepare('UPDATE review_rows SET cells=? WHERE id=?').run(pack(row.cells),row.id);indexReferences(db,row);}
+    for(const addition of additions){if(typeof addition.id!=='string'||!/^cli:[A-Za-z0-9_.:-]{1,200}$/.test(addition.id))throw failure('New cases require a stable cli: ID.');const original=readRow(db,addition.sourceRowId),row=change({...original,id:addition.id,cells:{...original.cells,'Raw Analysis Row ID':addition.id}},addition.values);const errors=contract.assessmentIssues({...header,columns,rows:[row]});if(errors.length)throw failure(errors.slice(0,8).join('\n'));const ordinal=db.prepare('SELECT coalesce(max(ordinal),-1)+1 AS ordinal FROM review_rows').get().ordinal;db.prepare('INSERT INTO review_rows (ordinal,id,case_key,cells,locked) VALUES (?,?,?,?,?)').run(ordinal,row.id,original.case_key,pack(row.cells),pack(row.locked));indexReferences(db,row);}
+    for(const deletion of deletions){const row=readRow(db,deletion.id),duplicate=readRow(db,deletion.duplicateOf);if(row.id===duplicate.id||row.case_key!==duplicate.case_key||Object.keys(row.locked).length)throw failure('Only an unowned duplicate of the same modeled case can be removed.');db.prepare('UPDATE review_rows SET active=0 WHERE id=?').run(row.id);db.prepare('DELETE FROM entity_ids WHERE row_id=?').run(row.id);db.prepare('DELETE FROM entity_refs WHERE row_id=?').run(row.id);}
+    const next={...progress,status:'reviewing',completed:false,revision:progress.revision+1,correctionCalls:(progress.correctionCalls||0)+1,changedRecords:(progress.changedRecords||0)+updates.length+additions.length+deletions.length};put(db,'progress',next);db.exec('COMMIT');return {applied:true,updated:updates.length,added:additions.length,deleted:deletions.length,revision:next.revision};
+   }catch(error){try{db.exec('ROLLBACK');}catch{}throw error;}finally{db.close();}
+  },
+  validate_dataset:async()=>({...await validateOrdinalReview(directory),reviewAdvisory:await ordinalReviewAdvisory(directory)}),
+  save_review_notes:async({notes})=>{if(typeof notes!=='string'||notes.length<24||notes.length>12000)throw failure('Save concise review findings and next actions, 24–12000 characters.');update({reviewNotes:notes});return {saved:true};},
+  complete_review:async()=>{if(!state().progress.analysisCalls)throw failure('Analyze the complete dataset before completing review.');const validation=await validateOrdinalReview(directory);if(!validation.valid)throw failure(validation.issues.join('\n'));update({completed:true,status:'complete',qualityPolicy:contract.STPA_REVIEW_QUALITY_VERSION});return {completed:true,totalRows:validation.totalRows};},
+ };
+ return {call:async(name,args={})=>{if(!Object.hasOwn(operations,name))throw failure('Unknown review tool.');return operations[name](args);},close:async()=>{}};
+}
+if(require.main===module&&process.argv[2]==='--query')process.once('message',({sql})=>{const db=openOrdinalReview(process.argv[3],{readOnly:true});try{db.exec('PRAGMA cache_size=-8192; PRAGMA temp_store=FILE; PRAGMA hard_heap_limit=134217728;');const rows=[];let bytes=0;for(const row of db.prepare(sql).iterate()){bytes+=Buffer.byteLength(JSON.stringify(row));if(rows.length>=500||bytes>256*1024)throw failure('Query output exceeds 500 rows or 256 KiB. Select a smaller range.');rows.push(row);}process.send({rows});}catch(error){process.send({error:error.message});}finally{db.close();}});
+module.exports={createOrdinalDataTools,validateOrdinalReview,queryOrdinalReview};

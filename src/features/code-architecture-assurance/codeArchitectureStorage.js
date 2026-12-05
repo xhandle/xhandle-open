@@ -1,3 +1,4 @@
+import {ensureArchitectureHazardCatalog,readArchitectureHazardSelection} from '../code-architecture-hazard-analysis/architectureHazardCatalog';
 import { notifyBackupDataChanged } from '../../lib/localBackupEvents';
 import { withDiagnosticOperation } from '../../lib/diagnosticOperations';
 import { readRecord, rawRecord, stageRecord, hydrateRecord, isChunkedRecord, isRecordPart, putRawRecord, transactionDone, writeRecord, inspectRecord, readRecordProperty, iterateRecordArray, countRecordArray } from '../code-architecture-storage/chunkedRecord';
@@ -30,17 +31,18 @@ const changed = () => notifyBackupDataChanged({db:XHANDLE_IDB_NAME, stores:[XHAN
 // A delayed open must not let an older payload choose a newer publication as its
 // baseline. Different project/repository scopes remain independent.
 const architectureWrites = new Map();
+const catalogOperations = new Map();
 const unsavedRowWrites = new Map();
 const deletingProjects = new Set();
 const cleaningScopes = new Set();
 const runningScopes = new Set();
 const runInterruptions = new Map();
 export function beginArchitectureStorageWork(scope) {
-  if (cleaningScopes.has(scope) || runningScopes.has(scope)) throw new Error('Storage cleanup is in progress. Retry analysis when it finishes.');
+  if (cleaningScopes.has(scope) || runningScopes.has(scope) || catalogOperations.has(scope)) throw new Error('Storage cleanup is in progress. Retry analysis when it finishes.');
   runningScopes.add(scope);
   return () => runningScopes.delete(scope);
 }
-export const architectureStorageBusy = scope => runningScopes.has(scope) || architectureWrites.has(scope) || unsavedRowWrites.has(scope) || [...pendingInMemory.values()].some(value => value.scope === scope);
+export const architectureStorageBusy = scope => catalogOperations.has(scope) || runningScopes.has(scope) || architectureWrites.has(scope) || unsavedRowWrites.has(scope) || [...pendingInMemory.values()].some(value => value.scope === scope);
 export async function withArchitectureStorageCleanup(scope, operation) {
   if (cleaningScopes.has(scope) || architectureStorageBusy(scope)) throw new Error('Analysis or saving is in progress. Wait for it to finish.');
   cleaningScopes.add(scope);
@@ -110,7 +112,13 @@ export async function readCbaRowsRevision(key) {
 async function writeCbaRowsToIndexedDBNow(key, rows, options) {
   if (!key || typeof indexedDB === 'undefined') return false;
   const db = await openCbaIndexedDB();
-  try { await writeRecord(db, XHANDLE_IDB_CBA_STORE, key, Array.isArray(rows) ? rows : [], {...options,removeKeys:[`${key}:storage-deleted`,`${key}:storage-cleanup-pending`]}); changed(); return true; }
+  try {
+    const data=Array.isArray(rows)?rows:[];
+    const record=await writeRecord(db, XHANDLE_IDB_CBA_STORE, key, data, {...options,removeKeys:[`${key}:storage-deleted`,`${key}:storage-cleanup-pending`]});
+    changed();
+    try{await ensureArchitectureHazardCatalog(db,XHANDLE_IDB_CBA_STORE,key,record,{...options,rows:data});}catch(error){if(options?.signal?.aborted)throw error;/* The saved source remains authoritative; catalog discovery retries independently. */}
+    return true;
+  }
   catch { return false; } finally { db.close(); }
 }
 export async function readArchitectureRunRecords(key, rows = []) {
@@ -447,12 +455,14 @@ export function recoverArchitecturePublication(...args) {
 
 export async function flushProjectArchitectureWrites(projectId) {
   const prefix = `cba:${projectId}:`;
+  while([...catalogOperations.keys()].some(key=>key.startsWith(prefix)))await Promise.all([...catalogOperations].filter(([key])=>key.startsWith(prefix)).flatMap(([,operations])=>[...operations]).map(operation=>operation.catch(()=>{})));
   while ([...architectureWrites.keys()].some(key=>key.startsWith(prefix))) await Promise.all([...architectureWrites].filter(([key])=>key.startsWith(prefix)).map(([,promise])=>promise));
   if ([...unsavedRowWrites.keys()].some(key => key.startsWith(prefix))) throw new Error('Some architecture edits have not been saved. Retry saving before exporting.');
   if ([...pendingInMemory.values()].some(value=>value.scope.startsWith(prefix))) throw new Error('Completed architecture results are not saved yet. Retry publication before exporting.');
 }
 
 export async function saveArchitectureBeforeUpdate() {
+  while(catalogOperations.size)await Promise.all([...catalogOperations.values()].flatMap(operations=>[...operations]).map(operation=>operation.catch(()=>{})));
   while (architectureWrites.size) await Promise.all([...architectureWrites.values()]);
   if (runningScopes.size) throw new Error('An architecture analysis has not finished pausing.');
   for (const [key, args] of [...unsavedRowWrites]) {
@@ -469,4 +479,51 @@ export async function saveArchitectureBeforeUpdate() {
     }
   }
   if (pendingInMemory.size) throw new Error('Completed architecture results are not saved yet.');
+}
+
+
+// Catalog reads are serialized with local publications. Alternative source keys
+// retain the same primary/deletion/empty-record semantics as ordinary reads.
+export function readFirstArchitectureHazardSource(keys,options={}) {
+  const unique=[...new Set(keys.filter(Boolean))];
+  if(unique.some(key=>cleaningScopes.has(key) || deletedArchitectureSourceKey(key)))return Promise.reject(new Error('Saved architecture cleanup or deletion is in progress.'));
+  const operation=Promise.resolve().then(()=>readFirstArchitectureHazardSourceNow(unique,options));
+  for(const key of unique){if(!catalogOperations.has(key))catalogOperations.set(key,new Set());catalogOperations.get(key).add(operation);}
+  const release=()=>{for(const key of unique){const pending=catalogOperations.get(key);pending?.delete(operation);if(!pending?.size)catalogOperations.delete(key);}};
+  operation.then(release,release);return operation;
+}
+async function readFirstArchitectureHazardSourceNow(keys,{catalogOnly=false,selectedKeys,signal,onMetrics,onProgress}={}) {
+  const unique=[...new Set(keys.filter(Boolean))];
+  if(!unique.length)return {rows:[],groups:[],found:false};
+  if(signal?.aborted)throw new DOMException('Loading architecture cancelled.','AbortError');
+  const pending=Promise.all(unique.map(flushArchitectureWrites));
+  let abort;
+  try{await Promise.race([pending,new Promise((resolve,reject)=>{abort=()=>reject(new DOMException('Loading architecture cancelled.','AbortError'));signal?.addEventListener('abort',abort,{once:true});})]);}
+  finally{signal?.removeEventListener('abort',abort);}
+  const db=await openCbaIndexedDB({signal});
+  try{
+    if(await rawRecord(db,XHANDLE_IDB_CBA_STORE,`${unique[0]}:storage-deleted`,{signal}))return {key:unique[0],rows:[],groups:[],found:true};
+    for(const key of unique){
+      let record=await rawRecord(db,XHANDLE_IDB_CBA_STORE,key,{signal});
+      if(!isChunkedRecord(record) && !Array.isArray(record))continue;
+      // Old single-value records cannot be selectively read by IndexedDB.
+      // Migrate once, with writeRecord's optimistic revision guard; preserve data.
+      if(Array.isArray(record)){
+        // A format-only revision change must not invalidate an in-flight or
+        // paused publication's optimistic baseline/checkpoint identity.
+        if(runningScopes.has(key) || [...pendingInMemory.values()].some(value=>value.scope===key) || await readLatestArchitectureCheckpoint(key))throw new Error('Finish or restore the pending architecture analysis before preparing scoped loading. Existing analysis and checkpoints are preserved.');
+        record=await writeRecord(db,XHANDLE_IDB_CBA_STORE,key,record,{signal});
+      }
+      const catalog=await ensureArchitectureHazardCatalog(db,XHANDLE_IDB_CBA_STORE,key,record,{signal,allowedScopes:unique,onProgress});
+      const current=await rawRecord(db,XHANDLE_IDB_CBA_STORE,key,{signal});
+      if(current?.root!==record.root || await rawRecord(db,XHANDLE_IDB_CBA_STORE,`${unique[0]}:storage-deleted`,{signal}))throw Object.assign(new Error('Architecture changed while preparing the selected scope. Refresh sources and retry.'),{code:'SOURCE_PUBLICATION_CONFLICT'});
+      const summary={key,found:true,groups:catalog.groups.map(({entriesRecord,...group})=>group),sourceRows:catalog.sourceRows,error:catalog.error,revision:record.root};
+      if(catalogOnly)return summary;
+      const result=await readArchitectureHazardSelection(db,XHANDLE_IDB_CBA_STORE,record,catalog,selectedKeys,{signal,onMetrics});
+      const latest=await rawRecord(db,XHANDLE_IDB_CBA_STORE,key,{signal});
+      if(latest?.root!==record.root || await rawRecord(db,XHANDLE_IDB_CBA_STORE,`${unique[0]}:storage-deleted`,{signal}))throw Object.assign(new Error('Architecture changed while loading the selected scope. Refresh sources and retry.'),{code:'SOURCE_PUBLICATION_CONFLICT'});
+      return {...summary,...result};
+    }
+    return {key:unique[0],found:false,rows:[],groups:[]};
+  }finally{db.close();}
 }

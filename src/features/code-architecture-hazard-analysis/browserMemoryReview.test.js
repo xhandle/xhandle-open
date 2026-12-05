@@ -41,7 +41,7 @@ test('reused checkpoint bases avoid repeated full evidence serialization',async(
     await cache.readMany(bases);
     await cache.writeMany(bases.map((basis,i)=>({basis,value:{id:`HA-${i}`}})));
     await cache.flush();
-    expect(serializations).toBe(48);
+    expect(serializations).toBe(0);
     expect(serializedCharacters).toBeLessThan(6200000);
     console.info('MEMORY_REVIEW_CHECKPOINT',original({rows:48,serializations,serializedCharacters,cryptoDigestEnabled:Boolean(globalThis.crypto?.subtle)}));
   }finally{

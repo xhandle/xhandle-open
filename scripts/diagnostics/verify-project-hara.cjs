@@ -417,6 +417,9 @@ async function waitForSavedHead(predicate, timeoutMs = 90000) {
       await page.getByRole('button',{name:'Hazard & Remediation',exact:true}).click();
       const selector=page.locator('select:has(option[value="HARA"])').first();
       await selector.waitFor();if(await selector.inputValue()!=='HARA')await selector.selectOption('HARA');
+      await page.getByRole('button',{name:'Choose CSCIs',exact:true}).click();
+      const scope=page.getByRole('dialog',{name:'Choose CSCIs',exact:true});
+      await scope.getByRole('button',{name:'Current source',exact:true}).click();await scope.getByRole('button',{name:'Apply scope',exact:true}).click();
       await page.getByRole('table',{name:'Code architecture hazard analysis',exact:true}).waitFor();
     }
     await openCodeHara();

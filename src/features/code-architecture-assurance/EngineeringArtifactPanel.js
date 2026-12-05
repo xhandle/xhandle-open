@@ -1,3 +1,5 @@
+import BoundedEngineeringArtifactPanel from './BoundedEngineeringArtifactPanel';
+import {latestBoundedArtifact,deriveBoundedSoftwareRequirements,BOUNDED_ARTIFACT_CHANGED} from './boundedSoftwareRequirements';
 import { withDiagnosticOperation, withDiagnosticSync } from '../../lib/diagnosticOperations';
 import { createRequirementCheckpoint } from '../code-architecture-transfer/requirementCheckpoint';
 import { readArtifactRowsWithRecovery, STORAGE_RECOVERY_MESSAGE } from './artifactReadRecovery';
@@ -177,7 +179,15 @@ function softwareDerivationSummary(rows = []) {
   return parts.length ? ` (${parts.join("; ")})` : "";
 }
 
-export default function EngineeringArtifactPanel({
+export default function EngineeringArtifactPanel(props){
+ const projectId=props.project?.id,repoId=props.repo?.id||props.repo?.repoId||props.repo?.repoName;
+ const [saved,setSaved]=useState(null),[discoveryError,setDiscoveryError]=useState(null),[discoveryAttempt,setDiscoveryAttempt]=useState(0);
+ useEffect(()=>{let active=true;const read=()=>latestBoundedArtifact(props.kind,projectId,repoId).then(run=>{if(active){setSaved(run);setDiscoveryError(null);}}).catch(error=>{if(active)setDiscoveryError(error.message);});read();window.addEventListener(BOUNDED_ARTIFACT_CHANGED,read);window.addEventListener('xhandle:code-architecture-assurance:changed',read);return()=>{active=false;window.removeEventListener(BOUNDED_ARTIFACT_CHANGED,read);window.removeEventListener('xhandle:code-architecture-assurance:changed',read);};},[props.kind,projectId,repoId,discoveryAttempt]);
+ if(discoveryError)return <div role="alert">Saved requirements could not be opened: {discoveryError}<button onClick={()=>setDiscoveryAttempt(value=>value+1)}>Retry saved requirements</button></div>;
+ if(saved && saved.metadata.kind===props.kind && saved.metadata.projectId===projectId && saved.metadata.repoId===repoId)return <BoundedEngineeringArtifactPanel {...props} saved={saved}/>;
+ return <LegacyEngineeringArtifactPanel {...props}/>;
+}
+function LegacyEngineeringArtifactPanel({
   kind,
   cbaRows = [],
   project,
@@ -376,6 +386,7 @@ export default function EngineeringArtifactPanel({
       const detail = event?.detail || {};
       if (detail.projectId !== projectId || detail.repoId !== repoId) return;
       loadArtifactCollections().catch(reportCollectionError);
+      if (detail.kind === definition.sourceKind) setReadAttempt(value => value + 1);
       if (
         detail.kind === kind &&
         detail.projectId === projectId &&
@@ -408,7 +419,7 @@ export default function EngineeringArtifactPanel({
       eventReadController?.abort();
       window.removeEventListener("xhandle:code-architecture-assurance:changed", onChanged);
     };
-  }, [initialArtifactCollections, kind, projectId, repoId, storageKey, setRows, readAttempt]);
+  }, [initialArtifactCollections, kind, projectId, repoId, storageKey, setRows, readAttempt, definition.sourceKind]);
 
   useEffect(() => {
     if (kind === ARTIFACT_KINDS.SOFTWARE) {
@@ -430,6 +441,7 @@ export default function EngineeringArtifactPanel({
     } else if (Array.isArray(sourceRows) && sourceRows.length) {
       setParentSourceRows(sourceRows);
     }
+    setParentSourceRows([]);
     readArtifactRowsWithRecovery(sourceKind, projectId, repoId, {
       signal: readController.signal,
       onRetry: () => { if (!cancelled) setReadErrors(previous => ({ ...previous, source: STORAGE_RECOVERY_MESSAGE })); },
@@ -495,7 +507,7 @@ export default function EngineeringArtifactPanel({
   const deriveRows = React.useCallback(() => runArtifactDerivation(derivationScope, async publishProgress => {
     const derive = DERIVE_BY_KIND[kind];
     if (!derive) return;
-    const source = currentSourceRows;
+    let source = currentSourceRows;
     const activityId = `code-architecture-assurance:${kind}:${projectId}:${repoId}`;
     const sourceTotal = Array.isArray(source) ? source.length : 0;
     setSourceSnapshot(source);
@@ -527,6 +539,9 @@ export default function EngineeringArtifactPanel({
     try {
       finishStorageWork=beginArtifactStorageWork(projectId,repoId);
       await withDiagnosticOperation('requirements.storage-ready', {sourceRows:sourceTotal}, () => ensureArtifactStorageReady());
+      if (kind !== ARTIFACT_KINDS.SOFTWARE && definition.sourceKind) {
+        source = await readArtifactRowsWithRecovery(definition.sourceKind, projectId, repoId);
+      }
       onProgress.requestCheckpoint = createRequirementCheckpoint(projectId, repoId, kind, {reuse: reuseDerivationWork});
       const args = {
         projectName: project?.name || "",
@@ -537,6 +552,11 @@ export default function EngineeringArtifactPanel({
       if (kind === ARTIFACT_KINDS.SOFTWARE) {
         const savedHazardAnalysis = await withDiagnosticOperation('requirements.hazard-source', {sourceRows:sourceTotal}, () => resolveSoftwareHazardSource({ projectId, repo, current: hazardAnalysis, cbaRows, organizationContext }));
         if (savedHazardAnalysis) onProgress({ message: `Using the latest ${savedHazardAnalysis.hazardMethod || "hazard"} analysis for safety requirements.` });
+        if(savedHazardAnalysis?.__xhandlePagedHazard?.kind==='ordinal'){
+          const bounded=await deriveBoundedSoftwareRequirements({...args,projectId,repoId,cbaRows:source,hazardAnalysis:savedHazardAnalysis,legacyRows:rows});
+          await clearDownstreamArtifacts(kind,projectId,repoId);
+          const message=`${bounded.committed} software requirements saved for paged review.`;publishProgress(message);finishActivity(activityId,'success',message);return;
+        }
         generated = await withDiagnosticOperation('requirements.derive-software', {sourceRows:sourceTotal}, () => derive({ ...args, cbaRows: source, hazardAnalysis: savedHazardAnalysis }));
       } else if (kind === ARTIFACT_KINDS.SYSTEM) {
         generated = await withDiagnosticOperation('requirements.derive-system', {sourceRows:sourceTotal}, () => derive({ ...args, softwareRequirements: source }));
@@ -574,7 +594,7 @@ export default function EngineeringArtifactPanel({
       finishStorageWork?.();
       if (activeStorageKey.current === storageKey) setIsDeriving(false);
     }
-  }), [derivationScope, reuseDerivationWork, organizationContext, cbaRows, currentSourceRows, definition.title, finishActivity, hazardAnalysis, kind, project?.name, projectId, repo, repoId, rows, startActivity, updateActivity, storageKey, setRows]);
+  }), [derivationScope, reuseDerivationWork, organizationContext, cbaRows, currentSourceRows, definition.title, definition.sourceKind, finishActivity, hazardAnalysis, kind, project?.name, projectId, repo, repoId, rows, startActivity, updateActivity, storageKey, setRows]);
 
   const addRow = React.useCallback(() => {
     setRows((prev) => [
@@ -645,7 +665,7 @@ export default function EngineeringArtifactPanel({
                 <button
                   type="button"
                   onClick={deriveRows}
-                  disabled={!sourceCount || isDeriving}
+                  disabled={!sourceCount || isDeriving || Boolean(readErrors.source)}
                   className="rounded-md bg-blue-600 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {isDeriving ? "Deriving..." : definition.deriveButton}

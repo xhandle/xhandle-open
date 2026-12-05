@@ -12,18 +12,26 @@ export function ActivityProvider({ children }) {
   useEffect(() => {
     const report = window.xhandleDesktop?.diagnosticsEnabled === false ? null : window.xhandleDesktop?.reportActivity;
     if (typeof report !== 'function') return;
+    let timer;
+    const flush = () => {
     const now = Date.now();
+    let remaining = Infinity;
     for (const [id, activity] of activities) {
       const previous = reportedActivities.current.get(id);
       const transition = !previous || previous.status !== activity.status;
-      if (!transition && now - previous.at < 1000) continue;
-      reportedActivities.current.set(id, {status: activity.status, at: now});
+      if (!transition && previous.activity === activity) continue;
+      if (!transition && now - previous.at < 1000) {remaining = Math.min(remaining, 1000 - (now - previous.at));continue;}
+      reportedActivities.current.set(id, {status: activity.status, at: now, activity});
       try {
         report({phase: activity.title, status: activity.status, completed: activity.step, total: activity.total,
           transition, ...(activity.status === 'error' ? {message: activity.message} : {})});
       } catch {} // Diagnostic failures must never interrupt an analysis.
     }
     for (const id of reportedActivities.current.keys()) if (!activities.has(id)) reportedActivities.current.delete(id);
+    if (Number.isFinite(remaining)) timer = setTimeout(flush, remaining);
+    };
+    flush();
+    return () => clearTimeout(timer);
   }, [activities]);
 
   const startActivity = useCallback((id, payload) => {

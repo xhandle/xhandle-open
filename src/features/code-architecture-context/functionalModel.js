@@ -1,3 +1,5 @@
+import {hazardJsonParts} from '../code-architecture-hazard-analysis/hazardJson';
+import {createHazardTaskYield} from '../code-architecture-hazard-analysis/hazardTaskYield';
 import { isFunctionalTransportError } from './functionalTransportRecovery';
 import parseFunctionalResponse from './parseCodeAnalysisJson';
 import { mapAnalysisWork } from './functionalWorkScheduler';
@@ -57,13 +59,14 @@ export async function immutableFunctionalRowsAsync(rows, { onProgress = () => {}
   onProgress(100);
   return result;
 }
-export function functionalInputKey(row) {
-  if (sealed.has(row) && fingerprints.has(row)) return fingerprints.get(row);
-  const value = JSON.stringify([side(row, 'from'), side(row, 'to'), row.action || row.controlAction,
+const functionalInputValue=row=>[side(row, 'from'), side(row, 'to'), row.action || row.controlAction,
     text(row.fromDetails), text(row.toDetails), text(row.controlActionDetails || row.controlDetails),
     row.architecture, row.fromArchitecture, row.toArchitecture, row.relationshipEvidence, row.sourceEvidence, row.codeEvidence,
     text(row.interfaceType), text(row.lifecyclePhase), text(row.hazardAnalysisEligibility), text(row.hazardAnalysisEligibilitySource), text(row.hazardAnalysisEligibilityRationale),
-    ...(row.integrationEvidence ? [row.integrationEvidence] : [])]);
+    ...(row.integrationEvidence ? [row.integrationEvidence] : [])];
+export function functionalInputKey(row) {
+  if (sealed.has(row) && fingerprints.has(row)) return fingerprints.get(row);
+  const value = JSON.stringify(functionalInputValue(row));
   const result = digest(value);
   if (sealed.has(row)) fingerprints.set(row, result);
   return result;
@@ -485,16 +488,25 @@ export function collectFunctionalSourceFunctions(sourceRows) {
   return result;
 }
 
-function buildFunctionalModelRowsUncached(rows, onProgress) {
-  if (!functionalModelIsReady(rows)) return [];
+function buildFunctionalModelRowsUncached(rows, onProgress, validated = false) {
+  const work=projectFunctionalModelRows(rows,onProgress,validated);let step;
+  do {step=work.next();} while(!step.done);
+  return step.value;
+}
+function* projectFunctionalModelRows(rows, onProgress, validated = false) {
+  if (!validated && !functionalModelIsReady(rows)) return [];
   const groups = new Map(), implementationByResponsibility = new Map();
-  for (const { row, index } of current(rows)) {
+  for (let index=0;index<rows.length;index++) {
+    yield;
+    const row=rows[index];if(row.lineage?.status==='historical')continue;
     const model = row.functionalAbstraction;
     if (model.disposition !== 'internal') continue;
     if (!implementationByResponsibility.has(model.source.id)) implementationByResponsibility.set(model.source.id, []);
     implementationByResponsibility.get(model.source.id).push(index);
   }
-  for (const { row, index } of current(rows)) {
+  for (let index=0;index<rows.length;index++) {
+    yield;
+    const row=rows[index];if(row.lineage?.status==='historical')continue;
     const model = row.functionalAbstraction;
     const groupKey = JSON.stringify([model.source.id, model.target?.id || '', model.action, model.kind, model.significance,
       row.hazardAnalysisEligibility, row.hazardAnalysisEligibilitySource, row.lifecyclePhase, ...(model.importedSnapshot ? [model.importedTraceId] : [])]);
@@ -502,7 +514,10 @@ function buildFunctionalModelRowsUncached(rows, onProgress) {
     groups.get(groupKey).sourceRows.push(row);
     groups.get(groupKey).sourceIndices.push(index);
   }
-  return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([groupKey, group], index) => {
+  const projected=[];
+  for (const [groupKey, group] of [...groups.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    yield;
+    const index=projected.length;
     const { model } = group;
     // Direct relationships stay first for navigation. Supporting implementation
     // evidence follows so hazard findings retain the complete responsibility trace.
@@ -540,8 +555,9 @@ function buildFunctionalModelRowsUncached(rows, onProgress) {
         inference: 'AI-derived functional responsibility; requires engineering review.' },
     };
     onProgress?.((index + 1) / groups.size);
-    return result;
-  });
+    projected.push(result);
+  }
+  return projected;
 }
 export const functionalModelLabel = row => row.functionalModel?.internal ? 'Internal operations' : human(row.functionalModel?.kind || 'interaction');
 
@@ -574,4 +590,59 @@ export function restoreFunctionalCsvSnapshot(rows) {
       action: row.action, interactionDescription: row.controlActionDetails, rationale: 'Imported Functional snapshot; not a source-code reanalysis.',
       importedSnapshot: snapshot, importedTraceId: row.traceId } };
   });
+}
+
+
+// Storage catalogs validate the complete cohort before projecting one group.
+// Remap local support indices and row numbers back to the original source.
+export function buildCatalogFunctionalRows(rows, sourceIndices, ordinals) {
+  return buildFunctionalModelRowsUncached(rows,undefined,true).map(row=>({...row,
+    rowRef:ordinals.get(row.traceId),
+    functionalModel:{...row.functionalModel,...Object.fromEntries(['directSourceIndices','sourceIndices','boundaryReviewSourceIndices'].map(field=>[field,row.functionalModel[field].map(index=>sourceIndices[index])]))},
+  }));
+}
+export function functionalCatalogKey(row) {
+  const model=row.functionalAbstraction;
+  return JSON.stringify([model.source.id,model.target?.id || '',model.action,model.kind,model.significance,
+    row.hazardAnalysisEligibility,row.hazardAnalysisEligibilitySource,row.lifecyclePhase,...(model.importedSnapshot?[model.importedTraceId]:[])]);
+}
+export const functionalCatalogTraceId=(row,key)=>row.functionalAbstraction.importedTraceId || id('relationship',key);
+export function functionalCatalogKeysReady(rows) {
+  const items=rows.filter(row=>row.lineage?.status!=='historical');
+  if(!items.length || !items.every(row=>row.functionalAbstraction?.version===FUNCTIONAL_MODEL_VERSION))return false;
+  const modelKey=digest(items.map(row=>row.functionalAbstraction.inputKey).sort().join('|'));
+  return items.every(row=>row.functionalAbstraction.modelKey===modelKey);
+}
+
+export async function functionalInputKeyAsync(row,{signal}={}) {
+  const cooperate=createHazardTaskYield(signal);let a=2166136261,b=5381,length=0;
+  for(const part of hazardJsonParts(functionalInputValue(row))){
+    for(let i=0;i<part.length;i++){a=Math.imul(a ^ part.charCodeAt(i),16777619);b=Math.imul(b,33)^part.charCodeAt(i);}
+    length+=part.length;await cooperate();
+  }
+  return `${length}-${a >>> 0}-${b >>> 0}`;
+}
+
+// Keep the same whole-model grouping and source indices as the synchronous
+// reader. Only scheduling changes: no evidence graph crosses an IPC boundary.
+export async function buildFunctionalModelRowsAsync(rows=[], {signal,onProgress=()=>{}}={}) {
+  const cooperate=createHazardTaskYield(signal);
+  await cooperate(true);
+  if(preparedProjectModels.has(rows))return rows;
+  if(sealed.has(rows) && derived.has(rows))return derived.get(rows);
+  const items=[];
+  for(const row of rows){if(row.lineage?.status!=='historical')items.push(row);await cooperate();}
+  if(!items.length)return [];
+  const keys=[];
+  for(const row of items){
+    if(row.functionalAbstraction?.version!==FUNCTIONAL_MODEL_VERSION)return [];
+    keys.push(await functionalInputKeyAsync(row,{signal}));await cooperate();
+  }
+  const modelKey=digest([...keys].sort().join('|'));
+  for(let i=0;i<items.length;i++){
+    if(items[i].functionalAbstraction.modelKey!==modelKey || items[i].functionalAbstraction.inputKey!==keys[i])return [];
+    await cooperate();
+  }
+  const work=projectFunctionalModelRows(rows,onProgress,true);
+  while(true){await cooperate();const step=work.next();if(step.done)return step.value;}
 }

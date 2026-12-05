@@ -1,3 +1,4 @@
+import {hazardJsonKey,hazardJsonSize} from './hazardJson';
 import {sha256} from 'hash.js';
 
 // Cache identities only; persisted checkpoint formats remain unchanged.
@@ -10,8 +11,8 @@ export const hazardTextKey=text=>{
  }
  return hash.digest('hex');
 };
-export const hazardMemoryKey=value=>hazardTextKey(JSON.stringify(value));
-export const hazardValueBytes=value=>2*(JSON.stringify(value)?.length || 0);
+export const hazardMemoryKey=value=>hazardJsonKey(value);
+export const hazardValueBytes=value=>2*hazardJsonSize(value);
 
 // Conservative serialized UTF-16 accounting, not a measurement of engine heap.
 export function hazardByteCache(maxBytes=4*1024*1024,maxEntries=96) {

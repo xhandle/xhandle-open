@@ -1,5 +1,5 @@
 // Generated cases are comparison material, never additions to source truth.
-const familyKey=source=>JSON.stringify([source.from,source.action,source.to,source.details,source.context,source.lifecycle,source.interfaceType,source.allocation]);
+export const familyKey=source=>JSON.stringify([source.from,source.action,source.to,source.details,source.context,source.lifecycle,source.interfaceType,source.allocation]);
 export function withGeneratedCaseFamilies(context,sources,results) {
   const families={};
   for(const source of sources) {

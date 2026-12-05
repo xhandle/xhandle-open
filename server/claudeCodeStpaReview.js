@@ -64,6 +64,10 @@ function createClaudeCodeStpaReviewRouter({review=createClaudeCodeStpaReviewer()
  const express=require('express'),router=express.Router();
  router.use((req,res,next)=>{res.set('Cache-Control','no-store');if(!localConnectionRequest(req))return res.status(403).json({error:'Claude Code review requires a local xHandle backend.'});next();});
  const handle=operation=>async(req,res)=>{try{res.json(await operation(req));}catch(error){if(!res.destroyed)res.status(error.code==='CLAUDE_CODE_REVIEW_INVALID'?400:503).json({code:error.code||'CLI_UNAVAILABLE',error:error.code==='CLAUDE_CODE_REVIEW_INVALID'?'Invalid STPA review package.':/^CLI_|^ABORTED$/.test(error.code||'')?error.message:'Claude Code review is temporarily unavailable.'});}};
+ router.post('/stpa-review/ordinal',express.json({limit:'128kb'}),handle(req=>review.prepareOrdinal(req.body)));
+ router.put('/stpa-review/ordinal/:id/:kind/:offset',express.json({limit:'9mb'}),handle(req=>review.uploadOrdinal(req.params.id,req.params.kind,Number(req.params.offset),req.body.rows)));
+ router.post('/stpa-review/ordinal/:id/start',express.json({limit:'1kb'}),handle(req=>review.startOrdinal(req.params.id)));
+ router.get('/stpa-review/ordinal/:id/rows',handle(req=>review.ordinalPage(req.params.id,Number(req.query.offset||0),Number(req.query.limit||128))));
  router.post('/stpa-review/job',express.json({limit:'100mb'}),handle(req=>review.start(req.body)));
  router.get('/stpa-review/job/:id',handle(req=>review.status(req.params.id)));
  router.post('/stpa-review/job/:id/stop',handle(req=>review.stop(req.params.id)));

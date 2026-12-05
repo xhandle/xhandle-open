@@ -381,3 +381,48 @@ export async function stageArrayBatches(db, store, key, batches, {signal} = {}) 
   }
   return {format:FORMAT,root:roots[0]};
 }
+
+// Descriptor-only iteration never follows a relationship's evidence references.
+export async function* iterateRecordArrayDescriptors(db, store, value, options = {}) {
+  const reader=recordReader(db,store,options);
+  async function* visit(ref,parents=new Set()) {
+    if(parents.has(ref))throw new Error('Cyclic analysis storage chunk.');
+    const next=new Set(parents);next.add(ref);
+    const [type,data]=await reader.part(ref);
+    if(type==='pages'){for(const page of data)yield* visit(page,next);}
+    else if(type==='array'){for(const entry of data){await reader.tick();yield Object.prototype.hasOwnProperty.call(entry,'ref')?{format:FORMAT,root:entry.ref}:entry.value;}}
+    else throw new Error('Saved analysis record is not an array.');
+  }
+  if(isChunkedRecord(value))yield* visit(value.root);
+  else if(Array.isArray(value)){for(const row of value){await reader.tick();yield row;}}
+  else throw new Error('Saved analysis record is not an array.');
+}
+
+// Project metadata without decoding codeEvidence/sourceEvidence siblings.
+export async function readRecordFields(db, store, value, names, options = {}) {
+  const wanted=new Set(names),reader=recordReader(db,store,options),result={};
+  async function visit(ref,parents=new Set()) {
+    if(parents.has(ref))throw new Error('Cyclic analysis storage chunk.');
+    const next=new Set(parents);next.add(ref);
+    const [type,data]=await reader.part(ref);
+    if(type==='pages'){for(const page of data)await visit(page,next);}
+    else if(type==='value'){for(const name of wanted)if(data?.[name]!==undefined)result[name]=data[name];}
+    else if(type==='object'){for(const [name,entry] of data)if(wanted.has(name))result[name]=Object.prototype.hasOwnProperty.call(entry,'ref')?await reader.decode(entry.ref):entry.value;}
+    else throw new Error('Saved relationship is not an object.');
+  }
+  if(isChunkedRecord(value))await visit(value.root);
+  else for(const name of names)if(value?.[name]!==undefined)result[name]=value[name];
+  return result;
+}
+
+// One reader per selection preserves shared immutable evidence across rows,
+// without caching unrelated rows or mutable relationship objects.
+export async function hydrateRecordSelection(db, store, values, options = {}) {
+  const reader=recordReader(db,store,options),result=[];
+  for(const value of values){
+    aborted(options.signal);
+    result.push(isChunkedRecord(value)?await reader.decode(value.root):value);
+    await reader.tick();
+  }
+  return result;
+}

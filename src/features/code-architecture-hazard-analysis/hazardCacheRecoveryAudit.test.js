@@ -25,13 +25,14 @@ test('real checkpoint timeout interrupts evicted preparation and late recovery r
 });
 
 test('cancellation while reloading evicted evidence stays cancellation, not storage failure',async()=>{
- const controller=new AbortController();let blocked=false,release;
+ const controller=new AbortController();let blocked=false,release,entered;
+ const reading=new Promise(resolve=>{entered=resolve;});
  const stored=new Map(),request=extraction();
- const checkpoint={read:async basis=>{if(blocked)await new Promise(resolve=>{release=resolve;});return stored.get(JSON.stringify(basis));},write:async(basis,value)=>stored.set(JSON.stringify(basis),value)};
+ const checkpoint={read:async basis=>{if(blocked)await new Promise(resolve=>{release=resolve;entered();});return stored.get(JSON.stringify(basis));},write:async(basis,value)=>stored.set(JSON.stringify(basis),value)};
  const chunker=createHazardEvidenceChunker({request,checkpoint,signal:controller.signal,cacheEntries:1});
  await chunker.run(prompt('A'),{maxTokens:14000},send);await chunker.run(prompt('B'),{maxTokens:14000},send);
  blocked=true;const pending=chunker.run(prompt('A'),{maxTokens:14000},send).catch(e=>e);
- await Promise.resolve();controller.abort();release();
+ await reading;controller.abort();release();
  expect((await pending).name).toBe('AbortError');expect(request).toHaveBeenCalledTimes(2);
 });
 

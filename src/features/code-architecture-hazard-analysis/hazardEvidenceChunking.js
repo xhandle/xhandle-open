@@ -1,3 +1,4 @@
+import {hazardJsonSize,hazardJsonDigest} from './hazardJson';
 import {hazardPromptFits,isHazardInputLimitError} from './hazardPromptPayload';
 import {hazardPromptBytes} from './fastHazardBudgets';
 import {hazardMemoryKey,hazardByteCache} from './hazardMemory';
@@ -14,7 +15,7 @@ const pointer=key=>String(key).replace(/~/g,'~0').replace(/\//g,'~1');
 export function evidencePieces(value,path='',limit=8000) {
  const pieces=[];
  const walk=(item,location)=>{
-  if(hazardPromptBytes(JSON.stringify(item))<=limit){pieces.push({ref:location || '/',value:item});return;}
+  if(hazardJsonSize(item,limit)<=limit && hazardPromptBytes(JSON.stringify(item))<=limit){pieces.push({ref:location || '/',value:item});return;}
   if(typeof item==='string'){
    let start=0;
    while(start<item.length){
@@ -32,6 +33,7 @@ function validSummary(value,refs) {
  return FIELDS.every(field=>Array.isArray(value[field]) && value[field].every(item=>typeof item?.text==='string' && item.text.trim() && Array.isArray(item.refs) && item.refs.length && item.refs.every(ref=>refs.includes(ref)))) && refs.every(ref=>FIELDS.some(field=>value[field].some(item=>item.refs.includes(ref))));
 }
 function unpack(prompt) {
+ if(prompt?.structured)return prompt;
  const start=prompt.indexOf('\nShared evidence dictionary ('),rows=prompt.lastIndexOf('\nRows: ');
  if(start<0 || rows<start)throw new Error('Cannot locate structured hazard evidence for chunking');
  const body=prompt.slice(start+1,rows),contextMarker='\nShared project/organization context: ',interfaceMarker='\nInterfaces: ';
@@ -52,7 +54,7 @@ export function createHazardEvidenceChunker({request,checkpoint,signal,onProgres
  const completedSummaries=new Set();
  const unavailable=cause=>Object.assign(new Error('Previously prepared hazard evidence could not be loaded from storage. Analysis stopped to preserve its evidence. Restore storage access and continue the analysis; saved assessments remain available.'),{code:'HAZARD_EVIDENCE_STORAGE_UNAVAILABLE',cause});
  const register=value=>{const key=hazardMemoryKey(value);if(!evidenceItems.has(key))evidenceItems.set(key,evidenceItems.size+1);return evidenceItems.get(key);};
- const fits=(prompt,options)=>hazardPromptFits(prompt,options) && (!options.inputByteLimit || hazardPromptBytes(prompt)<=options.inputByteLimit);
+ const fits=(prompt,options)=>typeof prompt==='string' && hazardPromptFits(prompt,options) && (!options.inputByteLimit || hazardPromptBytes(prompt)<=options.inputByteLimit);
  // Register known oversized payloads before a stage starts. Provider rejections
  // can discover additional items later; this is an identified total, not a forecast.
  const plan=(prompt,options)=>{if(!fits(prompt,options))register(unpack(prompt).payload);};
@@ -127,7 +129,7 @@ export function createHazardEvidenceChunker({request,checkpoint,signal,onProgres
  async function digest(value,target=24000,focus=''){
   // Row IDs and guide phrases are outside this payload. Different questions
   // may require distinct summaries, but share one relationship recovery budget.
-  const identity=hazardMemoryKey(value);
+  const identity=await hazardJsonDigest(value,{signal});
   if(!preparations.has(identity))preparations.set(identity,{requests:0,activeMs:0,activeStarted:0,inFlight:0,exhausted:false});
   const preparation=preparations.get(identity);
   const evidenceItem=register(value);
@@ -171,8 +173,8 @@ export function createHazardEvidenceChunker({request,checkpoint,signal,onProgres
   for(const row of JSON.parse(rows.slice("\nRows: ".length)))metadata.set(row.id,{version:VERSION,mode:"chunked",chunkCount:Object.keys(lineage).filter(key=>key.startsWith("chunk-")).length});
   // Keep IDs, phrases, governed applicability and corrections verbatim.
   // Short interface identity fields stay exact; full originals remain in payload.
-  const interfaces=payload.interfaces.map(item=>Object.fromEntries(['id','from','action','to','context'].filter(key=>item[key]!==undefined && (key!=='context' || hazardPromptBytes(JSON.stringify(item[key]))<4000)).map(key=>[key,item[key]])));
-  const exactContext=Object.fromEntries(Object.entries(payload.context || {}).filter(([,value])=>hazardPromptBytes(JSON.stringify(value))<4000));
+  const interfaces=payload.interfaces.map(item=>Object.fromEntries(['id','from','action','to','context'].filter(key=>item[key]!==undefined && (key!=='context' || (hazardJsonSize(item[key],4000)<4000 && hazardPromptBytes(JSON.stringify(item[key]))<4000))).map(key=>[key,item[key]])));
+  const exactContext=Object.fromEntries(Object.entries(payload.context || {}).filter(([,value])=>hazardJsonSize(value,4000)<4000 && hazardPromptBytes(JSON.stringify(value))<4000));
   return `${prefix}\nExact short context fields: ${JSON.stringify(exactContext)}\nEvidence was automatically extracted in chunks. These are derived summaries, not verbatim source; retain qualifications and contradictions. References identify checkpointed source pieces by JSON pointer/offset and reduction lineage. Do not invent missing facts.\nEvidence summaries: ${JSON.stringify(summaries)}\nInterfaces: ${JSON.stringify(interfaces)}${rows}`;
  }
  return {

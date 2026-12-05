@@ -17,3 +17,9 @@ jest.mock("./features/workspace-graph/createWorkspaceGraphWorker", () => ({__esM
 jest.mock('./features/workspace-graph/createWorkspaceReadWorker',()=>({__esModule:true,default:()=>{throw new Error('Provide a workspace read worker mock for this DOM test.');}}));
 
 jest.mock('./lib/createHazardStorageWorker', () => ({ __esModule: true, default: jest.fn(() => { throw new Error('Provide a hazard storage worker mock for this DOM test.'); }) }));
+
+// IndexedDB page storage uses the browser's lossless streaming codec. Exercise
+// the real codec in jsdom with Node 22's implementation rather than mocking it.
+if (!global.CompressionStream) global.CompressionStream = require('stream/web').CompressionStream;
+if (!global.DecompressionStream) global.DecompressionStream = require('stream/web').DecompressionStream;
+if (!global.TextDecoder) global.TextDecoder = require('util').TextDecoder;

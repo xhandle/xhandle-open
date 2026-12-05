@@ -216,3 +216,35 @@ test('workspace graph archive rebuilds derived query indexes after import',async
  expect((await getArtifact('portable-graph')).content).toBe('Retained body');
  await ensureWorkspaceProjection();expect((await queryWorkspaceCandidates('portable',{projectId:'p1'})).rows[0].id).toBe('portable-graph');
 });
+
+test('ordinal project archive roundtrip preserves compressed pages, partial replacements and analyst ownership',async()=>{
+ const {openBoundedHazardStore}=await import('../code-architecture-hazard-analysis/boundedHazardStore');
+ let store=await openBoundedHazardStore();const id='hazard-ordinal-export',metadata={projectId:project.id,repoId:'r1',hazardMethod:'STPA-Textbook'};
+ await store.begin({id,scope:'synthetic-export',identity:'old',total:2,sourceCount:1,metadata});await store.commitSources(id,0,[{evidence:'complete synthetic evidence'}]);
+ await store.commitPage(id,0,[1,2].map(n=>({id:`HA-${n}`,family:'synthetic-family',cells:{'Trace ID':`synthetic-${n}`,'Safety Constraint':'The controller shall brake.'}})));await store.publish(id);await store.editCells(id,1,{'Safety Constraint':'The controller shall retain the analyst value.'},{expectedRevision:0});
+ await store.begin({id:'hazard-ordinal-partial',scope:'synthetic-export',identity:'new',total:2,sourceCount:1,metadata});
+ const archive=await exportProjectArchive(project);store.close();fresh();await importProjectArchive(archive);
+ store=await openBoundedHazardStore();expect((await store.authoritative('synthetic-export')).id).toBe(id);expect((await store.manifest('hazard-ordinal-partial')).committed).toBe(0);expect(await store.familyMemberCount(id)).toBe(0); // Derived index omitted, original rows preserved.
+ expect((await store.readPage(id,0,2)).every(row=>row.family==='synthetic-family')).toBe(true);
+ expect((await store.readPage(id,1,1))[0].cells['Safety Constraint']).toBe('The controller shall retain the analyst value.');expect(await store.source(id,0)).toEqual({evidence:'complete synthetic evidence'});store.close();
+});
+
+test('paged engineering artifacts roundtrip with their own ordinal prefix and analyst ownership',async()=>{
+ const {openBoundedArtifactStore,latestBoundedArtifact}=await import('../code-architecture-assurance/boundedSoftwareRequirements');
+ const {storageKeyFor}=await import('../code-architecture-assurance/artifactUtils');
+ const kind='software-requirements',scope=storageKeyFor(kind,project.id,'r1');let store=await openBoundedArtifactStore();
+ await store.begin({id:'synthetic-derived',identity:'input',scope,total:2,sourceCount:1,metadata:{kind,projectId:project.id,repoId:'r1'}});await store.commitSources('synthetic-derived',0,[{hazardRunId:'synthetic-hazard'}]);
+ await store.commitPage('synthetic-derived',0,[1,2].map(n=>({id:`AR-${n}`,cells:{id:`SWR-SAFE-${n}`,'Trace ID':`synthetic-owner-${n}`,requirementText:'The software shall reject expired commands.'}})));await store.publish('synthetic-derived');await store.editCells('synthetic-derived',1,{requirementText:'The software shall preserve the analyst requirement.'},{expectedRevision:0});
+ const archive=await exportProjectArchive(project);store.close();fresh();await importProjectArchive(archive);
+ expect((await latestBoundedArtifact(kind,project.id,'r1')).id).toBe('synthetic-derived');store=await openBoundedArtifactStore();expect((await store.readPage('synthetic-derived',1,1))[0]).toMatchObject({id:'AR-2',cells:{id:'SWR-SAFE-2',requirementText:'The software shall preserve the analyst requirement.'}});store.close();
+});
+
+
+test('paged remediation findings retain their selected-element scope and analyst values in project archives',async()=>{
+ const {openBoundedFindingStore,findingScope}=await import('../safety-remediation/boundedSafetyFindings');
+ const scope=findingScope(project.id,'r1',{id:'synthetic-element'});let store=await openBoundedFindingStore();
+ await store.begin({id:'synthetic-findings',identity:'input',scope,total:1,sourceCount:1,metadata:{kind:'safety-findings',projectId:project.id,repoId:'r1',elementId:'synthetic-element'}});
+ await store.commitSources('synthetic-findings',0,[{hazardRunId:'synthetic-hazard'}]);await store.commitPage('synthetic-findings',0,[{id:'AR-1',cells:{id:'FND-1','Trace ID':'synthetic-finding-owner',description:'Initial synthetic finding'}}]);await store.publish('synthetic-findings');await store.editCells('synthetic-findings',0,{description:'Synthetic analyst finding'},{expectedRevision:0});
+ const archive=await exportProjectArchive(project,{categories:['hazard','safety-findings']});store.close();fresh();await importProjectArchive(archive);
+ store=await openBoundedFindingStore();expect((await store.authoritative(scope)).id).toBe('synthetic-findings');expect((await store.readPage('synthetic-findings'))[0].cells.description).toBe('Synthetic analyst finding');store.close();
+});

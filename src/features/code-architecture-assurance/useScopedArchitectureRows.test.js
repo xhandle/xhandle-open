@@ -134,3 +134,28 @@ test('same-scope refresh retains visible rows while storage is pending', async()
  expect(env.setCbaLoading).toHaveBeenCalledWith(false);
  expect(api.rows).toEqual(rowsB);env.cancel();
 });
+
+test('suspending the architecture owner saves dirty data before retiring and rejects old loads',async()=>{
+ let release;const persist=jest.fn(()=>new Promise(resolve=>{release=resolve;})),onError=jest.fn();
+ function Probe({suspend}){api=useScopedArchitectureRows(A,{suspend,persist,onError});return null;}
+ await act(async()=>root.render(<Probe suspend={false}/>));
+ await act(async()=>api.setRows(rowsA));const old=api.beginLoad();
+ await act(async()=>root.render(<Probe suspend/>));expect(old()).toBe(false);expect(persist).toHaveBeenCalledWith(A,rowsA);expect(api.rows).toEqual(rowsA);
+ await act(async()=>release(true));expect(api.rows).toEqual([]);expect(api.snapshot.scope).toBeNull();expect(onError).not.toHaveBeenCalled();
+ await act(async()=>api.publishRows(A,rowsA));expect(api.rows).toEqual([]);
+ await act(async()=>root.render(<Probe suspend={false}/>));await act(async()=>api.adoptRows(rowsA));expect(api.rows).toEqual(rowsA);
+});
+
+test('failed suspension persistence preserves unsaved architecture',async()=>{
+ const onError=jest.fn();function Probe({suspend}){api=useScopedArchitectureRows(A,{suspend,persist:async()=>false,onError});return null;}
+ await act(async()=>root.render(<Probe suspend={false}/>));await act(async()=>api.setRows(rowsA));
+ await act(async()=>root.render(<Probe suspend/>));expect(api.rows).toEqual(rowsA);expect(api.snapshot.dirty).toBe(true);expect(onError).toHaveBeenCalled();
+});
+
+test('a failed suspension save can be retried without discarding edits',async()=>{
+ let saved=false;const onError=jest.fn();
+ function Probe({suspend}){api=useScopedArchitectureRows(A,{suspend,persist:async()=>saved,onError});return null;}
+ await act(async()=>root.render(<Probe suspend={false}/>));await act(async()=>api.setRows(rowsA));
+ await act(async()=>root.render(<Probe suspend/>));expect(api.snapshot.dirty).toBe(true);
+ saved=true;await act(async()=>api.retryRelease());expect(api.snapshot.scope).toBeNull();expect(api.rows).toEqual([]);
+});

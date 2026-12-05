@@ -1,4 +1,5 @@
-import { openCodeArchitectureHazardDB, withHazardStorageCleanup } from './codeArchitectureHazardStore';
+import {openBoundedHazardStore,BOUNDED_HAZARD_DB} from './boundedHazardStore';
+import { openCodeArchitectureHazardDB, withHazardStorageCleanup, getLatestCodeArchitectureHazardRun } from './codeArchitectureHazardStore';
 import { HAZARD_RESET_SNAPSHOTS as SNAPSHOTS, HAZARD_RESET_ENTRIES as ENTRIES, HAZARD_CHUNKS, HAZARD_STAGING, newHazardStorageRevision } from './hazardSchema';
 import { revokeHazardSaveAttempts, restoreHazardSaveAttempts } from './hazardSaveAttempt';
 import { deleteWorkingSets } from './hazardWorkingSetCache';
@@ -21,7 +22,9 @@ async function database() {
   if (!db) throw new Error('Recovery snapshot storage is unavailable. No analysis was cleared.');
   return db;
 }
+async function ordinalResetStore(){if(indexedDB.databases && !(await indexedDB.databases()).some(db=>db.name===BOUNDED_HAZARD_DB))return null;return openBoundedHazardStore();}
 export async function readCodeHazardReset(scope) {
+  const ordinal=await ordinalResetStore();if(ordinal)try{const snapshot=await ordinal.readReset(scope);if(snapshot)return {...snapshot,reviewCount:snapshot.reviewItems.length};}finally{ordinal.close();}
   const id = identity(scope), db = await database();
   try {
     const record = await db.get(SNAPSHOTS, id);
@@ -41,6 +44,12 @@ export function codeHazardResetCounts(run, contexts, reviewItems) {
 export async function clearCodeHazardAnalysis({ projectId, repoId, expectedRunId, expectedRevision,
   contexts = [], reviewItems = [], resetScope = 'results', contextRepoId = repoId } = {}) {
   const scope = { projectId, repoId }, id = identity(scope);
+  const ordinal=await ordinalResetStore();if(ordinal)try{
+    if(await ordinal.manifest(expectedRunId)){
+      if(!['results','results-and-contexts'].includes(resetScope))throw Error('Choose a valid reset scope.');
+      const snapshot=await ordinal.clearResults({projectId,repoId,expectedRunId,expectedRevision,contexts,reviewItems,resetScope,contextRepoId});revokeHazardSaveAttempts(scope);notify(scope);return snapshot;
+    }
+  }finally{ordinal.close();}
   if (!['results', 'results-and-contexts'].includes(resetScope)) throw new Error('Choose a valid reset scope.');
   return withHazardStorageCleanup(projectId, repoId, async () => {
     const db = await database();
@@ -95,6 +104,7 @@ export async function clearCodeHazardAnalysis({ projectId, repoId, expectedRunId
   });
 }
 export async function restoreCodeHazardAnalysis(scope) {
+  const ordinal=await ordinalResetStore();if(ordinal)try{if(await ordinal.readReset(scope)){const saved=await ordinal.readReset(scope),legacy=await getLatestCodeArchitectureHazardRun(scope,{skipOrdinal:true,metadataOnly:true});if(!saved.restored && legacy && String(legacy.updatedAt||legacy.createdAt||'')>saved.createdAt)throw Error('New hazard results exist. Export or clear them before restoring the previous analysis.');const snapshot=await ordinal.restoreResults(scope);notify(scope);return snapshot;}}finally{ordinal.close();}
   const id = identity(scope);
   return withHazardStorageCleanup(scope.projectId, scope.repoId, async () => {
     const db = await database(), tx = db.transaction(stores, 'readwrite');

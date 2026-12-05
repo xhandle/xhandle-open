@@ -29,9 +29,9 @@ export function sharedHazardCodeEvidence(rows,{maxChars=24000}={}) {
 const check = signal => {if(signal?.aborted)throw new DOMException('Hazard analysis cancelled.','AbortError');};
 const excluded = source => ({id:source.id,applicable:'No',applicabilityRationale:source.reviewedRationale || source.screenedRationale || 'Guide phrase is not applicable to this action.',classification:'Not applicable',classificationRationale:'Guide phrase excluded by the applicability decision.',assumptions:'No additional assumptions.'});
 
-export function compactHazardSources(rows) {
+export function compactHazardSources(rows, offset = 0) {
   return rows.map((row,index)=>({
-    id:`HA-${index+1}`,from:row.fromFunction,action:row.controlAction,to:row.toFunction,
+    id:`HA-${offset+index+1}`,from:row.fromFunction,action:row.controlAction,to:row.toFunction,
     details:[row.fromDetails,row.controlDetails,row.toDetails].filter(Boolean),
     evidence:{relationship:row.relationshipEvidence,code:row.codeEvidence,source:row.sourceEvidence},
     allocation:row.architecture,

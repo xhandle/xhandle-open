@@ -130,6 +130,7 @@ export default function EngineeringArtifactTable({
   tableContext = EMPTY_CONTEXT,
   onCollaboratorSelectionChange,
   collaboratorSelection,
+  remotePage,
 }) {
   const highlightedSet = useMemo(
     () => new Set((Array.isArray(highlightedRowIds) ? highlightedRowIds : []).map((id) => String(id))),
@@ -186,7 +187,31 @@ export default function EngineeringArtifactTable({
     const column = visibleColumns[columnIndex];
     return column ? valueForColumn(item?.row, column, tableContext) ?? "" : "";
   }, [visibleColumns, tableContext]);
-  const filterState = useColumnFilters(displayRows, getFilterCell, {scalable: true});
+  const localFilterState = useColumnFilters(displayRows, getFilterCell, {scalable: true});
+  const optionColumn = visibleColumns[localFilterState.openIndex]?.key;
+  const optionSearch = localFilterState.searches[localFilterState.openIndex] || '';
+  const requestOptions = remotePage?.requestOptions, cancelOptions = remotePage?.cancelOptions;
+  useEffect(() => {
+    if (requestOptions && optionColumn != null) {
+      requestOptions(optionColumn, optionSearch);
+      return () => cancelOptions?.();
+    }
+  }, [requestOptions, cancelOptions, optionColumn, optionSearch]);
+  const optionsMatch = remotePage?.optionsRequest?.column === optionColumn && remotePage?.optionsRequest?.search === optionSearch;
+  const filterState = remotePage ? {
+    ...localFilterState, filteredRows: displayRows,
+    filters: Object.fromEntries(visibleColumns.map((column,index) => [index,remotePage.filters[column.key] || []])),
+    activeFilterCount: Object.keys(remotePage.filters).length,
+    getOptions: () => optionsMatch ? remotePage.options : [],
+    optionsLoading: !optionsMatch || remotePage.optionsLoading,
+    optionsTruncated: optionsMatch && remotePage.optionsTruncated,
+    setFilterValues: (index,values) => remotePage.setFilter(visibleColumns[index].key,values),
+    toggleFilterValue: (index,value) => {
+      const key=visibleColumns[index].key, values=remotePage.filters[key] || [];
+      remotePage.setFilter(key,values.includes(value)?values.filter(item=>item!==value):[...values,value]);
+    },
+    clearAllFilters: remotePage.clearFilters,
+  } : localFilterState;
 
   const defaultColumnWidths = useMemo(() => (
     Object.fromEntries(columnOptions.map((column) => [column.visibilityKey, column.width || 180]))
@@ -294,7 +319,7 @@ export default function EngineeringArtifactTable({
     <div className="min-h-0 flex flex-1 flex-col overflow-hidden rounded-lg border border-slate-200 bg-white">
       {loadingIndicator}
       <div className="flex shrink-0 items-center justify-end gap-2 border-b border-slate-100 bg-white px-3 py-2">
-        <span role="status" className="mr-auto text-sm text-slate-600">{filterState.filterError || (filterState.filtering ? 'Filtering rows…' : `${visibleRows.length.toLocaleString()} of ${displayRows.length.toLocaleString()} rows match filters`)}</span>
+        <span role="status" className="mr-auto text-sm text-slate-600">{filterState.filterError || (filterState.filtering ? 'Filtering rows…' : `${(remotePage?.total ?? visibleRows.length).toLocaleString()} of ${(remotePage?.unfilteredTotal ?? displayRows.length).toLocaleString()} rows match filters`)}</span>
         {filterState.activeFilterCount > 0 && <button type="button" className="text-sm font-medium text-blue-700" onClick={filterState.clearAllFilters}>Clear filters</button>}
         <ColumnVisibilityMenu
           columns={columnOptions.map((column) => ({
@@ -304,7 +329,7 @@ export default function EngineeringArtifactTable({
           hiddenKeys={hiddenColumnKeys}
           onChange={setHiddenColumnKeys}
         />
-        <CopyTableButton label={copyLabel} columns={copyColumns} rows={visibleRows} />
+        <CopyTableButton label={remotePage ? "Copy current page" : copyLabel} columns={copyColumns} rows={visibleRows} />
       </div>
       <div className="min-h-0 flex-1 overflow-auto">
       <table className="table-fixed text-left text-sm" style={{ minWidth: tablePixelWidth }}>

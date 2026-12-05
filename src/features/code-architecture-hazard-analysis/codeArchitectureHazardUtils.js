@@ -1,7 +1,9 @@
+import {createHazardAssessmentPlan,assertEagerHazardCapacity} from './hazardAssessmentPlan';
 import { WORKING_SET } from './hazardWorkingSet';
-import {stableSnapshotHash} from './stableSnapshotHash';
+import {createHazardTaskYield} from './hazardTaskYield';
+import {stableSnapshotHash,stableSnapshotHashSteps} from './stableSnapshotHash';
 import { organizationProfileContextIdentity } from '../organization-profile/organizationProfile';
-import { buildFunctionalModelRows, functionalModelIsReady } from '../code-architecture-context/functionalModel';
+import { buildFunctionalModelRows, buildFunctionalModelRowsAsync, functionalModelIsReady } from '../code-architecture-context/functionalModel';
 import { codeSourceProvenance } from '../code-architecture-context/codeSourceIdentity';
 import { maskPython } from '../code-architecture-context/codeRelationshipEvidence';
 import {
@@ -237,7 +239,13 @@ function stableValue(value) {
 }
 
 export function computeArchitectureSnapshotHash(cbaRows = []) {
-  const compactRows = ensureCodeArchitectureHazardEligibility(cbaRows).map((row, index) => ({
+  const compactRows = ensureCodeArchitectureHazardEligibility(cbaRows).map(snapshotRow);
+  const hash = stableSnapshotHash(compactRows);
+  return `cba-${compactRows.length}-${Math.abs(hash).toString(36)}`;
+}
+
+function snapshotRow(row, index) {
+  return {
     rowRef: row?.rowRef || index + 1,
     from: row?.from || "",
     action: row?.action || "",
@@ -252,9 +260,7 @@ export function computeArchitectureSnapshotHash(cbaRows = []) {
     hazardAnalysisEligibility: row?.hazardAnalysisEligibility || "",
     hazardAnalysisEligibilityRationale: row?.hazardAnalysisEligibilityRationale || "",
     hazardAnalysisEligibilitySource: row?.hazardAnalysisEligibilitySource || "",
-  }));
-  const hash = stableSnapshotHash(compactRows);
-  return `cba-${compactRows.length}-${Math.abs(hash).toString(36)}`;
+  };
 }
 
 function computeFunctionalModelSnapshotHash(rows) {
@@ -674,6 +680,8 @@ export function effectiveCodeArchitectureHazardRows(rows = []) {
 }
 
 export function buildCodeArchitectureHazardInput({
+  materialize = true,
+  preparedSource,
   architectureSnapshotHash: suppliedSnapshotHash,
   cbaRows = [],
   repoMeta = {},
@@ -683,13 +691,13 @@ export function buildCodeArchitectureHazardInput({
   selectedOperationalContextId = "all",
 } = {}, onProgress) {
   onProgress?.(1);
-  const functionalRows = buildFunctionalModelRows(cbaRows, fraction => onProgress?.(1 + fraction * 19));
+  const functionalRows = preparedSource?.functionalRows || buildFunctionalModelRows(cbaRows, fraction => onProgress?.(1 + fraction * 19));
   const analysisRows = functionalRows.length ? functionalRows : cbaRows;
   onProgress?.(20);
-  const normalizedArchitectureRows = ensureCodeArchitectureTraceIds(analysisRows);
-  const eligibilitySummary = summarizeCodeArchitectureHazardEligibility(normalizedArchitectureRows);
+  const normalizedArchitectureRows = preparedSource?.normalizedArchitectureRows || ensureCodeArchitectureTraceIds(analysisRows);
+  const eligibilitySummary = preparedSource?.eligibilitySummary || summarizeCodeArchitectureHazardEligibility(normalizedArchitectureRows);
   onProgress?.(25);
-  const sourceTableRows = codeArchitectureRowsToHazardTableRows(analysisRows, repoMeta, fraction => onProgress?.(25 + fraction * 25));
+  const sourceTableRows = preparedSource?.sourceTableRows || codeArchitectureRowsToHazardTableRows(analysisRows, repoMeta, fraction => onProgress?.(25 + fraction * 25));
   onProgress?.(50);
   const configuredOperationalContexts = normalizeHazardOperationalContexts(operationalContexts);
   const effectiveOperationalContexts = getEffectiveHazardOperationalContexts(configuredOperationalContexts);
@@ -701,21 +709,12 @@ export function buildCodeArchitectureHazardInput({
   }
   const contextsToAnalyze = analysisOperationalContexts;
   const guidePhrases = getCodeArchitectureHazardGuidePhrases(method);
-  const tableRows = sourceTableRows.flatMap((row, index) => {
-    const variants = guidePhrases.flatMap((guidePhrase) => contextsToAnalyze.map((context) => ({
-      ...row,
-      guidePhrase,
-      guidePhraseApplicable: "",
-      guidePhraseApplicabilityRationale: "",
-      operationalContextId: context.id,
-      operationalScenario: context.scenario,
-      operationalMode: context.mode,
-      operatingConditions: context.conditions,
-      contextAssumptions: context.assumptions,
-    })));
-    onProgress?.(50 + ((index + 1) / sourceTableRows.length) * 10);
-    return variants;
-  });
+  const assessmentPlan = createHazardAssessmentPlan(sourceTableRows, guidePhrases, contextsToAnalyze);
+  const tableRows = [];
+  if (materialize) {
+    assertEagerHazardCapacity(assessmentPlan.total);
+    for (let offset = 0; offset < assessmentPlan.total; offset += 256) tableRows.push(...assessmentPlan.read(offset));
+  }
   onProgress?.(60);
   const functionalDecompositionSheet = [
     [
@@ -736,7 +735,45 @@ export function buildCodeArchitectureHazardInput({
       "Guide Phrase Applicability Review Status",
       ...CODE_ARCHITECTURE_TRACEABILITY_COLUMNS,
     ],
-    ...tableRows.map((row, index) => { const cells = [
+    ...tableRows.map((row, index) => {
+      onProgress?.(60 + ((index + 1) / tableRows.length) * 10);
+      return hazardDecompositionCells(row);
+    }),
+  ];
+  onProgress?.(70);
+  const architectureSnapshotHash = suppliedSnapshotHash || preparedSource?.architectureSnapshotHash || computeArchitectureSnapshotHash(ensureCodeArchitectureTraceIds(cbaRows));
+  const explicitOperationalContext = buildHazardOperationalContextPrompt(contextsToAnalyze);
+  const repositoryOperationalContext = String(repoMeta.operationalContext || "").trim();
+  onProgress?.(75);
+  const traceabilityMap = preparedSource?.traceabilityMap || buildCodeArchitectureTraceabilityMap(analysisRows, fraction => onProgress?.(75 + fraction * 24));
+  const result = {
+    projectId,
+    repoId: normalizeRepoId(repoMeta),
+    ...(materialize ? {} : {assessmentPlan}),
+    tableRows,
+    sourceTableRows,
+    sheets: { "Functional Decomposition": functionalDecompositionSheet },
+    architectureSnapshotHash,
+    analysisAbstraction: functionalRows.length ? "functional" : "detailed",
+    functionalModelSnapshotHash: preparedSource?.functionalModelSnapshotHash ?? (functionalRows.length ? computeFunctionalModelSnapshotHash(functionalRows) : ""),
+    architectureRowsSnapshot: sourceTableRows,
+    traceabilityMap,
+    eligibilitySummary,
+    excludedArchitectureRows: preparedSource?.excludedArchitectureRows || normalizedArchitectureRows.filter((row) => row.hazardAnalysisEligibility === "Exclude"),
+    needsReviewArchitectureRows: preparedSource?.needsReviewArchitectureRows || normalizedArchitectureRows.filter((row) => row.hazardAnalysisEligibility === "Needs Review"),
+    operationalContext: [repositoryOperationalContext, explicitOperationalContext].filter(Boolean).join("\n\n"),
+    configuredOperationalContexts,
+    analysisOperationalContexts: contextsToAnalyze,
+    selectedOperationalContextId,
+    analysisContext: repoMeta.analysisContext || { text: "", files: [] },
+    contextSources: repoMeta.contextSources || null,
+  };
+  onProgress?.(100);
+  return result;
+}
+
+function hazardDecompositionCells(row) {
+  return [
       row.fromFunction || "",
       row.controlAction || "",
       row.toFunction || "",
@@ -753,36 +790,90 @@ export function buildCodeArchitectureHazardInput({
       row.guidePhraseApplicabilityRationale || "",
       row.guidePhraseApplicabilityReviewStatus || "",
       ...traceabilityToSheetCells(row.traceability || {}),
-    ]; onProgress?.(60 + ((index + 1) / tableRows.length) * 10); return cells; }),
-  ];
-  onProgress?.(70);
-  const architectureSnapshotHash = suppliedSnapshotHash || computeArchitectureSnapshotHash(ensureCodeArchitectureTraceIds(cbaRows));
-  const explicitOperationalContext = buildHazardOperationalContextPrompt(contextsToAnalyze);
-  const repositoryOperationalContext = String(repoMeta.operationalContext || "").trim();
-  onProgress?.(75);
-  const traceabilityMap = buildCodeArchitectureTraceabilityMap(analysisRows, fraction => onProgress?.(75 + fraction * 24));
-  const result = {
-    projectId,
-    repoId: normalizeRepoId(repoMeta),
-    tableRows,
-    sourceTableRows,
-    sheets: { "Functional Decomposition": functionalDecompositionSheet },
-    architectureSnapshotHash,
-    analysisAbstraction: functionalRows.length ? "functional" : "detailed",
-    functionalModelSnapshotHash: functionalRows.length ? computeFunctionalModelSnapshotHash(functionalRows) : "",
-    architectureRowsSnapshot: sourceTableRows,
-    traceabilityMap,
-    eligibilitySummary,
-    excludedArchitectureRows: normalizedArchitectureRows.filter((row) => row.hazardAnalysisEligibility === "Exclude"),
-    needsReviewArchitectureRows: normalizedArchitectureRows.filter((row) => row.hazardAnalysisEligibility === "Needs Review"),
-    operationalContext: [repositoryOperationalContext, explicitOperationalContext].filter(Boolean).join("\n\n"),
-    configuredOperationalContexts,
-    analysisOperationalContexts: contextsToAnalyze,
-    selectedOperationalContextId,
-    analysisContext: repoMeta.analysisContext || { text: "", files: [] },
-    contextSources: repoMeta.contextSources || null,
+    ];
+}
+
+// Source-sized work is cooperative independently of scenario expansion. Keep
+// evidence references in this realm, including the complete Functional graph.
+export async function prepareCompactCodeArchitectureHazardInput(options={}, {signal,onProgress=()=>{}}={}) {
+  const cooperate=createHazardTaskYield(signal),started=performance.now();
+  const report=(phase,completed,total)=>onProgress({phase,completed,total});
+  const cbaRows=options.cbaRows || [];
+  const functionalRows=await buildFunctionalModelRowsAsync(cbaRows,{signal,onProgress:value=>report('functional-projection',value,1)});
+  if(!functionalRows.length && (cbaRows.some(row=>row.functionalAbstraction) || options.repoMeta?.functionalProcessingError))throw new Error('Generate an up-to-date Functional model before hazard analysis.');
+  const analysisRows=functionalRows.length?functionalRows:cbaRows;
+  const normalizedArchitectureRows=await ensureCodeArchitectureTraceIdsAsync(analysisRows,{isCancelled:()=>signal?.aborted,onProgress:value=>report('trace-normalization',value,100)});
+  await cooperate();
+  const eligible=[];
+  for(let offset=0;offset<analysisRows.length;offset+=64){
+    eligible.push(...filterEligibleCodeArchitectureRowsForHazardAnalysis(analysisRows.slice(offset,offset+64)));
+    await cooperate();
+  }
+  // Legacy table ordinals are assigned after eligibility filtering. Normalizing
+  // all rows first would shift missing rowRefs when an excluded row precedes one.
+  const identifiedEligible=await ensureCodeArchitectureTraceIdsAsync(eligible,{isCancelled:()=>signal?.aborted});
+  await cooperate();
+  const sourceTableRows=[],traceabilityMap=[],excludedArchitectureRows=[],needsReviewArchitectureRows=[];
+  for(let offset=0;offset<identifiedEligible.length;offset+=64){
+    const chunk=identifiedEligible.slice(offset,offset+64);
+    sourceTableRows.push(...codeArchitectureRowsToHazardTableRows(chunk,options.repoMeta));
+    traceabilityMap.push(...buildCodeArchitectureTraceabilityMap(chunk));
+    report('source-conversion',Math.min(offset+64,identifiedEligible.length),identifiedEligible.length);
+    await cooperate();
+  }
+  const eligibilitySummary={total:0,include:0,exclude:0,needsReview:0};
+  for(let offset=0;offset<normalizedArchitectureRows.length;offset+=64){
+    const chunk=normalizedArchitectureRows.slice(offset,offset+64);
+    const counts=summarizeCodeArchitectureHazardEligibility(chunk);
+    for(const key of Object.keys(counts))eligibilitySummary[key]+=counts[key];
+    for(const row of chunk){
+      if(row.hazardAnalysisEligibility==='Exclude')excludedArchitectureRows.push(row);
+      if(row.hazardAnalysisEligibility==='Needs Review')needsReviewArchitectureRows.push(row);
+    }
+    await cooperate();
+  }
+  const fingerprint=async(rows,functional=false)=>{
+    const compact=[];
+    for(let i=0;i<rows.length;i++){
+      let row=rows[i];
+      if(functional)row={...row,architecture:{...row.architecture,functionalDestinationArchitecture:row.toArchitecture,functionalDescriptions:[row.fromDetails,row.controlActionDetails,row.toDetails,row.functionalModel?.kind]}};
+      compact.push(snapshotRow(ensureCodeArchitectureHazardEligibility([row])[0],i));
+      await cooperate();
+    }
+    const steps=stableSnapshotHashSteps(compact);
+    while(true){
+      await cooperate();const step=steps.next();
+      if(step.done)return `cba-${compact.length}-${Math.abs(step.value).toString(36)}`;
+    }
   };
-  onProgress?.(100);
+  report('source-fingerprint',0,1);
+  const architectureSnapshotHash=options.architectureSnapshotHash || await fingerprint(cbaRows);
+  const functionalModelSnapshotHash=functionalRows.length?await fingerprint(functionalRows,true):'';
+  report('source-fingerprint',1,1);
+  const input=buildCodeArchitectureHazardInput({...options,materialize:false,preparedSource:{functionalRows,normalizedArchitectureRows,eligibilitySummary,sourceTableRows,traceabilityMap,excludedArchitectureRows,needsReviewArchitectureRows,architectureSnapshotHash,functionalModelSnapshotHash}});
+  input.preparationTimings={sourceMs:performance.now()-started,expansionMs:0};
+  return input;
+}
+
+// This compatibility adapter still returns an eager result for existing callers.
+// The compact plan itself has no per-assessment resident collection. Until the
+// generation/finalization/storage consumers accept streams, fail before expansion.
+export async function prepareCodeArchitectureHazardInput(options, {signal, onProgress = () => {}} = {}) {
+  const check = () => {if(signal?.aborted)throw new DOMException('Hazard preparation cancelled.', 'AbortError');};
+  check();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  check();
+  const input = await prepareCompactCodeArchitectureHazardInput(options,{signal,onProgress});
+  const expansionStarted=performance.now();
+  assertEagerHazardCapacity(input.assessmentPlan.total);
+  for await (const batch of input.assessmentPlan.batches({signal})) {
+    input.tableRows.push(...batch.rows);
+    for (const row of batch.rows) input.sheets['Functional Decomposition'].push(hazardDecompositionCells(row));
+    onProgress({phase:'scenario-expansion',completed:batch.offset + batch.rows.length,total:batch.total});
+  }
+  input.preparationTimings.expansionMs=performance.now()-expansionStarted;
+  onProgress({phase:'preparation-complete',completed:input.assessmentPlan.total,total:input.assessmentPlan.total,...input.preparationTimings});
+  const {assessmentPlan, preparationTimings, ...result} = input;
   return result;
 }
 

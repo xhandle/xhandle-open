@@ -104,3 +104,18 @@ test('review activity shows its stage and elapsed label without a percentage or 
   expect(dropdown.textContent).toContain('50%');expect(dropdown.querySelector('[role="progressbar"]').getAttribute('aria-valuenow')).toBe('50');
  }finally{act(()=>root.unmount());host.remove();}
 });
+
+test('desktop progress diagnostics flush the last throttled update',()=>{
+ jest.useFakeTimers();const previous=window.xhandleDesktop,reportActivity=jest.fn();window.xhandleDesktop={reportActivity};
+ let api;function Capture(){api=useActivityCenter();return null;}
+ const root=createRoot(document.createElement('div'));
+ try{
+  act(()=>root.render(<ActivityProvider><Capture /></ActivityProvider>));
+  act(()=>api.startActivity('synthetic-task',{title:'Hazard analysis',step:0,total:280}));
+  act(()=>api.updateActivity('synthetic-task',{step:34}));
+  expect(reportActivity).toHaveBeenCalledTimes(1);
+  act(()=>jest.advanceTimersByTime(1000));
+  expect(reportActivity).toHaveBeenLastCalledWith(expect.objectContaining({completed:34,total:280,transition:false}));
+  act(()=>jest.advanceTimersByTime(2000));expect(reportActivity).toHaveBeenCalledTimes(2);
+ }finally{act(()=>root.unmount());window.xhandleDesktop=previous;jest.clearAllTimers();jest.useRealTimers();}
+});

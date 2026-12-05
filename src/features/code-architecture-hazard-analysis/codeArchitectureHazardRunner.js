@@ -1,3 +1,4 @@
+import {isOrdinalHazard} from './boundedHazardRunAdapter';
 import {runFastCodeArchitectureHazardAnalysis} from './fastHazardRunner';
 import {isClaudeCodeEnabled} from '../../lib/claudeCodeConnection';
 import {prepareStpaCliReview,reviewCompletedStpaRun} from './claudeCodeStpaReview';
@@ -25,6 +26,13 @@ import {
 
 // Keep the legacy implementation callable for comparison and rollback.
 export async function runCodeArchitectureHazardAnalysis(options = {}) {
+  const stpa=fastMethod(options.method || 'STPA-Textbook')==='STPA';
+  const combinations=(options.cbaRows?.length || 0)*7*Math.max(1,options.selectedOperationalContextId==='all' || !options.selectedOperationalContextId ? options.operationalContexts?.length || 1 : 1);
+  if(stpa && options.boundedPipeline!==false && (isOrdinalHazard(options.previousRun) || combinations>=4096))options={...options,boundedPipeline:options.boundedPipeline || {}};
+  if(options.boundedPipeline){
+    options={...options,boundedPipeline:{...options.boundedPipeline,cliReview:isClaudeCodeEnabled()}};
+    return runFastCodeArchitectureHazardAnalysis(options);
+  }
   if(options.previousRun?.__xhandleHazardWorkingSet || options.previousRun?.__xhandlePagedHazard) options={...options,previousRun:await resolveCodeArchitectureHazardRun(options.previousRun,{signal:options.signal})};
   const reviewEnabled=fastMethod(options.method || 'STPA-Textbook')==='STPA' && isClaudeCodeEnabled();
   const pending=fastMethod(options.method || 'STPA-Textbook')==='STPA' && options.previousRun?.runState==='reviewing' && !options.regenerate;

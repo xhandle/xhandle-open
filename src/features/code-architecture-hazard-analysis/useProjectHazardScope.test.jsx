@@ -117,3 +117,33 @@ it('native diagnostic counters retire scoped row ownership on leaving the view',
   act(()=>root.render(<Probe enabled={false}/>));expect(diagnosticResourceSnapshot().counts.retainedRows).toBe(0);
  }finally{act(()=>root.unmount());delete window.xhandleDesktop;}
 });
+
+it('indexed catalog discovery does not load rows until a scope is applied',async()=>{
+ let scope;
+ const key=JSON.stringify(['one',JSON.stringify(['Control','Planning'])]);
+ const loadCatalog=jest.fn(async(owner,source)=>({id:source.id,label:source.id,sourceRows:10000,groups:[{key:JSON.stringify(['Control','Planning']),label:'Control / Planning',count:1}]}));
+ const loadSource=jest.fn(async(owner,source,signal,options)=>({id:source.id,label:source.id,rows,repoMeta:{},options}));
+ function Probe(){scope=useProjectHazardScope({project,enabled:true,loadCatalog,loadSource,revision});return null;}
+ const root=createRoot(document.createElement('div'));
+ const settle=async()=>{for(let i=0;i<40&&scope.loading;i++)await act(async()=>{await new Promise(r=>setTimeout(r,5));});};
+ try{
+  await act(async()=>root.render(<Probe/>));await settle();
+  expect(scope.groups).toHaveLength(2);expect(scope.mode).toBe('entire');expect(scope.awaitingSelection).toBe(true);expect(scope.rows).toEqual([]);expect(loadSource).not.toHaveBeenCalled();expect(scope.blocked).toBe(true);
+  act(()=>scope.change('single',[key]));await settle();
+  expect(loadSource).toHaveBeenCalledTimes(1);expect(loadSource.mock.calls[0][1].id).toBe('one');expect(loadSource.mock.calls[0][3].selectedKeys).toEqual(new Set([key]));
+  expect(scope.rows).toHaveLength(1);expect(scope.blocked).toBe(false);expect(scope.analyzedSources[0].rowCount).toBe(1);
+  act(()=>scope.change('entire'));await settle();expect(scope.rows).toHaveLength(2);
+ }finally{act(()=>root.unmount());}
+});
+
+it('keeps the existing Entire project run identity while deferring its architecture bodies',async()=>{
+ let scope;const loadCatalog=async(owner,source)=>({id:source.id,label:source.id,groups:[{key:'scope',label:'CSCI',count:1}]});
+ const loadSource=jest.fn(async(owner,source)=>({id:source.id,label:source.id,rows,repoMeta:{}}));
+ function Probe(){scope=useProjectHazardScope({project,enabled:true,loadCatalog,loadSource,revision});return null;}
+ const root=createRoot(document.createElement('div'));const settle=async()=>{for(let i=0;i<40&&scope.loading;i++)await act(async()=>{await new Promise(r=>setTimeout(r,5));});};
+ try{
+  await act(async()=>root.render(<Probe/>));await settle();const id=scope.id;
+  expect(id).toBe('project-hazard:all');expect(scope.awaitingSelection).toBe(true);expect(loadSource).not.toHaveBeenCalled();
+  act(()=>scope.change('entire'));await settle();expect(scope.id).toBe(id);expect(scope.awaitingSelection).toBe(false);expect(scope.rows).toHaveLength(2);expect(loadSource).toHaveBeenCalledTimes(2);
+ }finally{act(()=>root.unmount());}
+});

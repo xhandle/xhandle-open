@@ -5,12 +5,12 @@ import { withWorkspaceGraphMigrationPaused } from '../features/workspace-graph/l
 import { quiesceProjectRecovery } from '../lib/durableRecovery';
 import { blockGeneratedReportWrites } from '../features/project-hazard-analysis/generatedReportStorage';
 
-const DATABASES = ['xhandle', 'xhandle-recovery', 'xhandle-project-hazard-analysis',
+const DATABASES = ['xhandle-bounded-engineering-artifacts','xhandle-hazard-ordinal-results', 'xhandle', 'xhandle-recovery', 'xhandle-project-hazard-analysis',
   'xhandle-hazard-analysis-reset', 'xhandle-project-reports', 'xhandle-results-review',
   'xhandle-safety-remediation', 'xhandle-code-architecture-hazard-analysis',
   'xhandle-code-architecture-assurance', 'TraceabilityDB', 'TraceabilityMeta',
   'BaselinesDB', 'SafetyCaseEvidenceDB', 'xhandle-generated-reports', 'xhandle-design-artifacts'];
-const CLEANUP_LABELS = ['architecture analyses and diagrams', 'recovery checkpoints', 'hazard analyses',
+const CLEANUP_LABELS = ['paged hazard results', 'architecture analyses and diagrams', 'recovery checkpoints', 'hazard analyses',
   'hazard undo snapshots', 'saved reports', 'review results', 'safety remediation records',
   'code hazard analyses', 'engineering artifacts', 'traceability records', 'traceability metadata',
   'saved baselines', 'safety case evidence', 'saved report library', 'design artifacts'];
@@ -69,6 +69,8 @@ function openExistingDatabase(name) {
 }
 
 async function deleteOwnedDatabaseRecords(name,projectId) {
+  if(name==='xhandle-bounded-engineering-artifacts'){const {deleteBoundedArtifactRuns}=await import('../features/code-architecture-assurance/boundedSoftwareRequirements');return deleteBoundedArtifactRuns(projectId);}
+  if(name==='xhandle-hazard-ordinal-results'){const {deleteOrdinalRuns}=await import('../features/code-architecture-hazard-analysis/boundedHazardRunAdapter');return deleteOrdinalRuns({projectId});}
   const db=await openExistingDatabase(name);
   if (!db) return 0;
   // Source indexes are shared by snapshots/repositories and are not owned by

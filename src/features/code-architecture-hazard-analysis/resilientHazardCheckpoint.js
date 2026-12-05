@@ -1,4 +1,5 @@
-import {hazardValueBytes,hazardTextKey} from './hazardMemory';
+import {hazardJsonDigest,createHazardJsonEncoder} from './hazardJson';
+import {hazardValueBytes} from './hazardMemory';
 export async function boundedHazardStorage(promise,timeoutMs=1500) {
   let timer;
   try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('Browser storage did not respond in time')),timeoutMs);})]);}
@@ -15,14 +16,10 @@ export function resilientHazardCheckpoint(backend,{signal,onStorageState=()=>{},
   const checkProducer=()=>{if(producerSignal?.aborted || signal?.aborted)throw new DOMException('Hazard analysis cancelled.','AbortError');};
   let draining=null,retryTimer=null,retries=0,stopped=false,readUnavailable=false,readEpoch=0,readRetryAt=0,readFailures=0;
   let writeQueue=Promise.resolve();
-  const identities=new WeakMap();
-  const id=async basis=>{
+  const identities=new WeakMap(),encoder=createHazardJsonEncoder();
+  const id=async (basis,identitySignal=signal)=>{
     if(basis && typeof basis==='object' && identities.has(basis))return identities.get(basis);
-    const serialized=JSON.stringify(basis);
-    if(basis && typeof basis==='object')sizes.set(basis,serialized.length*2);
-    const identity=typeof crypto!=='undefined' && crypto.subtle
-      ? crypto.subtle.digest('SHA-256',new TextEncoder().encode(serialized)).then(bytes=>Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join(''))
-      : Promise.resolve(hazardTextKey(serialized));
+    const identity=hazardJsonDigest(basis,{signal:identitySignal,encoder,onSize:bytes=>{if(basis && typeof basis==='object')sizes.set(basis,bytes);}});
     if(basis && typeof basis==='object')identities.set(basis,identity);
     return identity;
   };
@@ -142,7 +139,7 @@ export function resilientHazardCheckpoint(backend,{signal,onStorageState=()=>{},
       // out of order, so an older value cannot replace a newer checkpoint.
       const operation=writeQueue.then(async()=>{
         for(const entry of entries){
-          const key=await id(entry.basis);
+          const key=await id(entry.basis,producerSignal);
           if(signal?.aborted)return;
           const valueBytes=hazardValueBytes(entry.value);
           const bytes=(sizes.get(entry.basis) || hazardValueBytes(entry.basis))+valueBytes;

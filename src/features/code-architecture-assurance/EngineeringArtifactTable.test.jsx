@@ -171,3 +171,19 @@ it('keeps refresh errors on the current source and does not expose superseded ro
     expect(host.textContent).not.toContain('New-0');
   } finally {act(()=>root.unmount());host.remove();jest.useRealTimers();}
 });
+
+it('routes column filters to the durable dataset and labels page-only copying', async () => {
+  const host=document.createElement('div');document.body.appendChild(host);
+  const root=createRoot(host),requestOptions=jest.fn(),setFilter=jest.fn();
+  const remotePage={total:600,unfilteredTotal:900,filters:{},options:['Beyond this page'],optionsLoading:false,optionsRequest:{column:'id',search:''},requestOptions,setFilter,clearFilters:jest.fn()};
+  try {
+    await act(async()=>root.render(<EngineeringArtifactTable columns={[{key:'id',label:'ID'}]} rows={[{id:'First page'}]} remotePage={remotePage} showActions={false} showReview={false}/>));
+    expect(host.textContent).toContain('600 of 900 rows match filters');
+    expect(host.querySelector('[aria-label="Copy current page"]')).not.toBeNull();
+    act(()=>host.querySelector('[title="Filter ID"]').click());
+    expect(requestOptions).toHaveBeenCalledWith('id','');
+    act(()=>[...host.querySelectorAll('label')].find(node=>node.textContent==='Beyond this page').querySelector('input').click());
+    expect(setFilter).toHaveBeenCalledWith('id',['Beyond this page']);
+    expect(host.textContent).toContain('First page');
+  } finally {act(()=>root.unmount());host.remove();}
+});

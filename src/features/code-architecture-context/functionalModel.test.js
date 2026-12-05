@@ -1,6 +1,6 @@
 import { processFunctionalModel } from './testSupport/functionalHierarchyFixture';
 import { functionalModelIsReady, buildFunctionalModelRows } from './functionalModel';
-import { buildCodeArchitectureHazardInput, isCodeArchitectureHazardAnalysisStale, normalizeCodeArchitectureHazardRun } from '../code-architecture-hazard-analysis/codeArchitectureHazardUtils';
+import { prepareCodeArchitectureHazardInput, buildCodeArchitectureHazardInput, isCodeArchitectureHazardAnalysisStale, normalizeCodeArchitectureHazardRun } from '../code-architecture-hazard-analysis/codeArchitectureHazardUtils';
 jest.mock('../code-architecture-assurance/EngineeringArtifactTable', () => () => null);
 const input = [
   { from: 'plan', to: 'list.append', action: 'Call append', fromFile: 'planner.py', toFile: 'planner.py', traceId: 'raw-1', rowRef: 1, relationshipEvidence: { targetResolution: 'unresolved-runtime-target' } },
@@ -534,4 +534,23 @@ test('reports functional and input preparation progress without changing the der
  expect(progress.some(value=>value>1 && value<20)).toBe(true);
  expect(progress.some(value=>value>25 && value<50)).toBe(true);
  expect(progress.every((value,index)=>!index || value>=progress[index-1])).toBe(true);
+});
+
+
+test('compact assessment preparation preserves projected Functional evidence across eight scenarios', async () => {
+  const files = Array.from({length:3}, (_, index) => ({filePath:`synthetic/module-${index}.js`,snapshotId:`synthetic-snapshot-${index}`,
+    content:('if (ready) publish(status);\n').repeat(200),sourceFunctions:[{functionName:'publish',startLine:1,endLine:200}]}));
+  const source = input.map(row => ({...row,codeEvidence:{files},sourceEvidence:{functions:files.flatMap(file=>file.sourceFunctions.map(fn=>({...fn,filePath:file.filePath})))}}));
+  const processed = await processFunctionalModel(source,{request});
+  const operationalContexts = Array.from({length:8},(_,index)=>({id:`synthetic-context-${index}`,scenario:`Synthetic scenario ${index}`,mode:'Automatic'}));
+  const options={cbaRows:processed,operationalContexts};
+  const eager=buildCodeArchitectureHazardInput(options);
+  const compact=buildCodeArchitectureHazardInput({...options,materialize:false});
+  expect(compact.analysisAbstraction).toBe('functional');
+  expect(compact.assessmentPlan.total).toBe(eager.sourceTableRows.length*56);
+  expect(compact.tableRows).toEqual([]);
+  const prepared=await prepareCodeArchitectureHazardInput(options);
+  expect(prepared).toEqual(eager);
+  expect(new Set(prepared.tableRows.map(row=>row.operationalContextId)).size).toBe(8);
+  for(const row of prepared.tableRows)expect(row.codeEvidence.files).toEqual(expect.arrayContaining(files));
 });

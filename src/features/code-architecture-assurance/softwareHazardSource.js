@@ -1,3 +1,6 @@
+import {prepareCompactCodeArchitectureHazardInput} from '../code-architecture-hazard-analysis/codeArchitectureHazardUtils';
+import {PAGED_HAZARD} from '../code-architecture-hazard-analysis/hazardRowIndex';
+import {organizationProfileContextIdentity} from '../organization-profile/organizationProfile';
 import { isCodeArchitectureHazardAnalysisStale } from '../code-architecture-hazard-analysis/codeArchitectureHazardUtils';
 import { getLatestCodeArchitectureHazardRun } from '../code-architecture-hazard-analysis/codeArchitectureHazardStore';
 import { createHazardRequirementSource } from '../code-architecture-hazard-analysis/hazardRequirementSummary';
@@ -13,6 +16,12 @@ export async function resolveSoftwareHazardSource({ projectId, repo = {}, curren
     : latest;
   if (latest && (!loaded || loaded.id !== latest.id || loaded.updatedAt !== latest.updatedAt)) throw new Error('Saved hazard analysis changed. Refresh sources and retry derivation.');
   const selected = createHazardRequirementSource(loaded);
+  if(selected?.[PAGED_HAZARD]?.kind==='ordinal'){
+    const input=await prepareCompactCodeArchitectureHazardInput({cbaRows:cbaRows||[]});
+    const savedOrganization=selected.organizationProfileProvenance?.effectiveContextIdentity;
+    if(input.architectureSnapshotHash!==selected.architectureSnapshotHash || input.functionalModelSnapshotHash!==selected.functionalModelSnapshotHash || organizationContext!==undefined && Boolean(organizationContext||savedOrganization) && organizationProfileContextIdentity(organizationContext||'')!==savedOrganization)throw Error('The latest hazard analysis uses outdated architecture or organization guidance. Update the hazard analysis before deriving software requirements.');
+    return selected;
+  }
   if (organizationContext !== undefined && isCodeArchitectureHazardAnalysisStale({ run: selected, cbaRows: cbaRows || [], organizationContext })) {
     throw new Error("The latest hazard analysis uses outdated architecture or organization guidance. Update the hazard analysis before deriving software requirements.");
   }

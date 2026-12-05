@@ -1,3 +1,6 @@
+import {appendPagedHazardWorkbook} from './features/code-architecture-transfer/hazardWorkbook';
+import {resolveHazardArtifactTrace} from './features/code-architecture-assurance/hazardArtifactTrace';
+import {findHazardReviewRow} from './features/code-architecture-hazard-analysis/findHazardReviewRow';
 import {diagnosticResource,registerDiagnosticGuard} from './lib/diagnosticResources';
 import {matchesAssuranceSource} from './features/continuous-assurance/AssuranceSourcePicker';
 import {beginAnalysisHistory} from './features/continuous-assurance/repositoryChangeHistory';
@@ -279,6 +282,7 @@ import {
   codeArchitectureRowsKey,
   readCbaRowsFromIndexedDB,
   readFirstCbaRowsFromIndexedDB,
+  readFirstArchitectureHazardSource,
   writeCbaRowsToIndexedDB,
   flushArchitectureWrites,
   readArchitectureRunRecords,
@@ -4102,6 +4106,7 @@ const [codeArchitectureViewControlsTarget, setCodeArchitectureViewControlsTarget
 const [codeArchitectureFolderView, setCodeArchitectureFolderView] = useState("projects");
 const [codeArchitectureArtifactFocus, setCodeArchitectureArtifactFocus] = useState(null);
 const [hazardRemediationTab, setHazardRemediationTab] = useState("hazard-analysis");
+const [hazardArchitectureScopeMode,setHazardArchitectureScopeMode]=useState('single');
 const [codeArchitectureFunctionalReviewRunId, setCodeArchitectureFunctionalReviewRunId] = useState("");
 const [codeArchitectureRunFailure, setCodeArchitectureRunFailure] = useState(null);
 const [codeArchitectureFunctionalTableOpenKey, setCodeArchitectureFunctionalTableOpenKey] = useState(null);
@@ -4187,8 +4192,9 @@ const activeCodeArchitectureRowsKey = activeCodeArchitectureProject && activeCod
   ? codeArchitectureRowsKey(activeCodeArchitectureProject.id, activeCodeArchitectureRepo.id)
   : null;
 codeArchitectureScopeRef.current = activeCodeArchitectureRowsKey;
+const isolateHazardArchitecture = section === 'code-architecture' && codeArchitectureWorkspaceTab === 'safety' && hazardRemediationTab === 'hazard-analysis' && hazardArchitectureScopeMode !== 'legacy';
 const { rows: cbaTableData, snapshot: cbaOwnedSnapshot, setRows: setCbaTableData,
-  publishRows: publishCbaTableData, adoptRows: adoptCbaTableData, beginLoad: beginCbaLoad } = useScopedArchitectureRows(activeCodeArchitectureRowsKey);
+  retryRelease:retryCbaScopeRelease,publishRows: publishCbaTableData, adoptRows: adoptCbaTableData, beginLoad: beginCbaLoad } = useScopedArchitectureRows(activeCodeArchitectureRowsKey,{suspend:isolateHazardArchitecture,persist:async(scope,rows)=>{await flushArchitectureWrites(scope);const saved=await writeCbaRowsToIndexedDB(scope,rows);if(saved)setCbaLoadError('');return saved;},onError:error=>setCbaLoadError(error.message)});
 const [cbaLoadError, setCbaLoadError] = useState("");
 useEffect(()=>{
   registerDiagnosticGuard('activeLoadReuse',1);
@@ -4252,11 +4258,14 @@ async function readCodeArchitectureRowsForRepo(project, repo, primaryKey, option
     });
 
   const uniqueKeys = Array.from(new Set(candidateKeys.filter(Boolean)));
-  const result = await readFirstCbaRowsFromIndexedDB(uniqueKeys, {...options, immutableEvidence:true});
+  const result = options?.hazardScope
+    ? await readFirstArchitectureHazardSource(uniqueKeys,{...options.hazardScope,signal:options.signal})
+    : await readFirstCbaRowsFromIndexedDB(uniqueKeys, {...options, immutableEvidence:true});
+  if(!result.rows)result.rows=[];
   const foreignRow = result.rows.find(row => row?.lineage?.scope &&
     row.lineage.scope !== primaryKey && row.lineage.scope !== result.key);
   if (foreignRow) throw new Error("Saved architecture contains rows owned by another project or repository. Existing data and checkpoints were preserved.");
-  return { rows: result.rows, sourceKey: result.key || primaryKey, found: result.found };
+  return { ...result, rows: result.rows, sourceKey: result.key || primaryKey, found: result.found };
 }
 
 function codeArchitectureReviewRowsForRepo(project, repo, reviewItems = []) {
@@ -4342,6 +4351,7 @@ useEffect(() => {
 }, [activeCodeArchitectureProjectId]);
 
 useEffect(() => {
+  if (typeof isolateHazardArchitecture !== 'undefined' && isolateHazardArchitecture) {setCbaLoading(false);return;}
   if (!activeCodeArchitectureRowsKey) {
     setCbaLoading(false);
     setCbaLoadError("");
@@ -4423,7 +4433,7 @@ useEffect(() => {
   };
 // Reload only on scope changes. Review/metadata updates must not race publication.
 // eslint-disable-next-line react-hooks/exhaustive-deps
-}, [activeCodeArchitectureRowsKey, beginCbaLoad, adoptCbaTableData, cbaReloadRequest]);
+}, [activeCodeArchitectureRowsKey, beginCbaLoad, adoptCbaTableData, cbaReloadRequest, isolateHazardArchitecture]);
 
 function updateCodeArchitectureProject(projectId, updater) {
   setCodeArchitectureProjects((prev) =>
@@ -4880,15 +4890,10 @@ function filterCodeArchitectureReviewItemsForRepo(project, repo, items = results
   });
 }
 
-async function collectCodeArchitectureRepoAnalysis(project, repo) {
+async function collectCodeArchitectureRepoAnalysis(project, repo, {artifactKinds = [ARTIFACT_KINDS.SOFTWARE, ARTIFACT_KINDS.SYSTEM, ARTIFACT_KINDS.SUBSYSTEM, ARTIFACT_KINDS.DESIGN]} = {}) {
   const repoIds = codeArchitectureRepoIdentityCandidates(repo);
   const artifactRows = {};
-  await Promise.all([
-    ARTIFACT_KINDS.SOFTWARE,
-    ARTIFACT_KINDS.SYSTEM,
-    ARTIFACT_KINDS.SUBSYSTEM,
-    ARTIFACT_KINDS.DESIGN,
-  ].map(async (kind) => {
+  await Promise.all(artifactKinds.map(async (kind) => {
     for (const repoId of repoIds) {
       const rows = await loadArtifactRowsAsync(kind, project.id, repoId);
       if (rows.length) {
@@ -5235,7 +5240,8 @@ async function collectCodeArchitectureWorkbookRepoData(project, repo) {
     ? { rows: cbaTableData, sourceKey: primaryKey }
     : await readCodeArchitectureRowsForRepo(project, repo, primaryKey);
   const cbaRows = ensureCodeArchitectureTraceIds(readResult.rows || []);
-  const analysis = await collectCodeArchitectureRepoAnalysis(project, repo);
+  const artifactKinds = [ARTIFACT_KINDS.SOFTWARE, ARTIFACT_KINDS.SYSTEM, ARTIFACT_KINDS.SUBSYSTEM, ARTIFACT_KINDS.DESIGN].filter(kind=>codeArchitectureWorkbookExportSheets.includes('traceability') || codeArchitectureWorkbookExportSheets.includes(kind));
+  const analysis = await collectCodeArchitectureRepoAnalysis(project, repo, {artifactKinds});
   const artifactRows = analysis.artifactRows || {};
   const artifacts = {
     softwareRows: artifactRows[ARTIFACT_KINDS.SOFTWARE] || [],
@@ -5300,7 +5306,9 @@ async function exportCodeArchitectureWorkbook() {
         if (coverage.proposals.length) appendJsonSheet(XLSX, workbook, usedSheetNames, `${prefix} Review Proposals`, coverage.proposals);
       }
       if (codeArchitectureWorkbookExportSheets.includes("hazard")) {
-        appendJsonSheet(XLSX, workbook, usedSheetNames, `${prefix} Hazards`, hazardSummaryRowsForWorkbook(repoData.hazardRun));
+        if (repoData.hazardRun?.[PAGED_HAZARD]) {
+          await appendPagedHazardWorkbook(XLSX,workbook,repoData.hazardRun,{name:`${prefix} Hazards`,sheetName:name=>codeArchitectureSheetName(name,usedSheetNames),cellValue:codeArchitectureCellValue});
+        } else appendJsonSheet(XLSX, workbook, usedSheetNames, `${prefix} Hazards`, hazardSummaryRowsForWorkbook(repoData.hazardRun));
       }
       [
         ARTIFACT_KINDS.SOFTWARE,
@@ -7961,23 +7969,29 @@ useEffect(() => {
   }, []);
 
   const projectHazardScope = useProjectHazardScope({
+    onModeChange:setHazardArchitectureScopeMode,
+    onReload:retryCbaScopeRelease,
     project: activeCodeArchitectureProject,
     enabled: section === 'code-architecture' && codeArchitectureWorkspaceTab === 'safety' && hazardRemediationTab === 'hazard-analysis',
-    // Let the active-source owner finish hydration before a project scan can
-    // start a second read of the same potentially large architecture snapshot.
-    sourceReady: !cbaLoading && (cbaOwnedSnapshot.scope === activeCodeArchitectureRowsKey || Boolean(cbaLoadError)),
-    revision: cbaTableData,
-    loadSource: async (project, source, signal) => {
-      const key = codeArchitectureRowsKey(project.id, source.id);
-      await flushArchitectureWrites(key);
-      const rows = key === cbaOwnedSnapshot.scope && !cbaLoading && !cbaLoadError
-        ? cbaTableData
-        : (await readCodeArchitectureRowsForRepo(project, source, key, {signal, immutableEvidence:true})).rows;
-      const stored = JSON.parse(localStorage.getItem(codeArchitectureMetaKey(project.id, source.id)) || '{}') || {};
-      return {error:stored.functionalProcessingError ? `Complete Functional processing for ${source.repoName || source.name || 'this source'} before project analysis.` : '', id:source.id, label:source.repoName || source.name || source.repoId || source.id, rows,
-        repoMeta:{...codeSourceProvenance(source), owner:source.owner, repo:source.repo, repoName:source.repoName, repoUrl:source.repoUrl, repoPath:source.repoPath, branch:source.branch, commitSha:source.commitSha, analysisContext:source.analysisContext, repoId:source.repoId || normalizeRepoIdentity(source),
-          operationalContext:stored.operationalContext || source.operationalContext || '',
-          contextSources:stored.contextSources || source.contextSources || null}};
+    sourceReady: !cbaOwnedSnapshot.scope,
+    sourceError:cbaOwnedSnapshot.scope?cbaLoadError:'',
+    revision: cbaReloadRequest,
+    loadCatalog: async(project,source,signal)=>{
+      const key=codeArchitectureRowsKey(project.id,source.id);
+      const data=await readCodeArchitectureRowsForRepo(project,source,key,{signal,hazardScope:{catalogOnly:true}});
+      const stored=JSON.parse(localStorage.getItem(codeArchitectureMetaKey(project.id,source.id)) || '{}') || {};
+      return {...data,id:source.id,label:source.repoName || source.name || source.repoId || source.id,
+        repoMeta:{...codeSourceProvenance(source),owner:source.owner,repo:source.repo,repoName:source.repoName,repoUrl:source.repoUrl,repoPath:source.repoPath,branch:source.branch,commitSha:source.commitSha,analysisContext:source.analysisContext,repoId:source.repoId || normalizeRepoIdentity(source),operationalContext:stored.operationalContext || source.operationalContext || '',contextSources:stored.contextSources || source.contextSources || null},
+        error:data.error || (stored.functionalProcessingError?'Complete Functional processing for this source before project analysis.':'')};
+    },
+    loadSource: async(project,source,signal,{selectedKeys}={})=>{
+      const key=codeArchitectureRowsKey(project.id,source.id);
+      const localKeys=selectedKeys===undefined?undefined:new Set([...selectedKeys].flatMap(value=>{const [owner,key]=JSON.parse(value);return owner===source.id?[key]:[];}));
+      const data=await readCodeArchitectureRowsForRepo(project,source,key,{signal,hazardScope:{selectedKeys:localKeys}});
+      const stored=JSON.parse(localStorage.getItem(codeArchitectureMetaKey(project.id,source.id)) || '{}') || {};
+      return {...data,id:source.id,label:source.repoName || source.name || source.repoId || source.id,
+        repoMeta:{...codeSourceProvenance(source),owner:source.owner,repo:source.repo,repoName:source.repoName,repoUrl:source.repoUrl,repoPath:source.repoPath,branch:source.branch,commitSha:source.commitSha,analysisContext:source.analysisContext,repoId:source.repoId || normalizeRepoIdentity(source),operationalContext:stored.operationalContext || source.operationalContext || '',contextSources:stored.contextSources || source.contextSources || null},
+        error:data.error || (stored.functionalProcessingError?'Complete Functional processing for this source before project analysis.':'')};
     },
   });
   const projectHazardEnabled = projectHazardScope.mode !== 'legacy';
@@ -9797,8 +9811,26 @@ const handleGenerateAgentReport = async (customPromptOverride = null) => {
     setHighlightedCodeArchitectureHazardRowIndex(targetIndex);
   }, []);
 
+  const [pendingCodeArchitectureFunctionalTarget,setPendingCodeArchitectureFunctionalTarget]=useState(null);
+  useEffect(()=>{
+    const target=pendingCodeArchitectureFunctionalTarget;
+    if(!target)return;
+    if(target.scope!==activeCodeArchitectureRowsKey){setPendingCodeArchitectureFunctionalTarget(null);return;}
+    if(cbaOwnedSnapshot.scope!==target.scope || cbaLoading)return;
+    const index=functionalRowIndexForTraceValue(cbaTableData,target.identity);
+    if(index>=0)setHighlightedCodeArchitectureFunctionalRowIndex(index);
+    setPendingCodeArchitectureFunctionalTarget(null);
+  },[pendingCodeArchitectureFunctionalTarget,activeCodeArchitectureRowsKey,cbaOwnedSnapshot.scope,cbaLoading,cbaTableData]);
+
   const handleOpenCodeArchitectureFunctionalRow = useCallback((target) => {
     const identity = target && typeof target === "object" ? target.traceId || target.rowRef : "";
+    if(identity && !cbaTableData.length){
+      setPendingCodeArchitectureFunctionalTarget({identity:String(identity),scope:activeCodeArchitectureRowsKey});
+      setSection('code-architecture');setCodeArchitectureWorkspaceTab('architecture');
+      setCodeArchitectureFunctionalTableOpenKey(`open-${Date.now()}-${Math.random()}`);
+      codeArchitectureRowFocusScopeRef.current.functional=codeArchitectureScopeRef.current;
+      return;
+    }
     const targetIndex = identity
       ? functionalRowIndexForTraceValue(cbaTableData, String(identity))
       : Number(typeof target === "object" && target !== null ? target.rowIndex ?? target.sourceIndex : target);
@@ -9809,7 +9841,7 @@ const handleGenerateAgentReport = async (customPromptOverride = null) => {
     setCodeArchitectureFunctionalTableOpenKey(`open-${Date.now()}-${Math.random()}`);
     codeArchitectureRowFocusScopeRef.current.functional = codeArchitectureScopeRef.current;
     setHighlightedCodeArchitectureFunctionalRowIndex(targetIndex);
-  }, [cbaTableData]);
+  }, [cbaTableData,activeCodeArchitectureRowsKey]);
 
   const readCodeArchitectureRepoRows = useCallback((projectId, repoId) => (
     readCbaRowsFromIndexedDB(codeArchitectureRowsKey(projectId, repoId))
@@ -9868,7 +9900,7 @@ const handleGenerateAgentReport = async (customPromptOverride = null) => {
     }, 2600);
   }, []);
 
-  const handleOpenCodeArchitectureAssuranceTrace = useCallback(({ linkType, value, row }) => {
+  const handleOpenCodeArchitectureAssuranceTrace = useCallback(async ({ linkType, value, row }) => {
     if (linkType === "architecture-source") {
       const refs = Array.isArray(row?.sourceArchitectureRefs) ? row.sourceArchitectureRefs : [];
       const ref = refs.find((entry) => architectureLabelFromRef(entry) === value) || refs[0] || null;
@@ -9885,11 +9917,14 @@ const handleGenerateAgentReport = async (customPromptOverride = null) => {
       return;
     }
     if (linkType === "hazard-row") {
-      const rawTarget = String(value || "").trim();
-      const numeric = Number(rawTarget.replace(/^HZ-?/i, ""));
-      if (Number.isFinite(numeric) && numeric > 0) {
-        handleOpenCodeArchitectureHazardSummaryRow(numeric - 1);
-      }
+      const scope=codeArchitectureScopeRef.current;
+      try {
+        const target=await resolveHazardArtifactTrace({value,row,current:codeArchitectureHazardRunRef.current,projectId:activeCodeArchitectureProjectIdRef.current});
+        if(!target || scope!==codeArchitectureScopeRef.current)return;
+        codeArchitectureHazardRunRef.current=target.run;
+        setCodeArchitectureHazardRun(target.run);
+        handleOpenCodeArchitectureHazardSummaryRow(target.ordinal);
+      } catch(error) { if(scope===codeArchitectureScopeRef.current)window.alert(error.message); }
       return;
     }
     const kind = artifactKindForLinkType(linkType);
@@ -12127,15 +12162,13 @@ const handleGenerateAgentReport = async (customPromptOverride = null) => {
     if (workspaceType === "code-based-architecture") {
       if (String(projectId) !== String(activeCodeArchitectureProjectId)) return false;
       const snapshot=codeArchitectureHazardRunRef.current;
-      const summary = ensureHazardAnalysisRowIds(await readHazardReviewSummary(snapshot));
+      const match = await findHazardReviewRow(snapshot,sourceRowId);
       if(String(activeCodeArchitectureProjectIdRef.current)!==String(projectId) || codeArchitectureHazardRunRef.current!==snapshot)return false;
-      const indexes = indexVibeReviewHeaders(summary?.[0] || []);
-      const rowIndex = summary?.slice(1).findIndex((row) => String(row?.[indexes.rawRowId] || "").trim() === String(sourceRowId || "").trim()) + 1;
-      if (!Number.isInteger(rowIndex) || rowIndex <= 0) return false;
+      if (!match) return false;
       setSection("code-architecture");
       setCodeArchitectureWorkspaceTab("safety");
       setHazardRemediationTab("hazard-analysis");
-      handleOpenCodeArchitectureHazardSummaryRow(rowIndex - 1);
+      handleOpenCodeArchitectureHazardSummaryRow(match.ordinal);
       return true;
     }
     if (String(projectId) !== String(activeProjectId)) return false;
@@ -14865,7 +14898,7 @@ Rules:
   };
 
   useAutomaticStpaReview({run:codeArchitectureHazardRun,isRunning:isRunningCodeArchitectureHazard,
-    enabled:!projectHazardScope.blocked && !projectScenarioError && hazardRestoration.status==='loaded' && codeArchitectureHazardRun?.projectId===activeCodeArchitectureProjectId && !isCodeArchitectureHazardAnalysisStale({run:codeArchitectureHazardRun,cbaRows:projectScopedHazardRows,operationalContexts:codeArchitectureHazardContexts,organizationContext:getProjectOrganizationCalibration(activeCodeArchitectureProjectId).context}),
+    enabled:codeArchitectureHazardRun?.runState==='reviewing' && !projectHazardScope.blocked && !projectScenarioError && hazardRestoration.status==='loaded' && codeArchitectureHazardRun?.projectId===activeCodeArchitectureProjectId && (codeArchitectureHazardRun?.[PAGED_HAZARD]?.kind==='ordinal' || !isCodeArchitectureHazardAnalysisStale({run:codeArchitectureHazardRun,cbaRows:projectScopedHazardRows,operationalContexts:codeArchitectureHazardContexts,organizationContext:getProjectOrganizationCalibration(activeCodeArchitectureProjectId).context})),
     onContinue:()=>handleRunCodeArchitectureHazardAnalysis(codeArchitectureHazardRun.hazardMethod)});
 
   const handleClearCodeArchitectureHazardContents = async () => {
@@ -15357,7 +15390,7 @@ useEffect(() => {
   if (!activeCodeArchitectureProjectId || !hazardLoadRepoId) return undefined;
   let cancelled = false;
   readCodeHazardReset({ projectId: activeCodeArchitectureProjectId, repoId: hazardLoadRepoId }).then(snapshot => {
-    if (!cancelled && snapshot && !snapshot.restoredRevisions) setCodeHazardResetStatus({ kind: 'cleared', canUndo: true });
+    if (!cancelled && snapshot && !snapshot.restoredRevisions && !snapshot.restored) setCodeHazardResetStatus({ kind: 'cleared', canUndo: true });
   }).catch(() => {});
   return () => { cancelled = true; };
 }, [activeCodeArchitectureProjectId, hazardLoadRepoId]);
@@ -15676,7 +15709,7 @@ const reviewCenterProjects = useMemo(() => ([
 ]), [projects, codeArchitectureProjects]);
 
 const hazardSummaryRowCount = useCallback((run) => (
-  Array.isArray(run?.generatedSheets?.Summary)
+  run?.__xhandlePagedHazard?.kind === 'ordinal' ? run.__xhandlePagedHazard.total : Array.isArray(run?.generatedSheets?.Summary)
     ? Math.max(0, run.generatedSheets.Summary.length - 1)
     : 0
 ), []);
@@ -15717,6 +15750,7 @@ const analysisCountsForRepo = useCallback(async ({ project, repo }) => {
     ARTIFACT_KINDS.DESIGN,
   ].map(async (kind) => {
     const counts = await Promise.all(repoIds.map(async (repoId) => {
+      if(projectId && repoId){const {latestBoundedArtifact}=await import('./features/code-architecture-assurance/boundedSoftwareRequirements');const paged=await latestBoundedArtifact(kind,projectId,repoId);if(paged)return paged.committed;}
       const rows = projectId && repoId ? await loadArtifactRowsAsync(kind, projectId, repoId) : [];
       return Array.isArray(rows) ? rows.length : 0;
     }));
@@ -17987,7 +18021,7 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
     {activeCodeArchitectureProject && (
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden pb-3">
         <div className="mb-2 flex shrink-0 items-start justify-end gap-2 border-b border-slate-200 pb-1.5">
-          {!cbaLoading && activeCodeArchitectureRepo && cbaTableData.length > 0 && (
+          {!cbaLoading && activeCodeArchitectureRepo && (cbaTableData.length > 0 || isolateHazardArchitecture) && (
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -18128,7 +18162,7 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
           scope={activeCodeArchitectureRowsKey}
           loading={cbaLoading}
           failure={codeArchitectureRunFailure?.scope === activeCodeArchitectureRowsKey ? codeArchitectureRunFailure.message : ''}
-          hasPublishedRows={cbaTableData.length > 0}
+          hasPublishedRows={cbaTableData.length > 0 || (isolateHazardArchitecture && activeCodeArchitectureUnavailableRowCount > 0)}
           onResume={(checkpoint) => handleBaselineRepo({ projectId: activeCodeArchitectureProject.id, repoConfig: activeCodeArchitectureRepo, publicationCheckpointKey: checkpoint.publicationReady ? checkpoint.key : undefined, resumeCheckpointKey: checkpoint.publicationReady ? undefined : checkpoint.key })}
         />}
 
@@ -18160,7 +18194,7 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
                   </button>
 	            </div>
 	          )
-          : cbaTableData.length > 0 ? (
+          : (cbaTableData.length > 0 || isolateHazardArchitecture) ? (
           <div className="flex min-h-0 flex-1 flex-col gap-2">
             {/* Each tab owns its loading UI. Background hazard reads only surface
                 actionable failures here; loading and upgrades belong to Hazards. */}
@@ -18450,11 +18484,15 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
                       projectId={activeCodeArchitectureProject.id}
                       cbaRows={cbaTableData}
                       selectedElement={selectedCbaElement}
+                      hazardSourceRows={projectScopedHazardRows}
+                      operationalContexts={codeArchitectureHazardContexts}
+                      organizationContext={currentCbaOrganizationContext}
+                      onOpenSavedHazardTrace={handleOpenCodeArchitectureAssuranceTrace}
                       hazardSummarySheet={codeArchitectureHazardRun?.generatedSheets?.Summary}
                       codeArchitectureHazardAnalysis={codeArchitectureHazardRun}
                       hazardAnalysisReady={Boolean(codeArchitectureHazardRun) || hazardRestoration.status === 'empty'}
                       isCodeArchitectureHazardAnalysisStale={
-                        codeArchitectureHazardRun
+                        codeArchitectureHazardRun && codeArchitectureHazardRun?.[PAGED_HAZARD]?.kind !== 'ordinal'
                           ? isCodeArchitectureHazardAnalysisStale({ run: codeArchitectureHazardRun, cbaRows: projectScopedHazardRows, organizationContext: currentCbaOrganizationContext })
                           : false
                       }
@@ -22266,7 +22304,7 @@ const updateRiskInProject = async (projectId, predicate) => {
                 <fieldset disabled={isExportingCodeArchitectureProject} className="mb-4 rounded border p-3 text-sm">
                   <legend className="px-1 font-medium">Include in export</legend>
                   <label className="block"><input type="checkbox" checked disabled /> Architecture decomposition (required)</label>
-                  {Object.entries({'hazard':'Hazard analysis','software-requirements':'Software requirements','system-requirements':'System requirements','subsystem-requirements':'Subsystem requirements','design-elements':'Design'}).map(([key,label]) => (
+                  {Object.entries({'hazard':'Hazard analysis','software-requirements':'Software requirements','system-requirements':'System requirements','subsystem-requirements':'Subsystem requirements','design-elements':'Design','safety-findings':'Paged safety findings'}).map(([key,label]) => (
                     <label key={key} className="block"><input type="checkbox" checked={codeArchitectureExportCategories.includes(key)} onChange={event => {
                       setCodeArchitectureExportCategories(current => event.target.checked ? [...current,key] : current.filter(value => value !== key));
                       setCodeArchitectureArchiveDownload(null); setCodeArchitectureProjectExportMsg('');

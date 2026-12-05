@@ -18,16 +18,17 @@ export async function prepareProjectHazardSources(sources, {signal, selectedKeys
   for await (const source of sources) {
     check(signal);
     const evidenceMeta = Object.fromEntries(Object.entries(source.repoMeta).filter(([key]) => !['analysisContext','operationalContext','contextSources'].includes(key)));
-    const ready = functionalModelIsReady(source.rows);
+    const ready = source.preparedFunctional || functionalModelIsReady(source.rows);
     if (source.error || (!ready && source.rows.some(row => row.functionalAbstraction))) {
       issues.push({sourceId:source.id, message:source.error || `Update the Functional model for ${source.label} before analyzing this source.`});
     }
-    const projected = ready ? buildFunctionalModelRows(source.rows) : source.rows;
+    const projected = source.preparedFunctional ? source.rows : ready ? buildFunctionalModelRows(source.rows) : source.rows;
     summaries.push({id:source.id,label:source.label,rowCount:source.rows.length});
     contexts.push({id:source.id,label:source.label,repoMeta:source.repoMeta});
     for (let index = 0; index < projected.length; index++) {
       check(signal);
       const original = projected[index];
+      const originalIndex=source.sourceIndices?.[index] ?? index;
       const scopes = architectureRowScopes(original).map(scope => ({...scope, key:qualify(source.id, scope.key)}));
       for (const scope of scopes) {
         const existing = groups.get(scope.key);
@@ -39,11 +40,11 @@ export async function prepareProjectHazardSources(sources, {signal, selectedKeys
         continue;
       }
       if (!ready) functional = false;
-      const row = {...original, rowRef:qualify(source.id, original.rowRef ?? index + 1),
-        traceId:qualify(source.id, original.traceId || index + 1),
+      const row = {...original, rowRef:qualify(source.id, original.rowRef ?? originalIndex + 1),
+        traceId:qualify(source.id, original.traceId || originalIndex + 1),
         projectHazardSource:{id:source.id, functional:ready, repoMeta:evidenceMeta, traceId:original.traceId, rowRef:original.rowRef, scopes:scopes.map(scope => scope.key)}};
       for (const side of ['from','to']) row[`${side}NodeId`] = qualify(source.id, original[`${side}NodeId`] || JSON.stringify([original[`${side}File`], original[side]]));
-      row.edgeId = qualify(source.id, original.edgeId || original.traceId || index + 1);
+      row.edgeId = qualify(source.id, original.edgeId || original.traceId || originalIndex + 1);
       rows.push(row);
       if ((index + 1) % 1024 === 0) await new Promise(resolve => setTimeout(resolve, 0));
     }

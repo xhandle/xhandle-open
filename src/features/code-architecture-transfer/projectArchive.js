@@ -1,3 +1,5 @@
+import {ordinalProjectDigest} from './ordinalArchiveIntegrity';
+import { openDB, deleteDB } from 'idb';
 import { upgradeWorkspaceGraphSchema } from '../workspace-graph/workspaceGraphDb';
 import { WORKSPACE_GRAPH_DB_VERSION } from '../workspace-graph/workspaceGraphTypes';
 import {prepareHazardTableIndex} from '../code-architecture-hazard-analysis/prepareHazardTableIndex';
@@ -22,11 +24,13 @@ import { codeSourceIndexPrefix } from '../code-architecture-context/codeSourceId
 export const PROJECT_ARCHIVE_TYPE = 'xhandle-code-architecture-archive';
 const PROJECTS = 'xhandle.codeArchitectureProjects';
 // Only these application databases can be written by an archive.
-const DATABASES = ['xhandle', 'xhandle-code-architecture-assurance', 'xhandle-code-architecture-hazard-analysis',
+const DATABASES = ['xhandle-bounded-engineering-artifacts','xhandle-hazard-ordinal-results', 'xhandle', 'xhandle-code-architecture-assurance', 'xhandle-code-architecture-hazard-analysis',
   'xhandle-safety-remediation', 'xhandle-results-review', 'xhandle-workspace-graph', 'TraceabilityDB',
   'TraceabilityMeta', 'BaselinesDB', 'SafetyCaseEvidenceDB', 'xhandle-project-reports', 'xhandle-recovery'];
 // Fixed-version application openers must never be upgraded by archive metadata.
 const SUPPORTED_VERSIONS = {
+  'xhandle-bounded-engineering-artifacts':5,
+  'xhandle-hazard-ordinal-results':5,
   xhandle: 4, 'xhandle-code-architecture-assurance': 1,
   'xhandle-code-architecture-hazard-analysis': HAZARD_DB_VERSION, 'xhandle-safety-remediation': 2,
   'xhandle-results-review': 1, 'xhandle-workspace-graph': WORKSPACE_GRAPH_DB_VERSION, TraceabilityDB: 7,
@@ -230,6 +234,8 @@ async function writeProjectArchive(project, {signal,onProgress=()=>{},sink,categ
     category=name;
     if (!db) continue;
     try {
+      const ordinalOptions={signal,name,ordinalPrefix:name==='xhandle-bounded-engineering-artifacts'?'AR-':'HA-'};
+      const ordinalSnapshot=['xhandle-hazard-ordinal-results','xhandle-bounded-engineering-artifacts'].includes(name)?await ordinalProjectDigest(project.id,ordinalOptions):null;
       // Include the complete schema even for empty stores so existing app openers
       // never encounter a partially initialized database on the destination.
       const stores=Array.from(db.objectStoreNames).sort((a,b)=>storeOrder(a)-storeOrder(b));
@@ -249,6 +255,16 @@ async function writeProjectArchive(project, {signal,onProgress=()=>{},sink,categ
         await visitRecords(db,store,scope,signal,async ({key,value}) => {
         check(signal);
         if(hazardDB && ['runMetadata',HAZARD_STAGING].includes(store))return;
+        if(['xhandle-hazard-ordinal-results','xhandle-bounded-engineering-artifacts'].includes(name)){
+          // Early ordinal records have no duplicated project ID. Resolve their
+          // owner one manifest at a time; never collect all run/page identities.
+          const runId=store==='runs'?value.id:value.runId || value.sourceRunId;
+          const owner=store==='runs'?value:runId?await db.get('runs',runId):null;
+          const ownerProject=owner?.metadata.projectId ?? (['ownership','heads'].includes(store)?value.projectId:undefined);
+          if(ownerProject==null || String(ownerProject)!==String(project.id))return;
+          if(name==='xhandle-bounded-engineering-artifacts' && !selected.includes(owner?.metadata.kind))return;
+          value={...value,projectId:ownerProject};
+        }
         if(!scope.owns(name,store,key,value))return;
         if(name==='xhandle-code-architecture-assurance' && value.chunked){
           const keys=value.chunkKeys;
@@ -291,6 +307,7 @@ async function writeProjectArchive(project, {signal,onProgress=()=>{},sink,categ
         await append({kind:'record',...reference,value});
       }
       pendingParts=[];
+      if(ordinalSnapshot!==null && ordinalSnapshot!==await ordinalProjectDigest(project.id,ordinalOptions))throw new Error('Saved STPA results changed during export. Retry with the saved results.');
     } finally {db.close();}
   }
   category='analysis context and saved results';
@@ -355,7 +372,11 @@ async function visitArchive(file, visit, signal, onReadProgress=()=>{}) {
   let bytes=0, lastPercent=-1;
   const chunkIntegrity=createChunkIntegrityCheck(), hazardIntegrity=createHazardChunkIntegrityCheck();
   const integrity={add:entry=>{chunkIntegrity.add(entry);hazardIntegrity.add(entry);},finish:()=>{chunkIntegrity.finish();hazardIntegrity.finish();}};
-  let header,scope,end=false,count=0, assembling=null; const hash=sha256(), schemas=new Map(), seen=new Set();
+  let header,scope,end=false,count=0, assembling=null; const hash=sha256(), schemas=new Map();
+  // Duplicate detection belongs on disk, including archives with millions of edits.
+  const scratchName=`xhandle-archive-validation-${crypto.randomUUID()}`;
+  const seen=await openDB(scratchName,1,{upgrade(db){db.createObjectStore('identities');}});
+  try {
   await readArchiveLines(file, async ({line,physicalBytes}) => {
     check(signal); bytes = physicalBytes;
     if (end) throw new Error('Unexpected data after archive checksum.');
@@ -413,8 +434,10 @@ async function visitArchive(file, visit, signal, onReadProgress=()=>{}) {
       if (!rows.every(row=>currentScope.owns('xhandle-safety-remediation','',null,row))) throw new Error('Unrelated fallback records.');
     } else throw new Error('Unknown archive record.');
     const identity=entry.kind==='record' ? JSON.stringify([entry.db,entry.store,entry.key]) : ['local','fallback'].includes(entry.kind) ? entry.key : null;
-    if (identity && seen.has(identity)) throw new Error('Duplicate archive record.');
-    if (identity) seen.add(identity);
+    if (identity) {
+      try { await seen.add('identities',true,identity); }
+      catch(error) { if(error?.name==='ConstraintError')throw new Error('Duplicate archive record.');throw error; }
+    }
     integrity.add(entry);
     if (!framed) { hash.update(line); count++; }
     await visit(entry,header,schemas);
@@ -423,6 +446,7 @@ async function visitArchive(file, visit, signal, onReadProgress=()=>{}) {
   if (!end || assembling) throw new Error('Incomplete project archive.');
   integrity.finish();
   return header;
+  } finally { seen.close();await deleteDB(scratchName); }
 }
 function portableRecordForComparison(entry, value) {
   if (value === undefined || entry.db !== HAZARD_DB) return value;
@@ -436,7 +460,13 @@ function portableRecordForComparison(entry, value) {
 }
 
 export async function importProjectArchive(file, {signal,onProgress=()=>{}} = {}) {
-  const opened=new Map(), preflight=new Map(), journal=[], localJournal=[];
+  const opened=new Map(), preflight=new Map(), localJournal=[];
+  const journalName=`xhandle-archive-rollback-${crypto.randomUUID()}`;
+  const journal=await openDB(journalName,1,{upgrade(db){db.createObjectStore('writes',{autoIncrement:true});}});
+  const remember=async(db,store,key)=>{
+    try{await journal.add('writes',[db.name,store,key]);}
+    catch(error){await db.delete(store,key);throw error;}
+  };
   let writing='project storage';
   const storageOptions={signal,onProgress};
   const hazardIds=new Set(), importedMetadata=new Set();
@@ -516,9 +546,9 @@ export async function importProjectArchive(file, {signal,onProgress=()=>{}} = {}
         if (recordStore.keyPath===null) await recordStore.add(entry.value,entry.key); else await recordStore.add(entry.value);
         if(deriveMetadata)await tx.objectStore('runMetadata').add(hazardMetadata(entry.value));
         await tx.done;
-        journal.push([db,entry.store,entry.key]);
+        await remember(db,entry.store,entry.key);
         if(entry.db===HAZARD_DB && entry.store==='runMetadata')importedMetadata.add(entry.key);
-        if(deriveMetadata){journal.push([db,'runMetadata',entry.key]);importedMetadata.add(entry.key);}
+        if(deriveMetadata){await remember(db,'runMetadata',entry.key);importedMetadata.add(entry.key);}
       } else if (entry.kind==='local' || entry.kind==='fallback') {
         const before=localStorage.getItem(entry.key); localJournal.push([entry.key,before]);
         writing=`localStorage ${entry.key.startsWith('cbaMeta:') ? 'architecture metadata' : 'project settings'}`;
@@ -541,7 +571,7 @@ export async function importProjectArchive(file, {signal,onProgress=()=>{}} = {}
         const expected=hazardMetadata(run),current=await metaStore.get(id);
         if(current && JSON.stringify(hazardMetadata(current))!==JSON.stringify(expected) && !importedMetadata.has(id))throw new Error('Destination has conflicting hazard metadata.');
         if(!current || importedMetadata.has(id))await metaStore.put({...expected, storageRevision: newHazardStorageRevision()});
-        await tx.done;if(!current)journal.push([db,'runMetadata',id]);
+        await tx.done;if(!current)await remember(db,'runMetadata',id);
       }catch(error){try{tx.abort();}catch{}await tx.done.catch(()=>{});throw error;}
     }
     // Prepare random-access table ranges before exposing the imported project.
@@ -550,6 +580,8 @@ export async function importProjectArchive(file, {signal,onProgress=()=>{}} = {}
       onProgress('Preparing imported hazard tables for fast opening…');
       await prepareHazardTableIndex(opened.get(HAZARD_DB),id,{signal,onProgress:({completed,total})=>onProgress(`Preparing imported hazard tables (${Math.floor(completed*100/total)}%)…`)});
     }
+    if(opened.has('xhandle-bounded-engineering-artifacts'))await ordinalProjectDigest(header.project.id,{signal,validate:true,onProgress,name:'xhandle-bounded-engineering-artifacts',ordinalPrefix:'AR-'});
+    if(opened.has('xhandle-hazard-ordinal-results'))await ordinalProjectDigest(header.project.id,{signal,validate:true,onProgress});
     check(signal);assertNew(header.project);
     const projects=JSON.parse(localStorage.getItem(PROJECTS)||'[]');
     const project=portableProject(header.project);
@@ -560,11 +592,16 @@ export async function importProjectArchive(file, {signal,onProgress=()=>{}} = {}
     return project;
   } catch(error) {
     const failures=[];
-    for (const [db,store,key] of journal.reverse()) try {await db.delete(store,key);} catch(e){failures.push(e);}
+    let previous;
+    for(;;){
+      const tx=journal.transaction('writes'),cursor=await tx.store.openCursor(previous?IDBKeyRange.upperBound(previous,true):undefined,'prev');
+      const entry=cursor?.value;previous=cursor?.key;await tx.done;if(!entry)break;
+      const [name,store,key]=entry;try{await opened.get(name).delete(store,key);}catch(e){if(failures.length<10)failures.push(e);}
+    }
     for (const [key,value] of localJournal.reverse()) try {if(value===null)localStorage.removeItem(key);else localStorage.setItem(key,value);}catch(e){failures.push(e);}
     const message=error?.name==='QuotaExceededError' ? `Browser storage quota exceeded while saving ${writing}. The compressed download size is smaller than the restored data. Existing projects were not removed.` : error.message;
     if(failures.length) throw new Error(`${message} Cleanup was incomplete; keep the export file and contact support before retrying.`);
     if(error?.name==='QuotaExceededError')throw new Error(`${message} This import was rolled back.`);
     throw error;
-  } finally { for(const db of opened.values())db.close(); for(const db of preflight.values())db?.close(); }
+  } finally { for(const db of opened.values())db.close(); for(const db of preflight.values())db?.close();journal.close();await deleteDB(journalName); }
 }

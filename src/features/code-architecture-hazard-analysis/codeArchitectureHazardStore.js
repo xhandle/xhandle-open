@@ -1,3 +1,6 @@
+import {legacyVisibleAfterOrdinalReset} from './boundedHazardRunAdapter';
+import {assertBoundedHazardsIdle} from './boundedHazardActivity';
+import {isOrdinalHazard,readOrdinalRun,latestOrdinalRun,listOrdinalRuns,deleteOrdinalRuns} from './boundedHazardRunAdapter';
 import {beginDiagnosticOperation} from '../../lib/diagnosticOperations';
 import {sha256} from 'hash.js';
 import {hazardChunkKey,hazardChunkDigest,validateHazardDescriptor} from './hazardRunChunks';
@@ -129,7 +132,9 @@ export async function getCodeArchitectureHazardRuns(filters = {}) {
     else { for(const meta of await matchingMetadata(db,filters)){const run=await hydrateHazardRun(db,await db.get(STORE_NAME,meta.id));if(run)saved.push(run);} }
   }catch(error){if(!memory.length)throw error;}finally{db?.close();}
   const completeMemory=await Promise.all(memory.map(run=>resolveCodeArchitectureHazardRun(run)));
-  return [...new Map([...saved,...completeMemory].map(run=>[run.id,run])).values()].sort(newestFirst);
+  const ordinal=await listOrdinalRuns(filters);
+  const visible=[];for(const run of [...saved,...completeMemory])if(await legacyVisibleAfterOrdinalReset(run))visible.push(run);
+  return [...new Map([...visible,...ordinal].map(run=>[run.id,run])).values()].sort(newestFirst);
 }
 
 const checkRead = signal => { if(signal?.aborted) throw new DOMException('Hazard loading cancelled.', 'AbortError'); };
@@ -140,6 +145,14 @@ async function requireUpgradeableSource(db, root, options) {
   if (found !== payload.count) throw incompleteHazardSource(root.id, { found, expected: payload.count });
 }
 export async function getLatestCodeArchitectureHazardRun(filters = {}, options = {}) {
+  if(!options.skipOrdinal && typeof indexedDB!=='undefined'){
+    const [ordinal,savedLegacy]=await Promise.all([latestOrdinalRun(filters),getLatestCodeArchitectureHazardRun(filters,{...options,skipOrdinal:true})]);
+    const legacy=await legacyVisibleAfterOrdinalReset(savedLegacy)?savedLegacy:null;
+    if(!ordinal)return legacy;
+    if(!legacy)return ordinal;
+    if(ordinal.runState==='incomplete' && legacy.runState!=='incomplete' && newestFirst(ordinal,legacy)<=0)return {...legacy,pendingAttempt:ordinal};
+    return newestFirst(ordinal,legacy)<=0?ordinal:legacy;
+  }
   const {signal}=options;
   checkRead(signal);
   const memory=memoryMatches(filters)[0];
@@ -223,6 +236,8 @@ export async function getLatestCodeArchitectureHazardRun(filters = {}, options =
 export async function getCodeArchitectureHazardRunById(id, options = {}) {
   checkRead(options.signal);
   if (!id) return null;
+  if(String(id).startsWith('hazard-ordinal-')){const ordinal=await readOrdinalRun(id);if(ordinal)return ordinal;}
+  if(options.paged && !options.committedOnly)return getLatestCodeArchitectureHazardRun({id},{...options,skipOrdinal:true});
   if(!options.committedOnly && unsavedRuns.has(id))return resolveCodeArchitectureHazardRun(unsavedRuns.get(id),options);
   const db = await openCodeArchitectureHazardDB(options);
   try {
@@ -240,6 +255,7 @@ export async function getCodeArchitectureHazardRunById(id, options = {}) {
 // Working sets remain editable, but cannot overwrite deferred source data.
 // Resolve automatically for actions that need evidence or continuation inputs.
 export async function resolveCodeArchitectureHazardRun(run, options={}) {
+  if(isOrdinalHazard(run))return readOrdinalRun(run.id);
   if(run?.[PAGED_HAZARD]){
     const descriptor=run[PAGED_HAZARD],db=await openCodeArchitectureHazardDB(options);
     try{
@@ -285,6 +301,7 @@ function publishSaveState(run) {
 }
 const transientSaveError = error => ['AbortError', 'TransactionInactiveError', 'InvalidStateError', 'UnknownError'].includes(error?.name);
 export async function saveCodeArchitectureHazardRun(run, { notify = true, onSaveState = () => {} } = {}) {
+  if(isOrdinalHazard(run))throw Error('Paged hazard edits must use the transactional row editor; the complete run is never rewritten.');
   if (cleaningHazardScopes.has(hazardStorageScope(run?.projectId,run?.repoId))) throw new Error('Hazard cleanup is in progress. Retry saving later.');
 
   if(run?.[PAGED_HAZARD])throw new Error('Resolve the saved analysis before editing it. A paged table descriptor cannot be saved.');
@@ -396,13 +413,14 @@ export async function saveCodeArchitectureHazardRun(run, { notify = true, onSave
 export async function deleteCodeArchitectureHazardRuns(filters = {}) {
   revokeHazardSaveAttempts(filters);
   for(const run of memoryMatches(filters)){saveEpochs.set(run.id,(saveEpochs.get(run.id) || 0)+1);saveOwners.delete(run.id);unsavedRuns.delete(run.id);}
+  const ordinalDeleted=await deleteOrdinalRuns(filters);
   const db = await openCodeArchitectureHazardDB();
   if (!db) {
     const rows = loadFallbackState().hazardAnalysisRuns;
     const next = rows.filter(run => !matchesFilters(run, filters));
     saveFallbackState({hazardAnalysisRuns: next});
     emitChanged({...filters, storeName: STORE_NAME});
-    return rows.length - next.length;
+    return ordinalDeleted + rows.length - next.length;
   }
   const tx = db.transaction([STORE_NAME, META_STORE, CHECKPOINT_STORE, HAZARD_CHUNKS, HAZARD_STAGING, HAZARD_RESET_SNAPSHOTS, HAZARD_RESET_ENTRIES], 'readwrite');
   let count = 0;
@@ -444,7 +462,7 @@ export async function deleteCodeArchitectureHazardRuns(filters = {}) {
   await tx.done;
   await deleteWorkingSets(deletedRunIds).catch(()=>{});
   emitChanged({...filters, storeName: STORE_NAME});
-  return count;
+  return count+ordinalDeleted;
 }
 
 export const codeArchitectureHazardStore = {
@@ -458,10 +476,12 @@ export const codeArchitectureHazardStore = {
 export { DB_NAME as CODE_ARCHITECTURE_HAZARD_DB_NAME, STORE_NAME as CODE_ARCHITECTURE_HAZARD_STORE_NAME };
 
 export function assertProjectHazardsSaved(projectId) {
+  assertBoundedHazardsIdle(projectId);
   if (memoryMatches({projectId}).length) throw new Error('Some hazard results have not been saved. Retry saving before exporting this project.');
 }
 
 export async function saveHazardsBeforeUpdate() {
+  assertBoundedHazardsIdle();
   while (saveQueues.size) await Promise.allSettled([...saveQueues.values()]);
   for (const run of [...unsavedRuns.values()]) {
     const complete = await resolveCodeArchitectureHazardRun(run);

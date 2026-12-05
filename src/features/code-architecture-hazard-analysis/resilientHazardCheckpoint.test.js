@@ -1,3 +1,6 @@
+// Storage timing tests control only storage/retry timers. Real task yielding
+// and cancellation during hashing are exercised in hazardJson.test.js.
+jest.mock('./hazardTaskYield',()=>({createHazardTaskYield:()=>async()=>{}}));
 import {resilientHazardCheckpoint} from './resilientHazardCheckpoint';
 const tick=async()=>{for(let i=0;i<20;i++)await Promise.resolve();};
 beforeEach(()=>jest.useFakeTimers());

@@ -10,12 +10,13 @@ const power31 = length => {
  while(length>0){if(length%2)result=Math.imul(result,base);base=Math.imul(base,base);length=Math.floor(length/2);}
  return result;
 };
-export function stableSnapshotHash(value) {
+export function* stableSnapshotHashSteps(value) {
  let hash=0,length=0;
  const emit=text=>{length+=text.length;for(let i=0;i<text.length;i++)hash=((hash<<5)-hash+text.charCodeAt(i))|0;};
- const string=value=>{
+ const string=function*(value){
   emit('"');
   for(let i=0;i<value.length;i++){
+   if(i % 4096 === 0)yield;
    const code=value.charCodeAt(i);
    if(code===34)emit('\\"');
    else if(code===92)emit('\\\\');
@@ -29,14 +30,15 @@ export function stableSnapshotHash(value) {
   }
   emit('"');
  };
- const walk=value=>{
-  if(value==null){string('');return true;}
-  if(typeof value==='string'){string(value);return true;}
+ const walk=function*(value){
+  if(value==null){yield* string('');return true;}
+  if(typeof value==='string'){yield* string(value);return true;}
   const object=typeof value==='object';
   if(object&&immutableSegments.has(value)){
    const segment=immutableSegments.get(value);
    hash=(Math.imul(hash,segment.power)+segment.hash)|0;length+=segment.length;return true;
   }
+  yield;
   const startHash=hash,startLength=length;
   let immutable=object&&Object.isFrozen(value);
   if(Array.isArray(value)){
@@ -44,7 +46,7 @@ export function stableSnapshotHash(value) {
     if(i)emit(',');
     if(immutable){const descriptor=Object.getOwnPropertyDescriptor(value,String(i));if(!descriptor||!Object.prototype.hasOwnProperty.call(descriptor,'value'))immutable=false;}
     if(!(i in value) || typeof value[i]==='function' || typeof value[i]==='symbol')emit('null');
-    else if(!walk(value[i]))immutable=false;
+    else if(!(yield* walk(value[i])))immutable=false;
    }emit(']');
   }else if(object){
    // JSON enumerates integer keys numerically even after stableValue sorts keys.
@@ -53,7 +55,7 @@ export function stableSnapshotHash(value) {
    for(const key of keys){
     if(immutable){const descriptor=Object.getOwnPropertyDescriptor(value,key);if(!descriptor||!Object.prototype.hasOwnProperty.call(descriptor,'value'))immutable=false;}
     if(typeof value[key]==='function' || typeof value[key]==='symbol')continue;
-    if(!first)emit(',');first=false;string(key);emit(':');if(!walk(value[key]))immutable=false;
+    if(!first)emit(',');first=false;yield* string(key);emit(':');if(!(yield* walk(value[key])))immutable=false;
    }emit('}');
   }else{
    emit(JSON.stringify(value));return true;
@@ -61,5 +63,11 @@ export function stableSnapshotHash(value) {
   if(immutable){const segmentLength=length-startLength,power=power31(segmentLength);immutableSegments.set(value,{length:segmentLength,power,hash:(hash-Math.imul(startHash,power))|0});}
   return immutable;
  };
- walk(value);return hash;
+ yield* walk(value);return hash;
+}
+
+export function stableSnapshotHash(value) {
+ const work=stableSnapshotHashSteps(value);let step;
+ do {step=work.next();} while(!step.done);
+ return step.value;
 }

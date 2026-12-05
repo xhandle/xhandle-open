@@ -230,6 +230,7 @@ async function check(name, work) {
     await page.reload();await page.getByRole('button',{name:'Memory validation architecture',exact:true}).first().click();
     await page.getByRole('button',{name:'CSU',exact:true}).waitFor();
     await page.getByRole('button',{name:'CSU',exact:true}).click();
+    await page.getByRole('button',{name:/^Open CSCI /}).first().click();
     await page.locator('.react-flow__node').first().waitFor();
     await page.getByRole('button',{name:'CSC',exact:true}).click();await page.locator('.react-flow__node').first().waitFor();
     // Controlled analyst change uses the production storage API; UI navigation

@@ -62,8 +62,8 @@ async function closeDialog() {const dialog=page.getByRole('dialog');await dialog
     await diagram.locator('.react-flow__controls-fitview').click();
   });
   await step('Code architecture switches CSU, CSC, CSCI, Subsystem and Functional abstractions',async()=>{
-    await project('CBA performance fixture','Code-Based Architecture');await page.locator('.react-flow__node-bidirectional').first().waitFor();
-    for(const level of ['CSC','CSCI','Subsystem','Functional','CSU']){await page.getByRole('button',{name:level,exact:true}).click();await page.locator('.react-flow__node').first().waitFor();}
+    await project('CBA performance fixture','Code-Based Architecture');await page.getByRole('button',{name:/^Open CSCI /}).first().click();await page.locator('.react-flow__node-bidirectional').first().waitFor();
+    for(const level of ['CSC','CSCI','Subsystem','Functional','CSU']){await page.getByRole('button',{name:level,exact:true}).click();const picker=page.getByRole('button',{name:/^Open CSCI /}).first();if(await picker.isVisible())await picker.click();await page.locator('.react-flow__node').first().waitFor();}
   });
   await step('All code requirements, design and traceability tabs render their persisted artifacts',async()=>{
     for(const [name,id]of [['Software Requirements','SWR-0'],['System Requirements','SYS-0'],['Subsystem Requirements','SUB-0'],['System / Subsystem Design','DES-0'],['Traceability Matrix','TRACE-']]){
@@ -73,6 +73,7 @@ async function closeDialog() {const dialog=page.getByRole('dialog');await dialog
   await step('Large saved code hazard analysis loads, virtualizes rows, scrolls and survives tab reentry',async()=>{
     for(let cycle=0;cycle<3;cycle++){
       await page.getByRole('button',{name:'Hazard & Remediation',exact:true}).click();const subtab=page.getByRole('button',{name:'Code Architecture Hazard Analysis',exact:true});if(await subtab.isVisible())await subtab.click();
+      if(cycle===0){await page.getByRole('button',{name:'Choose CSCIs',exact:true}).click();const picker=page.getByRole('dialog',{name:'Choose CSCIs',exact:true});await picker.getByRole('button',{name:'Current source',exact:true}).click();await picker.getByRole('button',{name:'Apply scope',exact:true}).click();}
       await page.locator('tbody td').first().waitFor();assert(await page.locator('tbody tr').count()<500,'The 8,000-row source must not mount all rows');
       const body=page.locator('tbody').first();await body.evaluate(node=>{for(let e=node.parentElement;e;e=e.parentElement)if(/auto|scroll/.test(getComputedStyle(e).overflowY)&&e.scrollHeight>e.clientHeight){e.scrollTop=e.scrollHeight/2;return;}});
       if(themeAudit&&cycle===0)await themeSnapshot('Saved code hazard analysis table');
@@ -100,7 +101,7 @@ async function closeDialog() {const dialog=page.getByRole('dialog');await dialog
     const handle=page.getByRole('separator',{name:'Resize Hazard column',exact:true});const box=await handle.boundingBox();assert(box);await page.mouse.move(box.x+box.width/2,box.y+10);await page.mouse.down();await page.mouse.move(box.x+80,box.y+10,{steps:10});await page.mouse.up();
   });
   await step('Design Management global keyboard search finds a requirement outside the initial table page',async()=>{
-    await page.keyboard.press(process.platform==='darwin'?'Meta+f':'Control+f');const search=page.getByRole('combobox',{name:'Search Design Management',exact:true});await search.fill('command 1999');await page.getByRole('option').filter({hasText:'Audit Safety Requirements'}).first().waitFor();await page.keyboard.press('Escape');
+    await designObject('audit-req');await page.keyboard.press(process.platform==='darwin'?'Meta+f':'Control+f');const search=page.getByRole('combobox',{name:'Search current view',exact:true});await search.fill('command 1999');await page.getByRole('option').filter({hasText:'command 1999'}).first().waitFor();await page.keyboard.press('Escape');
   });
   await step('Saved report library searches and opens complete report content',async()=>{
     await project('Functional performance fixture');await nav('Reports');await page.getByLabel('Search saved reports',{exact:true}).fill('Audit report 0');await page.getByRole('combobox',{name:'Saved report',exact:true}).selectOption({label:'Audit report 0'});await page.getByText('Recorded safety concern 149',{exact:true}).first().waitFor();
@@ -151,7 +152,7 @@ async function closeDialog() {const dialog=page.getByRole('dialog');await dialog
       await page.keyboard.press('Tab');const focus=await page.evaluate(()=>({tag:document.activeElement.tagName,outline:getComputedStyle(document.activeElement).outlineStyle}));assert.notEqual(focus.tag,'BODY');assert.notEqual(focus.outline,'none');
     });
     await step('Authored diagram node and edge paint survives appearance changes',async()=>{
-      await project('CBA performance fixture','Code-Based Architecture');await page.getByRole('button',{name:'Architecture Diagram',exact:true}).click();await page.locator('.react-flow__edge-path').first().waitFor();
+      await project('CBA performance fixture','Code-Based Architecture');await page.getByRole('button',{name:'Architecture Diagram',exact:true}).click();await page.getByRole('button',{name:/^Open CSCI /}).first().click();await page.locator('.react-flow__edge-path').first().waitFor();
       await page.locator('.react-flow__edge-path').first().evaluate(el=>{el.style.stroke='#d946ef';el.style.strokeWidth='5px';});
       const node=page.locator('.react-flow__node').first();await node.evaluate(el=>{el.style.backgroundColor='#573528';el.style.color='#fff7ed';});const nodePaint=await node.evaluate(el=>({background:getComputedStyle(el).backgroundColor,color:getComputedStyle(el).color}));
       const edge=page.locator('.react-flow__edge-path').first();const before=await edge.evaluate(el=>({stroke:getComputedStyle(el).stroke,width:getComputedStyle(el).strokeWidth}));

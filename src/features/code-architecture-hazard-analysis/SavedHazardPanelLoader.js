@@ -1,3 +1,5 @@
+import OrdinalHazardPanel from './OrdinalHazardPanel';
+import {isOrdinalHazard} from './boundedHazardRunAdapter';
 import {PAGED_HAZARD} from './hazardRowIndex';
 import PagedHazardPanel from './PagedHazardPanel';
 import HazardRestorationNotice from './HazardRestorationNotice';
@@ -16,6 +18,7 @@ const EMPTY = [];
 const same = samePreparationInputs;
 
 export default function SavedHazardPanelLoader(props) {
+  if(isOrdinalHazard(props.latestRun))return <OrdinalHazardPanel key={props.latestRun.id} {...props}/>;
   return props.latestRun?.[PAGED_HAZARD] ? <PagedHazardPanel key={`${props.latestRun.id}:${props.latestRun[PAGED_HAZARD].revision}`} {...props} /> : <CompleteSavedHazardPanel {...props} />;
 }
 function CompleteSavedHazardPanel(props) {

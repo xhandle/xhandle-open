@@ -2547,6 +2547,27 @@ export function importHazardSoftwareRequirements({ hazardAnalysis = null } = {})
   return hazardSafetyRequirementRows(hazardAnalysis);
 }
 
+// The same import semantics as the ordinary derivation, with bounded output
+// batches and global hazard ordinals for durable consumers.
+export async function* streamHazardSoftwareRequirements(hazardAnalysis,{signal}={}) {
+  summaryRowsFromHazardAnalysis(hazardAnalysis);
+  async function* batches(){
+    if(hazardAnalysis?.readSummaryBatches){yield* hazardAnalysis.readSummaryBatches(signal);return;}
+    const sheet=hazardAnalysis?.generatedSheets?.Summary || hazardAnalysis?.analysisResult?.Summary;
+    const records=hazardAnalysis?.summaryRows || [];
+    if(Array.isArray(sheet?.[0])){for(let offset=0;offset<sheet.length-1;offset+=256)yield {headers:sheet[0],rows:sheet.slice(offset+1,offset+257),offset};}
+    else for(let offset=0;offset<records.length;offset+=256)yield {rows:records.slice(offset,offset+256),offset,records:true};
+  }
+  for await(const page of batches()){
+    checkWorkAbort(signal);
+    const batch={...hazardAnalysis,generatedSheets:page.records?undefined:{Summary:[page.headers,...page.rows]},summaryRows:page.records?page.rows:undefined,summaryOffset:page.offset};
+    const sourceRows=summaryRowsFromHazardAnalysis(batch),rows=importHazardSoftwareRequirements({hazardAnalysis:batch});
+    for(const row of rows)row.id=`SWR-SAFE-${String(Number(row.hazardRowIndex)+1).padStart(3,'0')}`;
+    yield {rows,sourceRows,offset:page.offset,scanned:sourceRows.length,eligible:sourceRows.filter(isSafetySignificantHazardRow).length};
+    await new Promise(resolve=>setTimeout(resolve,0));
+  }
+}
+
 export async function deriveSoftwareRequirements({ cbaRows = [], projectName = "", repoName = "", hazardAnalysis = null, onProgress = null } = {}) {
   summaryRowsFromHazardAnalysis(hazardAnalysis);
   cbaRows = softwareRequirementSource(cbaRows).rows;
@@ -2568,24 +2589,9 @@ export async function deriveSoftwareRequirements({ cbaRows = [], projectName = "
 
   const safetyRows = [];
   let hazardRows = 0, eligibleRows = 0;
-  const importBatch = batch => {
-    const summary = summaryRowsFromHazardAnalysis(batch);
-    hazardRows += summary.length;
-    eligibleRows += summary.filter(isSafetySignificantHazardRow).length;
-    for (const row of importHazardSoftwareRequirements({ hazardAnalysis: batch })) {
-      row.id = `SWR-SAFE-${String(Number(row.hazardRowIndex) + 1).padStart(3, '0')}`;
-      safetyRows.push(row);
-    }
-  };
-  if (hazardAnalysis?.readSummaryBatches) {
-    // Check completion before any paged read, including an empty Summary.
-    summaryRowsFromHazardAnalysis(hazardAnalysis);
-    for await (const page of hazardAnalysis.readSummaryBatches(onProgress?.signal)) {
-      importBatch({ ...hazardAnalysis,
-        generatedSheets: page.records ? undefined : { Summary: [page.headers, ...page.rows] },
-        summaryRows: page.records ? page.rows : undefined, summaryOffset: page.offset });
-    }
-  } else importBatch(hazardAnalysis);
+  for await(const batch of streamHazardSoftwareRequirements(hazardAnalysis,{signal:onProgress?.signal})){
+    hazardRows+=batch.scanned;eligibleRows+=batch.eligible;safetyRows.push(...batch.rows);
+  }
   const combinedCount = softwareRows.length + safetyRows.length;
   onProgress?.({
     phase: "Hazard requirement import",

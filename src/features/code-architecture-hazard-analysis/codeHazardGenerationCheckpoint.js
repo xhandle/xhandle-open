@@ -1,3 +1,4 @@
+import {hazardJsonDigest,createHazardJsonEncoder} from './hazardJson';
 import { openCodeArchitectureHazardDB } from './codeArchitectureHazardStore';
 import { getOrganizationPromptContext } from '../organization-profile/organizationPromptContext';
 
@@ -20,13 +21,11 @@ async function batchRequests(tx, works) {
   if(failure)throw failure;
   return settled.map(result=>result.value);
 }
-export async function checkpointDigest(value) {
-  const bytes = new TextEncoder().encode(JSON.stringify(value));
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+export async function checkpointDigest(value,options) {
+  return hazardJsonDigest(value,options);
 }
 
-export async function createCodeHazardCheckpoint(scopeParts, { regenerate = false, signal, onProgress = () => {} } = {}) {
+export async function createCodeHazardCheckpoint(scopeParts, { regenerate = false, signal, trackUsed = true, onProgress = () => {} } = {}) {
   let db = await openCodeArchitectureHazardDB();
   if (!db || (typeof crypto === "undefined" || !crypto.subtle)) return null;
   const organizationPromptIdentity = getOrganizationPromptContext({projectId: scopeParts.projectId}).identity;
@@ -69,16 +68,17 @@ export async function createCodeHazardCheckpoint(scopeParts, { regenerate = fals
     });
   }
   const used = new Set();
-  const digests = new WeakMap();
+  const digests = new WeakMap(),encoder=createHazardJsonEncoder();
   const identify = async basis => {
     check();
-    if (!digests.has(basis)) digests.set(basis, checkpointDigest([VERSION, scope, basis]));
+    if (!digests.has(basis)) digests.set(basis, checkpointDigest([VERSION, scope, basis],{signal,encoder}));
     const id = await digests.get(basis);
-    used.add(id);
+    if(trackUsed)used.add(id);
     check();
     return id;
   };
   return {
+    close() { db.close(); },
     async readMany(bases) {
       const values=[];
       for(let offset=0;offset<bases.length;offset+=48){
@@ -98,7 +98,12 @@ export async function createCodeHazardCheckpoint(scopeParts, { regenerate = fals
         savedAt:new Date().toISOString()}))));
       check();
     },
+    async retireCommittedBatch() {
+      if(!scopeParts.boundedAttempt || !Number.isSafeInteger(scopeParts.boundedOffset))throw Error('Only an explicitly scoped durable batch may retire checkpoints.');
+      await transaction('readwrite',async tx=>{let cursor=await tx.store.index('scope').openCursor(scope);while(cursor){await cursor.delete();cursor=await cursor.continue();}});
+    },
     async prune() {
+      if(!trackUsed)throw Error('Pruning requires checkpoint identity tracking.');
       check();
       await transaction('readwrite',async tx=>{
       let cursor = await tx.store.index('scope').openKeyCursor(scope);
@@ -111,7 +116,7 @@ export async function createCodeHazardCheckpoint(scopeParts, { regenerate = fals
     async read(basis) {
       check();
       const id = await identify(basis);
-      used.add(id);
+      if(trackUsed)used.add(id);
       const record = await transaction('readonly',tx=>tx.store.get(id));
       check();
       if (record) onProgress({message: 'Reusing saved hazard-analysis work with matching inputs…'});
@@ -120,7 +125,7 @@ export async function createCodeHazardCheckpoint(scopeParts, { regenerate = fals
     async write(basis, value) {
       check();
       const id = await identify(basis);
-      used.add(id);
+      if(trackUsed)used.add(id);
       check();
       await transaction('readwrite',tx=>tx.store.put({id, scope, projectId: scopeParts.projectId, repoId: scopeParts.repoId, value, savedAt: new Date().toISOString()}));
     },

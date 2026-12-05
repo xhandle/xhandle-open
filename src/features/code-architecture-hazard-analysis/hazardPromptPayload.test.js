@@ -1,6 +1,6 @@
 import {compactHazardPromptPayload,assertHazardPromptFits} from './hazardPromptPayload';
 import {screenFastApplicability} from './fastHazardApplicability';
-import {generateFastHazards} from './resultsFirstHazardPipeline';
+import {generateFastHazards,resultsFirstPrompt} from './resultsFirstHazardPipeline';
 import {answer} from './fastHazardTestFixtures';
 const rows=p=>JSON.parse(p.split('\nRows: ')[1]);
 const source=(id='HA-1')=>({id,action:'Apply torque',phrase:'Too late'});
@@ -105,4 +105,46 @@ describe('large individual inputs use a separate request allowance',()=>{
   expect(()=>assertHazardPromptFits('x'.repeat(167809),{preferences,maxTokens:24000})).toThrow('too large');
   expect(()=>assertHazardPromptFits('界'.repeat(60000),{preferences,maxTokens:24000})).toThrow('too large');
  });
+});
+
+test('shared evidence graph compaction never serializes expanded subtrees',()=>{
+ const leaf={file:'synthetic.py',text:'guard '.repeat(6000)},branch={functions:Array(32).fill(leaf)};
+ const interfaces=Array.from({length:7},(_,index)=>({action:'Control',index,evidence:branch}));
+ const stringify=jest.spyOn(JSON,'stringify');
+ const packed=compactHazardPromptPayload({},interfaces);
+ expect(stringify.mock.calls.some(([input])=>input===branch || input===leaf || input===interfaces)).toBe(false);
+ stringify.mockRestore();
+ const expand=value=>value?.$evidenceRef?expand(packed.evidence[value.$evidenceRef]):Array.isArray(value)?value.map(expand):value&&typeof value==='object'?Object.fromEntries(Object.entries(value).map(([k,v])=>[k,expand(v)])):value;
+ expect(expand(packed.interfaces)).toEqual(interfaces);
+ expect(JSON.stringify(packed).length).toBeLessThan(45000);
+});
+
+test('oversized packed screening evidence enters structured preparation before full JSON allocation',async()=>{
+ const evidence='unique source '.repeat(330000);
+ const chunker={plan:jest.fn(),metadataFor:()=>undefined,run:jest.fn(async(prompt,options)=>{
+  if(typeof prompt==='string')return [{id:'HA-1',needsEvidence:true,rationale:'Inspect implementation'}];
+  expect(prompt.structured).toBe(true);
+  expect(prompt.payload.interfaces[0].evidence).toBe(evidence);
+  expect(options.payloadBytes).toBeUndefined();
+  return [{id:'HA-1',applicable:'No',rationale:'No requested deviation'}];
+ })};
+ const request=jest.fn(async()=>[{id:'HA-1',needsEvidence:true,rationale:'Inspect implementation'}]);
+ const result=await screenFastApplicability({method:'STPA',sources:[{...source(),evidence}],context:{},evidenceChunker:chunker,request});
+ expect(result.size).toBe(1);expect(chunker.run).toHaveBeenCalled();
+});
+
+
+test('sparse evidence arrays preserve their JSON null positions',()=>{
+ const evidence=Array(3);evidence[1]={text:'Synthetic source'};
+ const packed=compactHazardPromptPayload({},[{evidence}]);
+ expect(JSON.stringify(packed.interfaces)).toBe(JSON.stringify([{evidence}]));
+});
+
+
+test('generation interface grouping also avoids expanded evidence identity strings',()=>{
+ const leaf={file:'synthetic.py',text:'guard '.repeat(6000)},evidence={functions:Array(32).fill(leaf)};
+ const stringify=jest.spyOn(JSON,'stringify');
+ const prompt=resultsFirstPrompt('STPA',[{...source(),evidence},{...source('HA-2'),evidence}],{});
+ expect(stringify.mock.calls.some(([input])=>input?.evidence===evidence)).toBe(false);
+ stringify.mockRestore();expect(prompt.length).toBeLessThan(70000);
 });

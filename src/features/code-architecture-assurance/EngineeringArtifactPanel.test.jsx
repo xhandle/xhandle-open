@@ -1,6 +1,6 @@
 jest.mock('./softwareHazardSource', () => ({resolveSoftwareHazardSource:jest.fn(async ({current})=>current)}));
 global.IS_REACT_ACT_ENVIRONMENT = true;
-jest.mock('./artifactAI', () => ({DERIVE_BY_KIND:{'software-requirements':jest.fn()}}));
+jest.mock('./artifactAI', () => ({DERIVE_BY_KIND:{'software-requirements':jest.fn(),'system-requirements':jest.fn()}}));
 jest.mock('./artifactUtils', () => ({...jest.requireActual('./artifactUtils'),ensureArtifactStorageReady:jest.fn(async()=>{}),loadArtifactRows:jest.fn(()=>[]),loadArtifactRowsAsync:jest.fn(),saveArtifactRowsAsync:jest.fn(async()=>{})}));
 jest.mock('./useArtifactReview', () => ({useArtifactReview:()=>({reviewItems:[],reviewByRow:{},reviewDrawerOptions:{}})}));
 jest.mock('../../components/activity/ActivityCenter', () => ({useActivityCenter:()=>({startActivity:jest.fn(),updateActivity:jest.fn(),finishActivity:jest.fn()})}));
@@ -128,4 +128,18 @@ test('shows fallback and hazard-import diagnostics rather than an unqualified su
  expect(host.textContent).toContain('not completed AI requirements');
  expect(host.textContent).toContain('2 excluded by safety significance');
  expect(host.textContent).toContain('1 missing requirement text');
+});
+
+
+test('downstream derivation reloads authoritative requirements at click time and refreshes when their publication changes',async()=>{
+ let source=[{id:'SWR-1',requirementText:'Earlier requirement'}];
+ loadArtifactRowsAsync.mockImplementation(async kind=>kind==='software-requirements'?source:[]);
+ DERIVE_BY_KIND['system-requirements'].mockResolvedValue([{id:'SYS-1',requirementText:'The system shall reject stale commands.'}]);
+ await act(async()=>root.render(<Panel {...props} kind="system-requirements"/>));
+ source=[{id:'SWR-2',requirementText:'Current paged requirement'}];
+ await act(async()=>[...host.querySelectorAll('button')].find(button=>button.textContent==='Derive from Software Requirements').click());
+ expect(DERIVE_BY_KIND['system-requirements']).toHaveBeenCalledWith(expect.objectContaining({softwareRequirements:source}));
+ source=[];
+ await act(async()=>window.dispatchEvent(new CustomEvent('xhandle:code-architecture-assurance:changed',{detail:{kind:'software-requirements',projectId:'p',repoId:'r'}})));
+ expect([...host.querySelectorAll('button')].find(button=>button.textContent==='Derive from Software Requirements').disabled).toBe(true);
 });

@@ -151,3 +151,25 @@ test('retiring a checkpoint owner aborts its active write transaction before com
   await writing;controller.abort();await assertion;expect(abort).toHaveBeenCalled();
  }finally{Object.defineProperty(global,'crypto',{value:priorCrypto,configurable:true});global.TextEncoder=priorEncoder;}
 });
+
+test('streaming checkpoint hashing restores records written with the legacy JSON digest',async()=>{
+ const cryptoDescriptor=Object.getOwnPropertyDescriptor(global,'crypto'),priorEncoder=global.TextEncoder,priorClone=global.structuredClone;
+ Object.defineProperty(global,'crypto',{value:webcrypto,configurable:true});global.TextEncoder=TextEncoder;global.structuredClone=value=>deserialize(serialize(value));
+ localStorage.clear();clearOrganizationPromptCache();
+ const db=await openDB('checkpoint-legacy-stream-test',1,{upgrade(database){database.createObjectStore('generationCheckpoints',{keyPath:'id'}).createIndex('scope','scope');}});
+ openCodeArchitectureHazardDB.mockResolvedValue(db);
+ try{
+  const scopeParts={projectId:'synthetic-legacy',repoId:'synthetic'},scope=JSON.stringify(scopeParts);
+  const basis={stage:'applicability-v7-coverage-independent',context:{text:'界😀'},source:{id:'HA-1',evidence:'source '.repeat(20000)}};
+  const id=require('crypto').createHash('sha256').update(JSON.stringify(['stpa-performance-v1',scope,basis])).digest('hex');
+  await db.put('generationCheckpoints',{id,scope,value:{applicable:'No',rationale:'Legacy saved decision'}});
+  const checkpoint=await createCodeHazardCheckpoint(scopeParts);
+  expect(await checkpoint.read(basis)).toEqual({applicable:'No',rationale:'Legacy saved decision'});
+  await checkpoint.write(basis,{applicable:'Yes',rationale:'Updated decision'});
+  expect((await db.get('generationCheckpoints',id)).value.applicable).toBe('Yes');
+  expect(await db.count('generationCheckpoints')).toBe(1);
+ }finally{
+  db.close();localStorage.clear();clearOrganizationPromptCache();global.TextEncoder=priorEncoder;global.structuredClone=priorClone;
+  if(cryptoDescriptor)Object.defineProperty(global,'crypto',cryptoDescriptor);else delete global.crypto;
+ }
+});

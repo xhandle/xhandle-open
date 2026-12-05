@@ -40,7 +40,9 @@ if(require.main===module&&process.argv[2]==='--sql-worker'){
 }else{
  async function createDataTools(directory,{queryTimeoutMs=5000}={}){
   const contract=await import('../src/lib/claudeCodeStpaReviewContract.mjs');
-  const original=contract.assertPackage(JSON.parse(await fs.readFile(path.join(directory,'dataset.json'),'utf8')));
+  const input=JSON.parse(await fs.readFile(path.join(directory,'dataset.json'),'utf8'));
+  if(input.format==='ordinal-v1')return require('./ordinalStpaReviewTools.cjs').createOrdinalDataTools(directory);
+  const original=contract.assertPackage(input);
   const stateFile=path.join(directory,'working.json');let state;try{state=JSON.parse(await fs.readFile(stateFile,'utf8'));}catch{state={rows:original.rows,analysisCalls:0,correctionCalls:0,changedRecords:0,completed:false};}
   try{const previous=JSON.parse(await fs.readFile(path.join(directory,'progress.json'),'utf8'));state.toolErrors=Math.max(state.toolErrors||0,previous.toolErrors||0);if(previous.lastToolError)state.lastToolError=previous.lastToolError;}catch{}
   if(state.qualityPolicy!==contract.STPA_REVIEW_QUALITY_VERSION)state.completed=false;

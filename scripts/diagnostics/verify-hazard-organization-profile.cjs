@@ -58,6 +58,9 @@ async function projectRun(method,{single=false}={}){
 }
 async function codeRun(method){
   await nav('Profile Code fixture','Hazard & Remediation');
+  await page.getByRole('button',{name:'Choose CSCIs',exact:true}).click();
+  const scope=page.getByRole('dialog',{name:'Choose CSCIs',exact:true});
+  await scope.getByRole('button',{name:'Current source',exact:true}).click();await scope.getByRole('button',{name:'Apply scope',exact:true}).click();
   const selector=page.locator('select:has(option[value="HARA"])').first();await selector.waitFor();
   if(await selector.inputValue()!==method)await selector.selectOption(method);
   const before=result.requests.length;

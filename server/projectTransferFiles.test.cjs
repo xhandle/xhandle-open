@@ -47,3 +47,9 @@ test('streamed CSV download retains its extension and exact contents',async t=>{
  assert.match(download.headers.get('content-disposition'),/hazards\.csv/);
  assert.deepEqual(Buffer.from(await download.arrayBuffer()),data);
 });
+test('compressed CSV export preserves its gzip extension',async t=>{
+ const {request}=await setup(t),created=await request('','POST',JSON.stringify({name:'hazards.csv.gz'}),{'Content-Type':'application/json'}),{id}=await created.json();
+ const data=require('node:zlib').gzipSync('Hazard,Result\r\none,saved\r\n');await request(`/${id}/chunks/0`,'PUT',data,{'Content-Type':'application/octet-stream'});
+ const final=await request(`/${id}/finish`,'POST',JSON.stringify({bytes:data.length,chunks:1,digest:createHash('sha256').update(data).digest('hex')}),{'Content-Type':'application/json'});assert.equal((await final.json()).name,'hazards.csv.gz');
+ const download=await request(`/${id}/download`);assert.match(download.headers.get('content-disposition'),/hazards\.csv\.gz/);assert.deepEqual(Buffer.from(await download.arrayBuffer()),data);
+});

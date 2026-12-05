@@ -1,3 +1,4 @@
+import {TextEncoder} from 'util';
 import 'fake-indexeddb/auto';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { serialize, deserialize } from 'v8';
@@ -9,6 +10,7 @@ import { claimHazardSaveAttempt } from './hazardSaveAttempt';
 import { PAGED_HAZARD } from './hazardRowIndex';
 
 beforeAll(() => {
+  global.TextEncoder=TextEncoder;
   global.structuredClone = value => deserialize(serialize(value));
   global.IDBKeyRange = IDBKeyRange;
   Object.defineProperty(global, 'crypto', { value: webcrypto, configurable: true });
@@ -102,4 +104,13 @@ test('permanent repository removal also removes its recovery snapshot', async ()
 test('dialog counts use paged metadata without loading the analysis payload', () => {
   expect(codeHazardResetCounts({ [PAGED_HAZARD]: { total: 3500 }, userPreprocessing: { a: {}, b: {} } }, contexts, 4))
     .toEqual({ rawRows: 3500, draftRows: 2, safetyIssues: 0, reports: 0, reviewItems: 4, contexts: 1 });
+});
+test('clearing an ordinal replacement also hides older legacy results and restores both without hydrating ordinal pages',async()=>{
+ const {openBoundedHazardStore}=await import('./boundedHazardStore');await saveCodeArchitectureHazardRun(run('old-legacy'));
+ const store=await openBoundedHazardStore();try{
+ await store.begin({id:'ordinal-reset',identity:'input',scope:'synthetic-reset-scope',total:1,sourceCount:1,metadata:{...scope,hazardMethod:'STPA-Textbook'}});await store.commitSources('ordinal-reset',0,[{}]);await store.commitPage('ordinal-reset',0,[{id:'HA-1',cells:{'Trace ID':'synthetic'}}]);await store.publish('ordinal-reset');
+ await clearCodeHazardAnalysis({...scope,expectedRunId:'ordinal-reset',expectedRevision:'ordinal-reset:0:1'});expect(await getLatestCodeArchitectureHazardRun(scope,{paged:true})).toBeNull();
+ await restoreCodeHazardAnalysis(scope);expect((await getLatestCodeArchitectureHazardRun(scope,{paged:true})).id).toBe('ordinal-reset');
+ const db=await openCodeArchitectureHazardDB();expect(await db.get('hazardAnalysisRuns','old-legacy')).toBeTruthy();db.close();
+ }finally{store.close();}
 });

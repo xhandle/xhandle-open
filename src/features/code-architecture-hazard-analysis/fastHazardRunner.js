@@ -4,9 +4,8 @@ import {waitForHazardSave} from './waitForHazardSave';
 import {safeHazardObserver,usableHazardInputs} from './hazardCompletionSupport';
 import {createCompactReviewPacker} from './fastHazardSemanticReview';
 import {organizationProfileContextIdentity} from '../organization-profile/organizationProfile';
-import {functionalModelIsReady} from '../code-architecture-context/functionalModel';
 import {getStoredActiveAIProvider,getStoredAIProviderModelPreference,getStoredAIProviderEffortPreference} from '../../lib/aiProviderConfig';
-import {buildCodeArchitectureHazardInput,summarySheetToHazardSummaryRows,normalizeCodeArchitectureHazardRun,makeCodeArchitectureHazardId,traceabilityObjectToSummaryFields} from './codeArchitectureHazardUtils';
+import {prepareCodeArchitectureHazardInput,summarySheetToHazardSummaryRows,normalizeCodeArchitectureHazardRun,makeCodeArchitectureHazardId,traceabilityObjectToSummaryFields} from './codeArchitectureHazardUtils';
 import {prepareCodeHazardPreprocessing,createHazardPreprocessingMatcher,reconcileCodeHazardPreprocessing,hazardPreprocessingIdentitySheet,unselectedHazardPreprocessing} from './codeArchitectureHazardPreprocessing';
 import {createCodeHazardCheckpoint} from './codeHazardGenerationCheckpoint';
 import {saveCodeArchitectureHazardRun} from './codeArchitectureHazardStore';
@@ -116,7 +115,11 @@ export function fastHazardSheets(method,input,assessments) {
   return method==='HARA'?finalizeCodeHaraSheets(sheets):sheets;
 }
 
-export async function runFastCodeArchitectureHazardAnalysis({previousRun=null,regenerate=false,cbaRows=[],method='STPA-Textbook',repoMeta={},projectId='',operationalContexts=[],selectedOperationalContextId='all',organizationContext='',organizationProfileProvenance=null,setProgress=()=>{},onActivityUpdate=()=>{},onPartialRunUpdate=()=>{},prepareCompletedRun=run=>run,signal}={}) {
+export async function runFastCodeArchitectureHazardAnalysis({previousRun=null,regenerate=false,cbaRows=[],method='STPA-Textbook',repoMeta={},projectId='',operationalContexts=[],selectedOperationalContextId='all',organizationContext='',organizationProfileProvenance=null,setProgress=()=>{},onActivityUpdate=()=>{},onPartialRunUpdate=()=>{},prepareCompletedRun=run=>run,signal,boundedPipeline=null}={}) {
+  if(boundedPipeline){
+    const {runBoundedCodeArchitectureHazardAnalysis}=await import('./boundedHazardRunner');
+    return runBoundedCodeArchitectureHazardAnalysis({previousRun,regenerate,cbaRows,method,repoMeta,projectId,operationalContexts,selectedOperationalContextId,organizationContext,organizationProfileProvenance,setProgress,onActivityUpdate,onPartialRunUpdate,signal,boundedPipeline});
+  }
   setProgress=safeHazardObserver(setProgress);onActivityUpdate=safeHazardObserver(onActivityUpdate);onPartialRunUpdate=safeHazardObserver(onPartialRunUpdate);
   const normalizedMethod=fastMethod(method);
   if(!normalizedMethod)throw new Error('Unsupported compact hazard method');
@@ -125,9 +128,8 @@ export async function runFastCodeArchitectureHazardAnalysis({previousRun=null,re
   const progress=patch=>{percent=Math.max(percent,Math.min(100,patch.step ?? percent));const update={...patch,step:percent,total:100};setProgress(update);onActivityUpdate(update);};
   check();progress({step:0,message:`Preparing ${normalizedMethod} functional assessments...`});
   if(!cbaRows.length)throw new Error('Generate or load a functional architecture before hazard analysis.');
-  if(!functionalModelIsReady(cbaRows) && (cbaRows.some(row=>row.functionalAbstraction) || repoMeta.functionalProcessingError))throw new Error('Generate an up-to-date Functional model before hazard analysis.');
   if(previousRun && fastMethod(previousRun.hazardMethod)!==normalizedMethod)previousRun=null;
-  let input=prepareCodeHazardPreprocessing(buildCodeArchitectureHazardInput({cbaRows,method:normalizedMethod==='STPA'?'STPA-Textbook':normalizedMethod,repoMeta,projectId,operationalContexts,selectedOperationalContextId}),previousRun);
+  let input=prepareCodeHazardPreprocessing(await prepareCodeArchitectureHazardInput({cbaRows,method:normalizedMethod==='STPA'?'STPA-Textbook':normalizedMethod,repoMeta,projectId,operationalContexts,selectedOperationalContextId},{signal,onProgress:({phase,completed,total,sourceMs,expansionMs})=>progress({step:0,preparationPhase:phase,sourcePreparationMs:sourceMs,scenarioExpansionMs:expansionMs,message:`Preparing ${phase}: ${completed} of ${total}`})}),previousRun);
   const retainedUserInputs={...previousRun?.retainedUserInputs};
   input={...input,tableRows:input.tableRows.map((row,index)=>{
    if(!row.userPreprocessing)return row;

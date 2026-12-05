@@ -1,3 +1,4 @@
+import {BACKUP_DATA_CHANGED_EVENT} from '../../lib/localBackupEvents';
 import {beginDiagnosticOperation} from '../../lib/diagnosticOperations';
 import {diagnosticResource,registerDiagnosticGuard} from '../../lib/diagnosticResources';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -8,12 +9,23 @@ registerDiagnosticGuard('inactiveModelCleanup',1);
 const EMPTY = [];
 const EMPTY_CONTEXT = {};
 const EMPTY_STATE = {projectId:null, loading:true, error:''};
-export default function useProjectHazardScope({project, enabled, sourceReady = true, loadSource, revision}) {
+export default function useProjectHazardScope({project, enabled, sourceReady = true, sourceError: ownerError = '', loadSource, loadCatalog, onModeChange, onReload, revision}) {
   const loader = useRef(loadSource); loader.current = loadSource;
+  const catalogLoader=useRef(loadCatalog);catalogLoader.current=loadCatalog;
+  const modeListener=useRef(onModeChange);modeListener.current=onModeChange;
+  const reloadListener=useRef(onReload);reloadListener.current=onReload;
   const [choice, setChoice] = useState(null);
   const [state, setState] = useState(EMPTY_STATE);
   const [attempt, retry] = useState(0);
+  const [storageRevision,setStorageRevision]=useState(0);
+  useEffect(()=>{
+    if(!enabled || !loadCatalog)return undefined;
+    const changed=event=>{if(event.detail?.db==='xhandle' && event.detail?.stores?.includes('copilot_baseline'))setStorageRevision(value=>value+1);};
+    window.addEventListener(BACKUP_DATA_CHANGED_EVENT,changed);return()=>window.removeEventListener(BACKUP_DATA_CHANGED_EVENT,changed);
+  },[enabled,Boolean(loadCatalog)]); // eslint-disable-line react-hooks/exhaustive-deps
   const mode = choice && choice.projectId === project?.id ? choice.mode : 'entire';
+  const awaitingSelection=Boolean(loadCatalog) && (!choice || choice.projectId!==project?.id);
+  useEffect(()=>{modeListener.current?.(mode);},[mode]);
   const selected = useMemo(() => choice && choice.projectId === project?.id ? choice.selected : [], [choice,project?.id]);
   // React may retain a previous state value in its alternate render tree.
   // Heavy row bodies have one explicit owner, retired independently of state.
@@ -32,9 +44,38 @@ export default function useProjectHazardScope({project, enabled, sourceReady = t
     const diagnostic=beginDiagnosticOperation('hazard.scope.load');
     const lease=diagnosticResource('hazard.scope');
     let loadedSources=0;
-    setState({projectId:project.id, project, revision, selectionKey, loading:true, error:''});
+    setState({projectId:project.id, project, revision, storageRevision, awaitingSelection, selectionKey, loading:true, error:''});
     (async () => {
-      const selectedKeys = mode === 'entire' ? undefined : new Set(selected);
+      const selectedKeys = awaitingSelection ? new Set() : mode === 'entire' ? undefined : new Set(selected);
+      if(catalogLoader.current){
+        const discovered=[];
+        for(const source of project.repos || []){
+          const data=await catalogLoader.current(project,source,controller.signal);
+          if(controller.signal.aborted)return;
+          discovered.push(data);
+        }
+        const groups=discovered.flatMap(source=>(source.groups || []).map(group=>({...group,key:JSON.stringify([source.id,group.key]),sourceId:source.id,sourceLabel:source.label})));
+        async function* scopedSources(){
+          for(const source of project.repos || []){
+            if(selectedKeys && !groups.some(group=>group.sourceId===source.id && selectedKeys.has(group.key)))continue;
+            const data=await loader.current(project,source,controller.signal,{selectedKeys});
+            if(controller.signal.aborted)return;
+            loadedSources++;yield data;
+          }
+        }
+        const model=await prepareProjectHazardSources(scopedSources(),{signal:controller.signal,selectedKeys});
+        if(controller.signal.aborted)return;
+        model.groups=groups;
+        const selectedSummaries=model.sources;
+        model.sources=discovered.map(source=>({id:source.id,label:source.label,rowCount:selectedSummaries.find(selected=>selected.id===source.id)?.rowCount ?? source.sourceRows ?? 0}));
+        catalog.current={project,revision,attempt,groups,sources:model.sources};
+        ownedModel.current={controller,model};
+        lease.update({retainedRows:model.rows.length,loadedSources});
+        diagnostic.finish('complete',{loadedSources,resultRows:model.rows.length});
+        setState({projectId:project.id,project,revision,storageRevision,awaitingSelection,selectionKey,loading:false,error:''});
+        return;
+      }
+
       const selectedSourceIds = previousCatalog && selectedKeys ? new Set(previousCatalog.groups.filter(group=>selectedKeys.has(group.key)).map(group=>group.sourceId)) : null;
       async function* sources() {
         for (const source of project.repos || []) {
@@ -63,15 +104,15 @@ export default function useProjectHazardScope({project, enabled, sourceReady = t
         ownedModel.current={controller,model};
         lease.update({retainedRows:model.rows.length,loadedSources});
         diagnostic.finish('complete',{loadedSources,resultRows:model.rows.length});
-        setState({projectId:project.id, project, revision, selectionKey, loading:false, error:''});
+        setState({projectId:project.id, project, revision, storageRevision, awaitingSelection, selectionKey, loading:false, error:''});
       }
     })().catch(error => {
       diagnostic.finish(error?.name==='AbortError'?'canceled':'error',{loadedSources},error);
-      if (!controller.signal.aborted) setState({projectId:project.id, project, revision, selectionKey, loading:false, error:error.message});
+      if (!controller.signal.aborted) setState({projectId:project.id, project, revision, storageRevision, awaitingSelection, selectionKey, loading:false, error:error.message});
     });
     return () => { diagnostic.finish('canceled',{loadedSources});lease.release();controller.abort(); if(ownedModel.current?.controller===controller)ownedModel.current=null; };
-  }, [project, enabled, sourceReady, attempt, revision, mode === 'legacy', selectionKey]); // eslint-disable-line react-hooks/exhaustive-deps
-  const current = enabled && sourceReady && mode !== 'legacy' && state.project === project && state.revision === revision && state.selectionKey === selectionKey;
+  }, [project, enabled, sourceReady, attempt, revision, storageRevision, awaitingSelection, mode === 'legacy', selectionKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const current = enabled && sourceReady && mode !== 'legacy' && state.project === project && state.revision === revision && state.selectionKey === selectionKey && (!loadCatalog || state.storageRevision===storageRevision && state.awaitingSelection===awaitingSelection);
   const model = current ? ownedModel.current?.model : null;
   const rows = useMemo(() => selectProjectHazardRows(model, mode, selected), [model,mode,selected]);
   const groups = model?.groups || (enabled && catalog.current?.project===project && catalog.current.revision===revision ? catalog.current.groups : EMPTY);
@@ -82,12 +123,12 @@ export default function useProjectHazardScope({project, enabled, sourceReady = t
   const analyzedSources = useMemo(() => mode === 'entire' ? model?.sources || EMPTY : (model?.sources || EMPTY).filter(source => selectedSources.has(source.id)), [model,mode,selectedSources]);
   const sourceError = model?.issues.find(issue => mode === 'entire' || selectedSources.has(issue.sourceId))?.message;
   const mixedModels = useMemo(() => rows.some(row => row.projectHazardSource.functional) && rows.some(row => !row.projectHazardSource.functional), [rows]);
-  const error = (state.projectId === project?.id ? state.error : '') || sourceError || (mixedModels ? 'Complete Functional processing for the selected sources before combining Functional and Detailed architecture.' : '');
+  const error = ownerError || (state.projectId === project?.id ? state.error : '') || sourceError || (mixedModels ? 'Complete Functional processing for the selected sources before combining Functional and Detailed architecture.' : '');
   const invalid = mode !== 'entire' && mode !== 'legacy' && (!selected.length || missing || (mode === 'single' && selected.length !== 1));
   const id = projectHazardScopeId(mode, selected);
-  return {mode, selected, groups, rows, loading, error, invalid, id, sources:model?.sources || EMPTY, analyzedSources, context:model?.context || EMPTY_CONTEXT,
-    blocked:mode !== 'legacy' && (loading || !!error || invalid || !rows.length),
+  return {mode, selected, groups, rows, loading, error, invalid, awaitingSelection, id, sources:model?.sources || EMPTY, analyzedSources, context:model?.context || EMPTY_CONTEXT,
+    blocked:mode !== 'legacy' && (awaitingSelection || loading || !!error || invalid || !rows.length),
     change:(nextMode, nextSelected = selected) => setChoice({projectId:project?.id, mode:nextMode, selected:nextMode === 'single' ? nextSelected.slice(0,1) : nextSelected}),
     selectForProject:(projectId, nextMode, nextSelected=[]) => setChoice({projectId,mode:nextMode,selected:nextSelected}),
-    reload:() => retry(value => value + 1)};
+    reload:() => {reloadListener.current?.();retry(value => value + 1);}};
 }

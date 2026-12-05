@@ -196,20 +196,17 @@ function sourceTermsFromElement(element = {}) {
     .filter((term) => term.length >= 3);
 }
 
-function focusedHazardRowsForElement({ element, hazardSummaryRows = [] }) {
+export function hazardFocusScorer(element){
+  const rowRef=String(element?.rowRef || element?.row?.rowRef || '').trim().toLowerCase();
+  const terms=element?sourceTermsFromElement(element).map(term=>term.toLowerCase()):[];
+  return row=>{const search=rowSearchText(row);let score=rowRef && search.includes(rowRef)?4:0;for(const term of terms)if(term && search.includes(term))score+=term.includes('/') || term.includes('.')?3:1;return score;};
+}
+
+export function focusedHazardRowsForElement({ element, hazardSummaryRows = [] }) {
   const rows = Array.isArray(hazardSummaryRows) ? hazardSummaryRows : [];
   if (!element || !rows.length) return rows.slice(0, 30);
-  const rowRef = String(element.rowRef || element.row?.rowRef || "").trim();
-  const terms = sourceTermsFromElement(element).map((term) => term.toLowerCase());
-  const scored = rows.map((row, index) => {
-    const search = rowSearchText(row);
-    let score = 0;
-    if (rowRef && search.includes(rowRef.toLowerCase())) score += 4;
-    terms.forEach((term) => {
-      if (term && search.includes(term)) score += term.includes("/") || term.includes(".") ? 3 : 1;
-    });
-    return { row, index, score };
-  });
+  const score=hazardFocusScorer(element);
+  const scored=rows.map((row,index)=>({row,index,score:score(row)}));
   const matched = scored.filter((item) => item.score > 0).sort((a, b) => b.score - a.score || a.index - b.index);
   return (matched.length ? matched : scored).slice(0, 30).map((item) => item.row);
 }
@@ -408,7 +405,7 @@ function deterministicFindings({
   });
 }
 
-function coverageFindingForHazardRow({
+export function coverageFindingForHazardRow({
   hazardRow,
   index = 0,
   element,
