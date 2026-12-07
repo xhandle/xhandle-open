@@ -57,7 +57,7 @@ Interfaces: ${JSON.stringify(packed.interfaces)}
 Rows: ${JSON.stringify(rows)}`;
 }
 
-export async function generateFastHazards({method,sources,context,checkpoint,signal,completionPolicy='strict',checkSettings=()=>{},checkpointSignal=signal,onProgress=()=>{},onStorageState=()=>{},onMetrics=event=>console.info('[hazard-analysis-performance]',JSON.stringify(event)),onDiagnostic=event=>console.info('[hazard-analysis-batch]',JSON.stringify(event)),
+export async function generateFastHazards({method,sources,context,checkpoint,recoveredAssessments,signal,completionPolicy='strict',checkSettings=()=>{},checkpointSignal=signal,onProgress=()=>{},onStorageState=()=>{},onMetrics=event=>console.info('[hazard-analysis-performance]',JSON.stringify(event)),onDiagnostic=event=>console.info('[hazard-analysis-batch]',JSON.stringify(event)),
  applicabilityRequest=(prompt,options)=>fetchLLMResponse(prompt,{},[],'',{codeArchitectureWorkflow:true,onCapacityStatus:message=>onProgress({message}),workflow:'hazard-applicability-screen',signal,...options}),
  request=(prompt,options)=>fetchLLMResponse(prompt,{},[],'',{codeArchitectureWorkflow:true,onCapacityStatus:message=>onProgress({message}),workflow:'hazard-row-generation',signal,...options}),
 }) {
@@ -131,7 +131,9 @@ export async function generateFastHazards({method,sources,context,checkpoint,sig
   for(let offset=0;offset<sources.length;offset+=48){
   const group=sources.slice(offset,offset+48);
   const saved=await cache.readMany(group.map(key));check();checkSettings();
-  group.forEach((source,i)=>{if(source.reviewedApplicability==='No'){results.set(source.id,excluded(source,{rationale:source.reviewedRationale || 'User applicability decision: No.'}));excludedCount++;return;}const decision=saved[i]?.acceptedApplicability;const validationSource=isAcceptedApplicabilityDecision(decision)?{...source,screenedApplicability:decision.applicable,screenedRationale:decision.rationale}:source;const candidate=practical?prepareStpaDraft(saved[i],source,context):saved[i];if(candidate && !validate(candidate,validationSource).length){results.set(source.id,candidate);recovered++;}});
+  group.forEach((source,i)=>{
+    if(saved[i]===undefined && recoveredAssessments?.has(source.id))saved[i]=recoveredAssessments.get(source.id);
+    if(source.reviewedApplicability==='No'){results.set(source.id,excluded(source,{rationale:source.reviewedRationale || 'User applicability decision: No.'}));excludedCount++;return;}const decision=saved[i]?.acceptedApplicability;const validationSource=isAcceptedApplicabilityDecision(decision)?{...source,screenedApplicability:decision.applicable,screenedRationale:decision.rationale}:source;const candidate=practical?prepareStpaDraft(saved[i],source,context):saved[i];if(candidate && !validate(candidate,validationSource).length){results.set(source.id,candidate);recovered++;}else if(recoveredAssessments?.has(source.id)){throw Object.assign(new Error('A recovered partial assessment failed validation. Original results remain saved.'),{code:'HAZARD_PARTIAL_RECOVERY_REQUIRED'});}});
   }
   report();
   // Complete independent work first, then revisit only unresolved rows twice.
