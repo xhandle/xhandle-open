@@ -1,49 +1,88 @@
 import {architectureRowScopes} from '../../components/architectureSceneScope';
-import {functionalModelIsReady,functionalInputKeyAsync,functionalCatalogKeysReady,functionalCatalogKey,functionalCatalogTraceId,buildCatalogFunctionalRows} from '../code-architecture-context/functionalModel';
-import {readRecord,writeRecord,stageRecord,hydrateRecord,hydrateRecordSelection,isChunkedRecord,iterateRecordArrayDescriptors,readRecordFields} from '../code-architecture-storage/chunkedRecord';
+import {functionalInputKeyAsync,functionalCatalogKeysReady,functionalCatalogKey,functionalCatalogTraceId,buildCatalogFunctionalRows} from '../code-architecture-context/functionalModel';
+import {readRecord,writeRecord,stageRecord,hydrateRecord,hydrateRecordSelection,isChunkedRecord,iterateRecordArrayDescriptors,readRecordFieldsBatch} from '../code-architecture-storage/chunkedRecord';
 
 const FIELDS=['from','to','fromFunction','toFunction','architecture','fromArchitecture','toArchitecture','functionalAbstraction','lineage','hazardAnalysisEligibility','hazardAnalysisEligibilitySource','lifecyclePhase'];
 const check=signal=>{if(signal?.aborted)throw new DOMException('Loading architecture cancelled.','AbortError');};
 const pause=()=>new Promise(resolve=>setTimeout(resolve,0));
-const catalogKey=(scope,record)=>`${scope}:hazard-catalog:v3:${record.root.split(':$part:').pop()}`;
+const revision=record=>record.root.split(':$part:').pop();
+const catalogKey=(scope,record)=>`${scope}:hazard-catalog:v4:${revision(record)}`;
+const invalidFunctional='Complete Functional processing for this source before hazard analysis.';
+const functionalScopes=row=>{
+  const {source,target}=row.functionalAbstraction;
+  return architectureRowScopes({from:source.label,to:target?.label || source.label,
+    fromArchitecture:source.architecture,toArchitecture:target?.architecture || source.architecture});
+};
 
-// Immutable catalogs are addressed by the row revision, so publication, restore,
-// edits and imports cannot accidentally reuse a previous revision's membership.
-export async function ensureArchitectureHazardCatalog(db,store,scope,record,{signal,rows,allowedScopes=[scope],onProgress=()=>{}}={}) {
+// This revision-addressed index contains storage references and projection
+// recipes, never hydrated source evidence or precomputed Functional bodies.
+export async function ensureArchitectureHazardCatalog(db,store,scope,record,{signal,rows,allowedScopes=[scope],onProgress=()=>{},catalogOnly=false}={}) {
   check(signal);
   const key=catalogKey(scope,record),saved=await readRecord(db,store,key,{signal});
-  if(saved?.version===3 && saved.root===record.root)return saved;
-  const descriptors=[],metadata=[];
-  let index=0;
-  for await(const descriptor of iterateRecordArrayDescriptors(db,store,record,{signal})){
-    const row=rows?Object.fromEntries(FIELDS.filter(field=>rows[index][field]!==undefined).map(field=>[field,rows[index][field]]))
-      :await readRecordFields(db,store,descriptor,FIELDS,{signal});
-    if(row.lineage?.scope && !allowedScopes.includes(row.lineage.scope))throw new Error('Saved architecture contains rows owned by another project or repository.');
-    // Inline rows may contain evidence. Retain only a storage reference while
-    // scanning a cold Functional cohort, never all decoded inline row bodies.
-    descriptors.push(isChunkedRecord(descriptor)?descriptor:await stageRecord(db,store,scope,descriptor,{signal}));
-    metadata.push(row);index++;
-    if(index%128===0){onProgress(index);await pause();}
+  if(saved?.version===4 && saved.root===record.root)return saved;
+  const summaryKey=`${scope}:hazard-summary:v1:${revision(record)}`;
+  if(catalogOnly){
+    const summary=await readRecord(db,store,summaryKey,{signal});
+    if(summary?.version===1 && summary.root===record.root)return summary;
   }
-  let functional=rows?functionalModelIsReady(rows):functionalCatalogKeysReady(metadata);
-  if(functional && !rows){
-    // One-time compatibility validation is bounded to one source row. Never
-    // trust a persisted abstraction after its implementation has been edited.
-    for(let i=0;i<metadata.length;i++){
-      if(metadata[i].lineage?.status==='historical')continue;
-      const row=await hydrateRecord(db,store,descriptors[i],{signal});
-      if(await functionalInputKeyAsync(row,{signal})!==metadata[i].functionalAbstraction.inputKey){functional=false;break;}
-      if(i%32===0){onProgress(i);await pause();}
+  const descriptors=[],metadata=[];
+  // Bound concurrent metadata reads. Serial row-by-row IndexedDB round trips
+  // dominate cold discovery; evidence fields are never requested here.
+  let batch=[],index=0;
+  const consume=async()=>{
+    const offset=index,values=rows?batch.map((descriptor,i)=>
+      Object.fromEntries(FIELDS.filter(field=>rows[offset+i][field]!==undefined).map(field=>[field,rows[offset+i][field]])))
+      :await readRecordFieldsBatch(db,store,batch,FIELDS,{signal});
+    check(signal);
+    for(let i=0;i<values.length;i++){
+      const row=values[i],descriptor=batch[i];
+      if(row.lineage?.scope && !allowedScopes.includes(row.lineage.scope))throw new Error('Saved architecture contains rows owned by another project or repository.');
+      if(!catalogOnly)descriptors.push(isChunkedRecord(descriptor)?descriptor:await stageRecord(db,store,scope,descriptor,{signal}));
+      metadata.push(row);
     }
+    index+=values.length;batch=[];onProgress(index);
+    await pause();
+  };
+  for await(const descriptor of iterateRecordArrayDescriptors(db,store,record,{signal})){
+    batch.push(descriptor);if(batch.length===128)await consume();
+  }
+  if(batch.length)await consume();
+  const functional=functionalCatalogKeysReady(metadata);
+  if(catalogOnly){
+    const groups=new Map(),seen=new Set();
+    for(let i=0;i<metadata.length;i++){
+      const row=metadata[i];
+      if(functional){
+        if(row.lineage?.status==='historical')continue;
+        const key=functionalCatalogKey(row);
+        if(seen.has(key))continue;
+        seen.add(key);
+      }
+      for(const allocation of functional?functionalScopes(row):architectureRowScopes(row)){
+        if(!groups.has(allocation.key))groups.set(allocation.key,{...allocation,count:0});
+        groups.get(allocation.key).count++;
+      }
+      if(i%1024===0){check(signal);await pause();}
+    }
+    const summary={version:1,root:record.root,scope,functional,sourceRows:metadata.length,
+      error:!functional && metadata.some(row=>row.functionalAbstraction)?invalidFunctional:'',groups:[...groups.values()]};
+    check(signal);await writeRecord(db,store,summaryKey,summary,{signal});return summary;
   }
   const groups=new Map(),members=new Map(),internals=new Map();
-  const add=(scope,entry)=>{if(!groups.has(scope.key))groups.set(scope.key,{...scope,entries:[]});groups.get(scope.key).entries.push(entry);};
+  const add=(allocation,entry)=>{
+    if(!groups.has(allocation.key))groups.set(allocation.key,{...allocation,entries:[]});
+    groups.get(allocation.key).entries.push(entry);
+  };
   if(functional){
     for(let i=0;i<metadata.length;i++){
       const row=metadata[i];if(row.lineage?.status==='historical')continue;
       const model=row.functionalAbstraction,key=functionalCatalogKey(row);
       if(!members.has(key))members.set(key,[]);members.get(key).push(i);
-      if(model.disposition==='internal'){if(!internals.has(model.source.id))internals.set(model.source.id,[]);internals.get(model.source.id).push(i);}
+      if(model.disposition==='internal'){
+        if(!internals.has(model.source.id))internals.set(model.source.id,[]);
+        internals.get(model.source.id).push(i);
+      }
+      if(i%1024===0){check(signal);await pause();}
     }
     let ordinal=0;
     for(const [key,direct] of [...members].sort(([a],[b])=>a.localeCompare(b))){
@@ -51,21 +90,22 @@ export async function ensureArchitectureHazardCatalog(db,store,scope,record,{sig
       const first=metadata[direct[0]],model=first.functionalAbstraction;
       const supporting=model.disposition==='internal'||model.importedSnapshot?[]:[model.source.id,model.target?.id].flatMap(id=>internals.get(id)||[]);
       const indices=[...new Set([...direct,...supporting])].sort((a,b)=>a-b);
-      const input=rows?indices.map(index=>rows[index]):await hydrateRecordSelection(db,store,indices.map(index=>descriptors[index]),{signal,immutableEvidence:true});
-      const traceId=functionalCatalogTraceId(first,key);
-      const projected=buildCatalogFunctionalRows(input,indices,new Map([[traceId,ordinal]])).find(row=>row.traceId===traceId);
-      if(!projected)throw new Error('Functional catalog projection is incomplete.');
-      const descriptor=await stageRecord(db,store,scope,projected,{signal});
-      for(const allocation of architectureRowScopes(projected))add(allocation,{ordinal,descriptor});
-      await pause();
+      const entry={ordinal,traceId:functionalCatalogTraceId(first,key),indices,
+        descriptors:indices.map(index=>descriptors[index]),inputKeys:indices.map(index=>metadata[index].functionalAbstraction.inputKey)};
+      for(const allocation of functionalScopes(first))add(allocation,entry);
+      if(ordinal%128===0){onProgress(ordinal);await pause();}
     }
   }else{
-    for(let index=0;index<metadata.length;index++)for(const allocation of architectureRowScopes(metadata[index]))add(allocation,{index,descriptor:descriptors[index]});
+    for(let index=0;index<metadata.length;index++){
+      for(const allocation of architectureRowScopes(metadata[index]))add(allocation,{index,descriptor:descriptors[index]});
+      if(index%1024===0){check(signal);await pause();}
+    }
   }
-  const catalog={version:3,root:record.root,functional,sourceRows:metadata.length,
-    error:!functional && metadata.some(row=>row.functionalAbstraction)?'Complete Functional processing for this source before hazard analysis.':'',groups:[]};
+  const catalog={version:4,root:record.root,scope,functional,sourceRows:metadata.length,
+    error:!functional && metadata.some(row=>row.functionalAbstraction)?invalidFunctional:'',groups:[]};
   for(const group of groups.values()){
-    const entriesRecord=await stageRecord(db,store,`${scope}:hazard-membership:v1`,group.entries,{signal});
+    check(signal);
+    const entriesRecord=await stageRecord(db,store,`${scope}:hazard-membership:v4`,group.entries,{signal});
     catalog.groups.push({key:group.key,label:group.label,count:group.entries.length,entriesRecord});
   }
   check(signal);await writeRecord(db,store,key,catalog,{signal});return catalog;
@@ -74,11 +114,32 @@ export async function ensureArchitectureHazardCatalog(db,store,scope,record,{sig
 export async function readArchitectureHazardSelection(db,store,record,catalog,selectedKeys,{signal,onMetrics}={}) {
   if(catalog.root!==record.root)throw new Error('Architecture catalog does not match the selected source revision.');
   const selected=selectedKeys===undefined?catalog.groups:catalog.groups.filter(group=>selectedKeys.has(group.key));
-  const entries=[];for(const group of selected)for(const entry of await hydrateRecord(db,store,group.entriesRecord,{signal}))entries.push(entry);
+  const entries=[];
+  for(const group of selected)for(const entry of await hydrateRecord(db,store,group.entriesRecord,{signal}))entries.push(entry);
   let rows=[];const sourceIndices=[];
   if(catalog.functional){
-    const unique=new Map(entries.map(entry=>[entry.descriptor.root,entry]));
-    rows=await hydrateRecordSelection(db,store,[...unique.values()].sort((a,b)=>a.ordinal-b.ordinal).map(entry=>entry.descriptor),{signal,immutableEvidence:true,onMetrics});
+    const unique=new Map(entries.map(entry=>[entry.ordinal,entry]));
+    const projected=[];
+    for(const entry of [...unique.values()].sort((a,b)=>a.ordinal-b.ordinal)){
+      check(signal);
+      const key=`${catalog.scope}:hazard-projection:v4:${revision(record)}:${entry.ordinal}`;
+      let prepared=await readRecord(db,store,key,{signal});
+      if(prepared?.root!==record.root || prepared?.ordinal!==entry.ordinal || !isChunkedRecord(prepared?.descriptor)){
+        // Validate only the selected group and its complete supporting closure.
+        // An invalid group never returns partial or unvalidated analysis rows.
+        const input=await hydrateRecordSelection(db,store,entry.descriptors,{signal,immutableEvidence:true,onMetrics});
+        for(let i=0;i<input.length;i++){
+          if(await functionalInputKeyAsync(input[i],{signal})!==entry.inputKeys[i])return {rows:[],sourceIndices:[],preparedFunctional:false,error:invalidFunctional};
+        }
+        const row=buildCatalogFunctionalRows(input,entry.indices,new Map([[entry.traceId,entry.ordinal]])).find(row=>row.traceId===entry.traceId);
+        if(!row)throw new Error('Functional catalog projection is incomplete.');
+        const descriptor=await stageRecord(db,store,catalog.scope,row,{signal});
+        prepared={root:record.root,ordinal:entry.ordinal,descriptor};
+        check(signal);await writeRecord(db,store,key,prepared,{signal});
+      }
+      projected.push(prepared.descriptor);
+    }
+    rows=await hydrateRecordSelection(db,store,projected,{signal,immutableEvidence:true,onMetrics});
   }else{
     const unique=new Map(entries.map(entry=>[entry.index,entry]));
     const ordered=[...unique.values()].sort((a,b)=>a.index-b.index);

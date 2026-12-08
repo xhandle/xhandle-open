@@ -116,7 +116,7 @@ async function writeCbaRowsToIndexedDBNow(key, rows, options) {
     const data=Array.isArray(rows)?rows:[];
     const record=await writeRecord(db, XHANDLE_IDB_CBA_STORE, key, data, {...options,removeKeys:[`${key}:storage-deleted`,`${key}:storage-cleanup-pending`]});
     changed();
-    try{await ensureArchitectureHazardCatalog(db,XHANDLE_IDB_CBA_STORE,key,record,{...options,rows:data});}catch(error){if(options?.signal?.aborted)throw error;/* The saved source remains authoritative; catalog discovery retries independently. */}
+    try{await ensureArchitectureHazardCatalog(db,XHANDLE_IDB_CBA_STORE,key,record,{...options,rows:data,catalogOnly:true});}catch(error){if(options?.signal?.aborted)throw error;/* The saved source remains authoritative; catalog discovery retries independently. */}
     return true;
   }
   catch { return false; } finally { db.close(); }
@@ -514,7 +514,7 @@ async function readFirstArchitectureHazardSourceNow(keys,{catalogOnly=false,sele
         if(runningScopes.has(key) || [...pendingInMemory.values()].some(value=>value.scope===key) || await readLatestArchitectureCheckpoint(key))throw new Error('Finish or restore the pending architecture analysis before preparing scoped loading. Existing analysis and checkpoints are preserved.');
         record=await writeRecord(db,XHANDLE_IDB_CBA_STORE,key,record,{signal});
       }
-      const catalog=await ensureArchitectureHazardCatalog(db,XHANDLE_IDB_CBA_STORE,key,record,{signal,allowedScopes:unique,onProgress});
+      const catalog=await ensureArchitectureHazardCatalog(db,XHANDLE_IDB_CBA_STORE,key,record,{signal,allowedScopes:unique,onProgress,catalogOnly});
       const current=await rawRecord(db,XHANDLE_IDB_CBA_STORE,key,{signal});
       if(current?.root!==record.root || await rawRecord(db,XHANDLE_IDB_CBA_STORE,`${unique[0]}:storage-deleted`,{signal}))throw Object.assign(new Error('Architecture changed while preparing the selected scope. Refresh sources and retry.'),{code:'SOURCE_PUBLICATION_CONFLICT'});
       const summary={key,found:true,groups:catalog.groups.map(({entriesRecord,...group})=>group),sourceRows:catalog.sourceRows,error:catalog.error,revision:record.root};

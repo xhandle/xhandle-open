@@ -24,3 +24,20 @@ test('deselecting an entire-project item produces an explicit subset',()=>{
  const scope=render();act(()=>button('Choose CSCIs').click());act(()=>document.querySelector('input').click());act(()=>button('Apply scope').click());
  expect(scope.change).toHaveBeenCalledWith('selected',groups.slice(1).map(group=>group.key));
 });
+
+test('640 CSCI choices keep cards and table bounded and retain selections across pages',()=>{
+ const largeGroups=Array.from({length:640},(_,index)=>({key:`synthetic-${index}`,label:`Component ${index}`,sourceLabel:'Synthetic source',count:400}));
+ const scope=render({groups:largeGroups});
+ act(()=>button('Choose CSCIs').click());
+ expect(document.querySelectorAll('input')).toHaveLength(12);
+ act(()=>button('Selected CSCIs').click());
+ act(()=>document.querySelector('input').click());
+ for(let page=0;page<53;page++)act(()=>button('Next').click());
+ expect(document.querySelectorAll('input')).toHaveLength(4);
+ act(()=>document.querySelectorAll('input')[3].click());
+ act(()=>button('Table').click());expect(document.querySelectorAll('tbody tr')).toHaveLength(4);
+ for(let page=0;page<53;page++)act(()=>button('Previous').click());
+ expect(document.querySelectorAll('tbody tr')).toHaveLength(12);expect(document.querySelector('input').checked).toBe(true);
+ act(()=>button('Apply scope').click());
+ expect(scope.change).toHaveBeenCalledWith('selected',['synthetic-0','synthetic-639']);
+});
