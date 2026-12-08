@@ -147,3 +147,17 @@ it('keeps the existing Entire project run identity while deferring its architect
   act(()=>scope.change('entire'));await settle();expect(scope.id).toBe(id);expect(scope.awaitingSelection).toBe(false);expect(scope.rows).toHaveLength(2);expect(loadSource).toHaveBeenCalledTimes(2);
  }finally{act(()=>root.unmount());}
 });
+
+it('restores saved CSCI scope before source hydration and blocks missing saved CSCIs',async()=>{
+ let scope;const loadSource=jest.fn(async(owner,source)=>({id:source.id,label:source.id,rows,repoMeta:{}}));
+ const sourceKey=JSON.stringify(['one','scope']);
+ const loadCatalog=async(owner,source)=>({id:source.id,label:source.id,groups:[{key:'scope',label:'Control',count:1}]});
+ function Probe({saved}){scope=useProjectHazardScope({project,enabled:true,loadSource,loadCatalog,revision,savedSelection:saved});return null;}
+ const root=createRoot(document.createElement('div'));
+ try{
+  await act(async()=>root.render(<Probe saved={{mode:'selected',selected:[sourceKey]}}/>));
+  expect(scope.awaitingSelection).toBe(false);expect(scope.selected).toEqual([sourceKey]);expect(loadSource.mock.calls.map(call=>call[1].id)).toEqual(['one']);
+  await act(async()=>root.render(<Probe saved={{mode:'selected',selected:['missing']}}/>));
+  expect(scope.blocked).toBe(true);expect(scope.selected).toEqual(['missing']);
+ }finally{act(()=>root.unmount());}
+});
