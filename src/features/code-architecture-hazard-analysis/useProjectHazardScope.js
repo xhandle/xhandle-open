@@ -9,7 +9,7 @@ registerDiagnosticGuard('inactiveModelCleanup',1);
 const EMPTY = [];
 const EMPTY_CONTEXT = {};
 const EMPTY_STATE = {projectId:null, loading:true, error:''};
-export default function useProjectHazardScope({project, enabled, sourceReady = true, sourceError: ownerError = '', loadSource, loadCatalog, onModeChange, onReload, revision}) {
+export default function useProjectHazardScope({project, enabled, sourceReady = true, sourceError: ownerError = '', loadSource, loadCatalog, onModeChange, onReload, revision, savedSelection, onSelectionChange}) {
   const loader = useRef(loadSource); loader.current = loadSource;
   const catalogLoader=useRef(loadCatalog);catalogLoader.current=loadCatalog;
   const modeListener=useRef(onModeChange);modeListener.current=onModeChange;
@@ -23,10 +23,11 @@ export default function useProjectHazardScope({project, enabled, sourceReady = t
     const changed=event=>{if(event.detail?.db==='xhandle' && event.detail?.stores?.includes('copilot_baseline'))setStorageRevision(value=>value+1);};
     window.addEventListener(BACKUP_DATA_CHANGED_EVENT,changed);return()=>window.removeEventListener(BACKUP_DATA_CHANGED_EVENT,changed);
   },[enabled,Boolean(loadCatalog)]); // eslint-disable-line react-hooks/exhaustive-deps
-  const mode = choice && choice.projectId === project?.id ? choice.mode : 'entire';
-  const awaitingSelection=Boolean(loadCatalog) && (!choice || choice.projectId!==project?.id);
+  const effectiveChoice = choice?.projectId === project?.id ? choice : savedSelection && savedSelection.mode !== 'unselected' ? {projectId:project?.id,...savedSelection} : null;
+  const mode = effectiveChoice && effectiveChoice.projectId === project?.id ? effectiveChoice.mode : 'entire';
+  const awaitingSelection=Boolean(loadCatalog) && (!effectiveChoice || effectiveChoice.projectId!==project?.id);
   useEffect(()=>{modeListener.current?.(mode);},[mode]);
-  const selected = useMemo(() => choice && choice.projectId === project?.id ? choice.selected : [], [choice,project?.id]);
+  const selected = effectiveChoice?.selected || EMPTY;
   // React may retain a previous state value in its alternate render tree.
   // Heavy row bodies have one explicit owner, retired independently of state.
   const ownedModel = useRef(null);
@@ -128,7 +129,7 @@ export default function useProjectHazardScope({project, enabled, sourceReady = t
   const id = projectHazardScopeId(mode, selected);
   return {mode, selected, groups, rows, loading, error, invalid, awaitingSelection, id, sources:model?.sources || EMPTY, analyzedSources, context:model?.context || EMPTY_CONTEXT,
     blocked:mode !== 'legacy' && (awaitingSelection || loading || !!error || invalid || !rows.length),
-    change:(nextMode, nextSelected = selected) => setChoice({projectId:project?.id, mode:nextMode, selected:nextMode === 'single' ? nextSelected.slice(0,1) : nextSelected}),
+    change:(nextMode, nextSelected = selected) => {const keys=nextMode === 'single' ? nextSelected.slice(0,1) : nextSelected;onSelectionChange?.(nextMode,keys);setChoice({projectId:project?.id,mode:nextMode,selected:keys});},
     selectForProject:(projectId, nextMode, nextSelected=[]) => setChoice({projectId,mode:nextMode,selected:nextSelected}),
     reload:() => {reloadListener.current?.();retry(value => value + 1);}};
 }

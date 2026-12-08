@@ -1,3 +1,6 @@
+import {Settings,Sparkles,X,Download,Trash2,PanelLeftOpen,ChevronsDown,ChevronsUp} from 'lucide-react';
+import FunctionalDiagramWorkspace from '../../components/FunctionalDiagramWorkspace';
+import ProjectTabSideToolbar,{ProjectTabToolbarSection,ProjectTabToolbarField,ProjectTabToolbarButton,ProjectTabToolbarStatus} from '../../components/ProjectTabSideToolbar';
 import {beginArtifactStorageWork} from '../code-architecture-assurance/artifactUtils';
 import useOrdinalHazardFreshness from './useOrdinalHazardFreshness';
 import React,{useEffect,useMemo,useState,useRef} from 'react';
@@ -5,9 +8,12 @@ import CodeArchitectureHazardSummaryTable from './CodeArchitectureHazardSummaryT
 import {openBoundedHazardStore} from './boundedHazardStore';
 import {ordinalRunDescriptor,notifyOrdinalRun,ORDINAL_HAZARD} from './boundedHazardRunAdapter';
 import {createCompressedDiskArchiveSink} from '../code-architecture-transfer/diskArchiveSink';
+const controlClass='rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 disabled:cursor-not-allowed disabled:opacity-50';
 const fields=['Safety Constraint','Software Safety Requirement','Verification','Assumptions','Safety Significance Rationale','Guide Phrase Applicability Rationale'];
 const encode=row=>row.map(value=>'"'+String(value??'').replace(/"/g,'""')+'"').join(',')+'\r\n';
 export default function OrdinalHazardPanel(props){
+ const collapsed=!!props.toolbarCollapsed;
+ const [showResults,setShowResults]=useState(true),[collapseAllRequest,setCollapseAllRequest]=useState({version:0,collapsed:false});
  const [editedRun,setEditedRun]=useState(null),[search,setSearch]=useState(''),[filters,setFilters]=useState({}),[sort,setSort]=useState(''),[direction,setDirection]=useState('asc'),[offset,setOffset]=useState(0),[query,setQuery]=useState(null),[page,setPage]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[attempt,setAttempt]=useState(0),[progress,setProgress]=useState(null);
  const [options,setOptions]=useState([]),[optionsLoading,setOptionsLoading]=useState(false),[optionsTruncated,setOptionsTruncated]=useState(false);
  const [editOrdinal,setEditOrdinal]=useState(''),[field,setField]=useState(fields[0]),[value,setValue]=useState('');
@@ -41,39 +47,57 @@ export default function OrdinalHazardPanel(props){
  };
  const copy=async columns=>{try{if(query.count>256)throw Error('Use streaming export for more than one page of matching rows.');await navigator.clipboard.writeText([columns.map(i=>headers[i]).join('\t'),...rows.map(row=>columns.map(i=>String(row[i]??'')).join('\t'))].join('\n'));}catch(e){setError(e.message);}};
  const remotePage={total:query?.count || 0,unfilteredTotal:run.validatedAssessments,rowIndices:visiblePage?.rowIndices || [],filters:Object.fromEntries(Object.entries(filters).map(([name,values])=>[headers.indexOf(name),values])),setFilter:(column,values)=>setFilters(old=>{const next={...old};if(values.length)next[headers[column]]=values;else delete next[headers[column]];return next;}),clearFilters:()=>{setFilters({});setSearch('');},options,optionsLoading,optionsTruncated,requestOptions,cancelOptions,optionsRequest,optionsSourceKey,copy};
- return <section className="flex h-full min-h-0 flex-col" aria-label="Saved paged STPA results" data-run-id={run.id}>
-  {props.analysisScopeControl}
-  {freshness.checking && <p role="status">Checking saved source freshness…</p>}
-  {freshness.stale && <p role="alert">Saved results refer to earlier source or context inputs. Generate current assessments before using them downstream. {freshness.error}</p>}
-  <div className="flex flex-wrap items-center gap-2 border-b p-3">
-   <select aria-label="Hazard method" value={props.method || 'STPA-Textbook'} onChange={e=>props.onMethodChange?.(e.target.value)}><option value="STPA-Textbook">STPA</option><option value="HARA">HARA</option></select>
-   <button disabled={props.isRunning || props.analysisBlocked} onClick={()=>props.onRunAnalysis?.(props.method)}>Continue analysis</button>
-   <button disabled={props.isRunning || props.analysisBlocked} onClick={()=>props.onRunAnalysis?.(props.method,{regenerate:true})}>Regenerate analysis</button>
-   {!props.reviewMode && <button disabled={props.isRunning || props.isResetting} onClick={props.onClearContents}>Clear analysis…</button>}
-   {props.isRunning && <button onClick={props.onCancelAnalysis}>Stop analysis</button>}
-   <select aria-label="Operational context" value={context} onChange={e=>props.onSelectedOperationalContextChange?.(e.target.value)}><option value="all">All contexts</option>{(props.operationalContexts || []).map(item=><option key={item.id} value={item.id}>{item.scenario}</option>)}</select>
-   <span>{run.validatedAssessments.toLocaleString()} of {run.totalAssessments.toLocaleString()} assessments durable · {run.runState}</span>
-  </div>
+ return <FunctionalDiagramWorkspace showControls={false} viewMode={props.splitView && props.diagram?'split':'table'} diagram={props.splitView?props.diagram:null} tableLabel="Code architecture hazard analysis table" onDiagramResize={()=>window.dispatchEvent(new Event('resize'))} table={
+ <section className="flex h-full min-h-0 min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white" aria-label="Saved paged STPA results" data-run-id={run.id}>
+  <ProjectTabSideToolbar label="Code Architecture Hazard Analysis tools" collapsed={collapsed} onCollapsedChange={props.onToolbarCollapsedChange} className="h-full rounded-none border-0 border-r border-slate-200">
+   <ProjectTabToolbarSection title="Analysis setup" collapsed={collapsed}>
+    {collapsed && <ProjectTabToolbarButton icon={<Settings size={17}/>} label="Show analysis setup" collapsed onClick={()=>props.onToolbarCollapsedChange?.(false)}/>}
+    {!collapsed && <fieldset disabled={props.isRunning || props.reviewMode}>{props.analysisScopeControl}</fieldset>}
+    <ProjectTabToolbarField label="Method" collapsed={collapsed}>
+     <select className={`${controlClass} w-full`} aria-label="Hazard method" disabled={props.isRunning || props.reviewMode} value={props.method || 'STPA-Textbook'} onChange={e=>props.onMethodChange?.(e.target.value)}><option value="STPA-Textbook">STPA</option><option value="HARA">HARA</option></select>
+    </ProjectTabToolbarField>
+    <ProjectTabToolbarField label="Project scenario" collapsed={collapsed}>
+     <select className={`${controlClass} w-full`} aria-label="Operational context" disabled={props.isRunning || props.reviewMode} value={context} onChange={e=>props.onSelectedOperationalContextChange?.(e.target.value)}><option value="all">All contexts</option>{(props.operationalContexts || []).map(item=><option key={item.id} value={item.id}>{item.scenario}</option>)}</select>
+    </ProjectTabToolbarField>
+    <ProjectTabToolbarButton icon={<Settings size={17}/>} label="Project scenario catalog" collapsed={collapsed} disabled={props.isRunning || props.reviewMode || !props.onManageOperationalContexts} onClick={props.onManageOperationalContexts}/>
+   </ProjectTabToolbarSection>
+   <ProjectTabToolbarSection title="Actions" collapsed={collapsed}>
+    {!props.reviewMode && <>
+     <ProjectTabToolbarButton icon={<Sparkles size={17}/>} label="Continue hazard analysis" tone="primary" collapsed={collapsed} disabled={props.isRunning || props.analysisBlocked || !props.onRunAnalysis} onClick={()=>props.onRunAnalysis?.(props.method)}/>
+     <ProjectTabToolbarButton icon={<Sparkles size={17}/>} label="Regenerate hazard analysis" collapsed={collapsed} disabled={props.isRunning || props.analysisBlocked || !props.onRunAnalysis} onClick={()=>props.onRunAnalysis?.(props.method,{regenerate:true})}/>
+     {props.isRunning && <ProjectTabToolbarButton icon={<X size={17}/>} label="Stop analysis" tone="danger" collapsed={collapsed} disabled={!props.onCancelAnalysis} onClick={props.onCancelAnalysis}/>}
+    </>}
+    {props.diagram && <ProjectTabToolbarButton icon={<PanelLeftOpen size={17}/>} label={props.splitView?'Table only':'Split view'} collapsed={collapsed} onClick={()=>props.onSplitViewChange?.(!props.splitView)}/>}
+    <ProjectTabToolbarButton icon={<Download size={17}/>} label="Export matching CSV.gz" tone="success" collapsed={collapsed} disabled={busy || !query} onClick={exportCsv}/>
+    <ProjectTabToolbarButton icon={collapseAllRequest.collapsed?<ChevronsDown size={17}/>:<ChevronsUp size={17}/>} label={collapseAllRequest.collapsed?'Expand all groups':'Collapse all groups'} collapsed={collapsed} disabled={!visiblePage || !showResults} onClick={()=>setCollapseAllRequest(old=>({version:old.version+1,collapsed:!old.collapsed}))}/>
+    <ProjectTabToolbarButton icon={showResults?<ChevronsUp size={17}/>:<ChevronsDown size={17}/>} label={showResults?'Hide results':'Show results'} collapsed={collapsed} onClick={()=>setShowResults(value=>!value)}/>
+    {!props.reviewMode && <ProjectTabToolbarButton icon={<Trash2 size={17}/>} label="Clear analysis…" tone="danger" collapsed={collapsed} disabled={props.isRunning || props.isResetting || !props.onClearContents} onClick={props.onClearContents}/>}
+    <ProjectTabToolbarStatus collapsed={collapsed}>{run.validatedAssessments.toLocaleString()} of {run.totalAssessments.toLocaleString()} assessments durable · {run.runState}</ProjectTabToolbarStatus>
+   </ProjectTabToolbarSection>
+  </ProjectTabSideToolbar>
+  <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+  {!props.analysisBlocked && freshness.checking && <p role="status" className="p-3">Checking saved source freshness…</p>}
+  {!props.analysisBlocked && freshness.stale && <p role="alert" className="p-3">Saved results refer to earlier source or context inputs. Generate current assessments before using them downstream. {freshness.error}</p>}
   {props.isRunning && <p role="status">{props.progress?.message}</p>}
   {props.progress?.error && <p role="alert">{props.progress.message}</p>}
   {run.pendingAttempt && <p role="status">An incomplete replacement is saved. Published results remain authoritative.</p>}
   <div className="flex flex-wrap items-center gap-2 p-3">
-   <input aria-label="Search all saved hazard rows" placeholder="Search all saved rows" value={search} onChange={e=>setSearch(e.target.value)}/>
-   <select aria-label="Sort hazard rows" value={sort} onChange={e=>setSort(e.target.value)}><option value="">Assessment order</option>{headers.map(header=><option key={header}>{header}</option>)}</select>
-   <select aria-label="Sort direction" value={direction} onChange={e=>setDirection(e.target.value)}><option value="asc">Ascending</option><option value="desc">Descending</option></select>
-   <button disabled={busy || !query} onClick={exportCsv}>Export matching CSV.gz</button>
-   <button disabled={busy || offset===0} onClick={()=>setOffset(old=>Math.max(0,old-256))}>Previous page</button>
-   <button disabled={busy || !query || offset+256>=query.count} onClick={()=>setOffset(old=>old+256)}>Next page</button>
+   <input className={controlClass} aria-label="Search all saved hazard rows" placeholder="Search all saved rows" value={search} onChange={e=>setSearch(e.target.value)}/>
+   <select className={controlClass} aria-label="Sort hazard rows" value={sort} onChange={e=>setSort(e.target.value)}><option value="">Assessment order</option>{headers.map(header=><option key={header}>{header}</option>)}</select>
+   <select className={controlClass} aria-label="Sort direction" value={direction} onChange={e=>setDirection(e.target.value)}><option value="asc">Ascending</option><option value="desc">Descending</option></select>
+   <button className={controlClass} disabled={busy || offset===0} onClick={()=>setOffset(old=>Math.max(0,old-256))}>Previous page</button>
+   <button className={controlClass} disabled={busy || !query || offset+256>=query.count} onClick={()=>setOffset(old=>old+256)}>Next page</button>
    <span>Rows {query?.count?offset+1:0}–{Math.min(offset+256,query?.count || 0)} of {query?.count || 0}</span>
   </div>
   {busy && <p role="status">Loading saved rows{progress?` (${progress.completed} / ${progress.total})`:''}…</p>}
-  {error && <p role="alert">{error} <button onClick={()=>setAttempt(old=>old+1)}>Retry rows</button></p>}
+  {error && <p role="alert">{error} <button className={controlClass} onClick={()=>setAttempt(old=>old+1)}>Retry rows</button></p>}
   {visiblePage?.rows.some(row=>row.analystBasisChanged) && <p role="alert">This page includes preserved analyst values from earlier source inputs. Review their assumptions against the current source.</p>}
-  {visiblePage && <CodeArchitectureHazardSummaryTable summarySheet={[headers,...rows]} highlightedRowIndex={props.highlightedRowIndex} focusRequestKey={props.forceSummaryOpenKey} remotePage={remotePage} hazardMethod="STPA-Textbook" className="min-h-0 flex-1" showReview={false} onOpenArchitectureTarget={props.onOpenArchitectureTarget} functionalTraceIds={new Set(visiblePage.rows.map(row=>row.cells['Trace ID']))} onCollaboratorSelectionChange={props.onCollaboratorSelectionChange} selectedOperationalContextId={context} storageKey={`ordinal-hazard:${run.id}`} />}
+  {visiblePage && showResults && <CodeArchitectureHazardSummaryTable collapseAllRequest={collapseAllRequest} summarySheet={[headers,...rows]} highlightedRowIndex={props.highlightedRowIndex} focusRequestKey={props.forceSummaryOpenKey} remotePage={remotePage} hazardMethod="STPA-Textbook" className="min-h-0 flex-1" showReview={false} onOpenArchitectureTarget={props.onOpenArchitectureTarget} functionalTraceIds={new Set(visiblePage.rows.map(row=>row.cells['Trace ID']))} onCollaboratorSelectionChange={props.onCollaboratorSelectionChange} selectedOperationalContextId={context} storageKey={`ordinal-hazard:${run.id}`} />}
   {!props.reviewMode && <div className="flex flex-wrap items-center gap-2 border-t p-3">
-   <select aria-label="Assessment to edit" value={editOrdinal} onChange={e=>{setEditOrdinal(e.target.value);setValue(visiblePage?.rows[visiblePage.rowIndices.indexOf(Number(e.target.value))]?.cells[field] || '');}}><option value="">Select assessment to edit</option>{visiblePage?.rows.map((row,index)=><option key={row.id} value={visiblePage.rowIndices[index]}>{row.id}</option>)}</select>
-   <select aria-label="Assessment field" value={field} onChange={e=>{setField(e.target.value);setValue(visiblePage?.rows[visiblePage.rowIndices.indexOf(Number(editOrdinal))]?.cells[e.target.value] || '');}}>{fields.map(item=><option key={item}>{item}</option>)}</select>
-   {editOrdinal!=='' && <><textarea aria-label="Analyst value" value={value} onChange={e=>setValue(e.target.value)}/><button disabled={busy || !visiblePage} onClick={save}>Save analyst edit</button></>}
+   <select className={controlClass} aria-label="Assessment to edit" value={editOrdinal} onChange={e=>{setEditOrdinal(e.target.value);setValue(visiblePage?.rows[visiblePage.rowIndices.indexOf(Number(e.target.value))]?.cells[field] || '');}}><option value="">Select assessment to edit</option>{visiblePage?.rows.map((row,index)=><option key={row.id} value={visiblePage.rowIndices[index]}>{row.id}</option>)}</select>
+   <select className={controlClass} aria-label="Assessment field" value={field} onChange={e=>{setField(e.target.value);setValue(visiblePage?.rows[visiblePage.rowIndices.indexOf(Number(editOrdinal))]?.cells[e.target.value] || '');}}>{fields.map(item=><option key={item}>{item}</option>)}</select>
+   {editOrdinal!=='' && <><textarea className={controlClass} aria-label="Analyst value" value={value} onChange={e=>setValue(e.target.value)}/><button className={controlClass} disabled={busy || !visiblePage} onClick={save}>Save analyst edit</button></>}
   </div>}
- </section>;
+ </div>
+ </section>}/>;
 }
