@@ -163,7 +163,7 @@ const evidencePath = path => (path.length >= 2 && (
   (path[path.length - 3] === 'codeEvidence' && ['files', 'sourceFunctions'].includes(path[path.length - 2])) ||
   (path[path.length - 3] === 'sourceEvidence' && path[path.length - 2] === 'functions')));
 
-function recordReader(db, store, { signal, cacheBytes = 4 * 1024 * 1024, immutableEvidence = false, onMetrics } = {}) {
+function recordReader(db, store, { signal, cacheBytes = 4 * 1024 * 1024, immutableEvidence = false, onMetrics, prefetchedParts } = {}) {
   const cache = new Map(), evidence = new Map();
   let bytes = 0, peakCacheBytes = 0, chunksRead = 0, lastYield = Date.now();
   const tick = async () => {
@@ -175,7 +175,7 @@ function recordReader(db, store, { signal, cacheBytes = 4 * 1024 * 1024, immutab
     let text = cache.get(key);
     if (text !== undefined) { cache.delete(key); cache.set(key, text); }
     else {
-      text = await rawRecord(db, store, key, { signal }); chunksRead++;
+      text = prefetchedParts?.has(key) ? prefetchedParts.get(key) : await rawRecord(db, store, key, { signal }); chunksRead++;
       if (typeof text !== 'string') throw new Error('Saved analysis is missing a data chunk. Restore its complete backup.');
       const size = text.length * 2;
       while (bytes + size > cacheBytes && cache.size) { const oldest = cache.keys().next().value; bytes -= cache.get(oldest).length * 2; cache.delete(oldest); }
@@ -413,6 +413,29 @@ export async function readRecordFields(db, store, value, names, options = {}) {
   if(isChunkedRecord(value))await visit(value.root);
   else for(const name of names)if(value?.[name]!==undefined)result[name]=value[name];
   return result;
+}
+
+// Bounded root prefetch amortizes IndexedDB transaction overhead. Only row
+// descriptors are fetched; nested evidence is still excluded by field projection.
+export async function readRecordFieldsBatch(db, store, values, names, options = {}) {
+  if(values.length>128)throw new Error('Metadata read batch exceeds 128 rows.');
+  aborted(options.signal);
+  const refs=[...new Set(values.filter(isChunkedRecord).map(value=>value.root))];
+  const prefetchedParts=new Map();
+  if(refs.length){
+    const tx=db.transaction(store,'readonly'),done=transactionDone(tx);
+    done.catch(()=>{});
+    const stop=()=>{try{tx.abort();}catch{}};
+    options.signal?.addEventListener('abort',stop,{once:true});
+    try{
+      const requests=refs.map(ref=>requestValue(tx.objectStore(store).get(ref)));
+      const records=await Promise.all(requests);await done;
+      records.forEach((record,index)=>prefetchedParts.set(refs[index],record?.value));
+    }catch(error){stop();await done.catch(()=>{});throw error;}
+    finally{options.signal?.removeEventListener('abort',stop);}
+  }
+  aborted(options.signal);
+  return Promise.all(values.map(value=>readRecordFields(db,store,value,names,{...options,prefetchedParts})));
 }
 
 // One reader per selection preserves shared immutable evidence across rows,

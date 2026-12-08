@@ -87,7 +87,8 @@ test('foreign lineage and stale Functional input are rejected without rewriting 
  const rows=restoreFunctionalCsvSnapshot([make(0)].map(row=>({...row,functionalCsvSnapshot:{version:1,kind:'interaction'}})));
  rows[0].action='Changed without reprocessing';
  const db=await openCbaIndexedDB();const {writeRecord}=require('../code-architecture-storage/chunkedRecord');await writeRecord(db,store,scope,rows);db.close();
- expect((await readFirstArchitectureHazardSource([scope],{catalogOnly:true})).error).toMatch(/Functional processing/);
+ expect((await readFirstArchitectureHazardSource([scope],{catalogOnly:true})).groups).toHaveLength(1);
+ expect((await readFirstArchitectureHazardSource([scope],{selectedKeys:keys('Selected')})).error).toMatch(/Functional processing/);
  const foreign=scope+'-foreign',other=await openCbaIndexedDB();await writeRecord(other,store,foreign,[{...make(0),lineage:{scope:'cba:another-project:source'}}]);other.close();
  await expect(readFirstArchitectureHazardSource([foreign],{catalogOnly:true})).rejects.toThrow(/another project/);
 });
@@ -129,4 +130,133 @@ test('selected rows share immutable stored evidence while retaining independent 
  const selected=await readFirstArchitectureHazardSource([scope],{selectedKeys:keys('Selected')});
  expect(selected.rows).toEqual(rows);expect(selected.rows[0]).not.toBe(selected.rows[1]);
  expect(selected.rows[0].codeEvidence.files).toBe(selected.rows[1].codeEvidence.files);expect(Object.isFrozen(selected.rows[0].codeEvidence.files)).toBe(true);
+});
+
+test.each([false,true])('cold picker builds only category summaries without membership or projected records: functional=%s',async functional=>{
+ const input=[make(0),make(1,'Selected','Other'),make(2,'Other')];
+ const rows=functional?restoreFunctionalCsvSnapshot(input.map(row=>({...row,functionalCsvSnapshot:{version:1,kind:'interaction'}}))):input;
+ const db=await openCbaIndexedDB();
+ const {writeRecord}=require('../code-architecture-storage/chunkedRecord');
+ await writeRecord(db,store,scope,rows);
+ const before=await rawRecord(db,store,scope);
+ const records=await new Promise(resolve=>{const request=db.transaction(store).objectStore(store).getAll();request.onsuccess=()=>resolve(request.result);});
+ const evidenceKeys=new Set(records.filter(item=>typeof item.value==='string' && item.value.includes('source-0 source-0')).map(item=>item.key));
+ expect(evidenceKeys.size).toBeGreaterThan(0);
+ const prototype=Object.getPrototypeOf(db.transaction(store).objectStore(store));
+ const originalPut=prototype.put,written=[],reads=[];
+ const originalGet=prototype.get;
+ jest.spyOn(prototype,'get').mockImplementation(function(key){reads.push(key);return originalGet.call(this,key);});
+ jest.spyOn(prototype,'put').mockImplementation(function(value,...args){written.push(value.key);return originalPut.call(this,value,...args);});
+ try{
+  const outline=await readFirstArchitectureHazardSource([scope],{catalogOnly:true});
+  expect(outline.groups.map(group=>group.count).sort()).toEqual([2,2]);
+  expect(reads.some(key=>evidenceKeys.has(key))).toBe(false);
+  expect(written.length).toBeGreaterThan(0);
+  expect(written.every(key=>key.includes(':hazard-summary:v1:'))).toBe(true);
+  expect(await rawRecord(db,store,scope)).toEqual(before);
+  const selected=await readFirstArchitectureHazardSource([scope],{selectedKeys:keys('Selected')});
+  expect([...selected.groups].sort((a,b)=>a.key.localeCompare(b.key))).toEqual([...outline.groups].sort((a,b)=>a.key.localeCompare(b.key)));
+  expect(selected.rows).toHaveLength(2);
+ }finally{db.close();}
+});
+
+test('cold Functional selection never reads unrelated evidence and warm selection reuses prepared groups',async()=>{
+ const rows=restoreFunctionalCsvSnapshot([make(0),make(1,'Selected','Other'),make(2,'Other')].map(row=>({...row,functionalCsvSnapshot:{version:1,kind:'interaction'}})));
+ const db=await openCbaIndexedDB();const {writeRecord}=require('../code-architecture-storage/chunkedRecord');
+ await writeRecord(db,store,scope,rows);
+ const records=await new Promise(resolve=>{const request=db.transaction(store).objectStore(store).getAll();request.onsuccess=()=>resolve(request.result);});
+ const unrelated=new Set(records.filter(item=>typeof item.value==='string' && item.value.includes('source-2 source-2')).map(item=>item.key));
+ const prototype=Object.getPrototypeOf(db.transaction(store).objectStore(store)),get=prototype.get,put=prototype.put,reads=[],writes=[];
+ jest.spyOn(prototype,'get').mockImplementation(function(key){reads.push(key);return get.call(this,key);});
+ jest.spyOn(prototype,'put').mockImplementation(function(value,...args){writes.push(value.key);return put.call(this,value,...args);});
+ try{
+  const first=await readFirstArchitectureHazardSource([scope],{selectedKeys:keys('Selected')});
+  expect(first.rows).toEqual(buildFunctionalModelRows(rows).filter(row=>row.fromArchitecture.csci==='Selected'||row.toArchitecture.csci==='Selected'));
+  expect(reads.some(key=>unrelated.has(key))).toBe(false);
+  expect(writes.filter(key=>key.includes(':hazard-projection:v4:')&&!key.includes(':$part:'))).toHaveLength(2);
+  reads.length=0;writes.length=0;
+  const warm=await readFirstArchitectureHazardSource([scope],{selectedKeys:keys('Selected')});
+  expect(warm.rows).toEqual(first.rows);expect(writes).toEqual([]);
+  expect(reads.some(key=>unrelated.has(key))).toBe(false);
+  const replacement=restoreFunctionalCsvSnapshot([{...make(0),action:'Replacement',functionalCsvSnapshot:{version:1,kind:'interaction'}}]);
+  await writeRecord(db,store,scope,replacement);
+  const updated=await readFirstArchitectureHazardSource([scope],{selectedKeys:keys('Selected')});
+  expect(updated.revision).not.toBe(first.revision);expect(updated.rows[0].action).toBe('Replacement');
+ }finally{db.close();}
+});
+
+test('stale supporting implementation rejects the entire selected Functional scope',async()=>{
+ const rows=restoreFunctionalCsvSnapshot([make(0,'Selected','Other'),make(1,'Other')].map(row=>({...row,functionalCsvSnapshot:{version:1,kind:'interaction'}}))).map(row=>{
+  const {importedSnapshot,importedTraceId,...model}=row.functionalAbstraction;return {...row,functionalAbstraction:model};
+ });
+ rows[1].functionalAbstraction={...rows[1].functionalAbstraction,source:rows[0].functionalAbstraction.source,target:null,disposition:'internal',kind:'internal'};
+ rows[1].action='Changed implementation';
+ const db=await openCbaIndexedDB();const {writeRecord}=require('../code-architecture-storage/chunkedRecord');
+ try{
+  await writeRecord(db,store,scope,rows);const before=await rawRecord(db,store,scope);
+  const result=await readFirstArchitectureHazardSource([scope],{selectedKeys:keys('Selected')});
+  expect(result.rows).toEqual([]);expect(result.error).toMatch(/Functional processing/);
+  expect(await rawRecord(db,store,scope)).toEqual(before);
+ }finally{db.close();}
+});
+
+test('canceling selected preparation preserves the source and a retry produces complete rows',async()=>{
+ const rows=restoreFunctionalCsvSnapshot([make(0),make(1)].map(row=>({...row,functionalCsvSnapshot:{version:1,kind:'interaction'}})));
+ await writeCbaRowsToIndexedDB(scope,rows);
+ const db=await openCbaIndexedDB(),controller=new AbortController();
+ try{
+  const before=await rawRecord(db,store,scope);
+  await expect(readFirstArchitectureHazardSource([scope],{selectedKeys:keys('Selected'),signal:controller.signal,onMetrics:()=>controller.abort()})).rejects.toMatchObject({name:'AbortError'});
+  expect(await rawRecord(db,store,scope)).toEqual(before);
+  const result=await readFirstArchitectureHazardSource([scope],{selectedKeys:keys('Selected')});
+  expect(result.rows).toEqual(buildFunctionalModelRows(rows));
+ }finally{db.close();}
+});
+
+test('native Functional grouping keeps all direct and internal support indices in the selected projection',async()=>{
+ const rows=restoreFunctionalCsvSnapshot([make(0,'Selected','Other'),make(1,'Selected','Other'),make(2,'Other')].map(row=>({...row,functionalCsvSnapshot:{version:1,kind:'interaction'}}))).map(row=>{
+  const {importedSnapshot,importedTraceId,...model}=row.functionalAbstraction;return {...row,functionalAbstraction:model};
+ });
+ rows[1].functionalAbstraction={...rows[1].functionalAbstraction,source:rows[0].functionalAbstraction.source,target:rows[0].functionalAbstraction.target};
+ rows[2].functionalAbstraction={...rows[2].functionalAbstraction,source:rows[0].functionalAbstraction.source,target:null,disposition:'internal',kind:'internal'};
+ const db=await openCbaIndexedDB();const {writeRecord}=require('../code-architecture-storage/chunkedRecord');
+ try{
+  await writeRecord(db,store,scope,rows);
+  const selected=await readFirstArchitectureHazardSource([scope],{selectedKeys:keys('Selected')});
+  expect(selected.rows).toEqual(buildFunctionalModelRows(rows).filter(row=>row.fromArchitecture.csci==='Selected'||row.toArchitecture.csci==='Selected'));
+  const interaction=selected.rows.find(row=>!row.functionalModel.internal);
+  expect(interaction.functionalModel.directSourceIndices).toEqual([0,1]);
+  expect(interaction.functionalModel.sourceIndices).toEqual([0,1,2]);
+ }finally{db.close();}
+});
+
+test('cold picker persists only a summary; detailed indexing is deferred until selection',async()=>{
+ const rows=restoreFunctionalCsvSnapshot([make(0,'Selected','Other'),make(1,'Other'),make(2,'Selected')].map(row=>({...row,functionalCsvSnapshot:{version:1,kind:'interaction'}})));
+ const db=await openCbaIndexedDB();const {writeRecord}=require('../code-architecture-storage/chunkedRecord');
+ await writeRecord(db,store,scope,rows);
+ const original=await rawRecord(db,store,scope);
+ const storedKeys=()=>new Promise((resolve,reject)=>{const request=db.transaction(store).objectStore(store).getAllKeys();request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});
+ const summary=await readFirstArchitectureHazardSource([scope],{catalogOnly:true});
+ expect(summary.groups.map(group=>group.count).sort()).toEqual([2,2]);
+ const before=await storedKeys();
+ expect(before.some(key=>key.includes(':hazard-summary:v1:'))).toBe(true);
+ expect(before.some(key=>key.includes(':hazard-membership:')||key.includes(':hazard-projection:'))).toBe(false);
+ const selected=await readFirstArchitectureHazardSource([scope],{selectedKeys:keys('Selected')});
+ expect(selected.rows).toEqual(buildFunctionalModelRows(rows).filter(row=>row.fromArchitecture.csci==='Selected'||row.toArchitecture.csci==='Selected'));
+ expect((await storedKeys()).some(key=>key.includes(':hazard-membership:'))).toBe(true);
+ expect(await rawRecord(db,store,scope)).toEqual(original);db.close();
+});
+
+test('summary batches preserve membership across batch boundaries and reject missing row chunks',async()=>{
+ const rows=Array.from({length:260},(_,index)=>make(index,index%2?'Other':'Selected'));
+ const db=await openCbaIndexedDB();const {writeRecord,iterateRecordArrayDescriptors}=require('../code-architecture-storage/chunkedRecord');
+ const record=await writeRecord(db,store,scope,rows);
+ const result=await readFirstArchitectureHazardSource([scope],{catalogOnly:true});
+ expect(result.groups.map(group=>group.count)).toEqual([130,130]);
+ const broken=scope+'-broken';await putRawRecord(db,store,broken,record);
+ for await(const descriptor of iterateRecordArrayDescriptors(db,store,record)){
+  await putRawRecord(db,store,descriptor.root,null);break;
+ }
+ await expect(readFirstArchitectureHazardSource([broken],{catalogOnly:true})).rejects.toThrow(/missing a data chunk/);
+ db.close();
 });

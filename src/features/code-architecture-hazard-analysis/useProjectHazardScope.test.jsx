@@ -162,6 +162,26 @@ it('restores saved CSCI scope before source hydration and blocks missing saved C
  }finally{act(()=>root.unmount());}
 });
 
+it('shows the catalog while a restored selected scope is still hydrating',async()=>{
+ let scope,finish;
+ const csciKey=JSON.stringify(['Control','Planning']);
+ const sourceKey=JSON.stringify(['one',csciKey]);
+ const loadCatalog=async(owner,source)=>({id:source.id,label:source.id,sourceRows:128000,groups:[{key:csciKey,label:'Control / Planning',count:400}]});
+ const loadSource=jest.fn((owner,source)=>new Promise(resolve=>{finish=()=>resolve({id:source.id,label:source.id,rows,repoMeta:{}});}));
+ function Probe(){scope=useProjectHazardScope({project,enabled:true,loadSource,loadCatalog,revision,savedSelection:{mode:'selected',selected:[sourceKey]}});return null;}
+ const root=createRoot(document.createElement('div'));
+ try{
+  await act(async()=>root.render(<Probe/>));
+  expect(loadSource).toHaveBeenCalledTimes(1);
+  expect(scope.groups).toHaveLength(2);expect(scope.sources).toHaveLength(2);
+  expect(scope.selected).toEqual([sourceKey]);expect(scope.rows).toEqual([]);
+  expect(scope.loading).toBe(true);expect(scope.blocked).toBe(true);
+  await act(async()=>finish());
+  for(let i=0;i<40&&scope.loading;i++)await act(async()=>{await new Promise(resolve=>setTimeout(resolve,5));});
+  expect(scope.loading).toBe(false);expect(scope.rows).toHaveLength(1);
+ }finally{act(()=>root.unmount());}
+});
+
 it('discovers selectable CSCIs for a restored Current source run without loading the entire project',async()=>{
  let scope;
  const loadCatalog=jest.fn(async(owner,source)=>({id:source.id,label:source.id,sourceRows:120000,groups:[{key:'synthetic-csci',label:'Synthetic CSCI',count:120000}]}));
@@ -174,4 +194,41 @@ it('discovers selectable CSCIs for a restored Current source run without loading
   expect(scope.mode).toBe('legacy');expect(loadSource).not.toHaveBeenCalled();
   expect(scope.groups).toHaveLength(2);expect(scope.sources).toHaveLength(2);
  }finally{act(()=>root.unmount());}
+});
+
+it('ends a stalled catalog read and allows retry without publishing the abandoned result',async()=>{
+ jest.useFakeTimers();
+ let scope,resolveOld,oldSignal;
+ const loadCatalog=jest.fn((owner,source,signal)=>{oldSignal=signal;return new Promise(resolve=>{resolveOld=resolve;});});
+ const loadSource=jest.fn();
+ const single={id:'timeout-project',repos:[{id:'source'}]};
+ function Probe(){scope=useProjectHazardScope({project:single,enabled:true,loadCatalog,loadSource,revision});return null;}
+ const root=createRoot(document.createElement('div'));
+ try{
+  await act(async()=>root.render(<Probe/>));
+  await act(async()=>jest.advanceTimersByTime(60000));
+  expect(oldSignal.aborted).toBe(true);expect(scope.loading).toBe(false);
+  expect(scope.error).toMatch(/Refresh sources/);expect(scope.blocked).toBe(true);
+  loadCatalog.mockResolvedValue({id:'source',label:'Source',groups:[{key:'new',label:'Recovered',count:1}]});
+  await act(async()=>scope.reload());
+  expect(scope.loading).toBe(false);expect(scope.error).toBe('');expect(scope.groups[0].label).toBe('Recovered');
+  await act(async()=>resolveOld({id:'source',groups:[{key:'old',label:'Abandoned',count:1}]}));
+  expect(scope.groups[0].label).toBe('Recovered');expect(loadSource).not.toHaveBeenCalled();
+ }finally{act(()=>root.unmount());jest.useRealTimers();}
+});
+
+it('offers retry when the active architecture owner never releases its rows',async()=>{
+ jest.useFakeTimers();let scope;
+ const loadCatalog=jest.fn(async(owner,source)=>({id:source.id,label:source.id,groups:[]}));
+ function Probe({ready}){scope=useProjectHazardScope({project,enabled:true,sourceReady:ready,loadCatalog,loadSource:jest.fn(),revision});return null;}
+ const root=createRoot(document.createElement('div'));
+ try{
+  await act(async()=>root.render(<Probe ready={false}/>));
+  await act(async()=>jest.advanceTimersByTime(60000));
+  expect(scope.loading).toBe(false);expect(scope.error).toMatch(/architecture saving took too long/);
+  expect(scope.blocked).toBe(true);expect(loadCatalog).not.toHaveBeenCalled();
+  await act(async()=>scope.reload());expect(scope.loading).toBe(true);expect(scope.error).toBe('');
+  await act(async()=>root.render(<Probe ready/>));
+  expect(scope.loading).toBe(false);expect(scope.error).toBe('');expect(loadCatalog).toHaveBeenCalledTimes(2);
+ }finally{act(()=>root.unmount());jest.useRealTimers();}
 });
