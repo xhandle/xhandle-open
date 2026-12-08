@@ -1,3 +1,4 @@
+import {hazardJsonBytes,hazardBytePages,assertHazardRecordBudget,HAZARD_BATCH_BYTES} from './hazardPageBudget';
 import {attachBoundedHazardReset} from './boundedHazardReset';
 import {packHazardPage,unpackHazardPage} from './hazardPageCodec';
 import {ownershipIdentity} from './hazardAnalystOwnership';
@@ -12,7 +13,7 @@ export const RESULT_PAGE_ROWS = 256;
 export const RESULT_PAGE_BYTES = 8 * 1024 * 1024;
 const check = signal => {if(signal?.aborted)throw new DOMException('Hazard operation cancelled.', 'AbortError');};
 const range = (id, first = 0, last = Number.MAX_SAFE_INTEGER) => IDBKeyRange.bound([id, first], [id, last]);
-const bytes = value => new TextEncoder().encode(JSON.stringify(value)).byteLength;
+const bytes = (value,limit=65536) => hazardJsonBytes(value,limit);
 const conflict = () => Object.assign(Error('Hazard run identity or durable progress changed.'), {code:'HAZARD_RUN_CONFLICT'});
 
 export async function openBoundedHazardStore({name = BOUNDED_HAZARD_DB, ordinalPrefix='HA-', editableFields} = {}) {
@@ -107,9 +108,12 @@ export async function openBoundedHazardStore({name = BOUNDED_HAZARD_DB, ordinalP
       const head=await db.get('heads',scope);
       return head ? db.get('runs',head.runId) : null;
     },
-    async commitSources(id, offset, values) {
+    async commitSources(id, offset, values, {signal} = {}) {
+      check(signal);
       if(!values.length || values.length>RESULT_PAGE_ROWS)throw Error('Invalid source page.');
-      const packed=await packHazardPage(values),digest=await hazardJsonDigest(values);
+      await assertHazardRecordBudget(values,{signal});
+      const packed=await packHazardPage(values),digest=await hazardJsonDigest(values,{signal});
+      check(signal);
       await transaction(['runs','sources'],async tx=>{
         const run=await tx.objectStore('runs').get(id);
         if(!run || run.clearedSnapshot || run.state!=='incomplete' || offset!==run.sourcesCommitted || offset+values.length>run.sourceCount)throw conflict();
@@ -125,17 +129,24 @@ export async function openBoundedHazardStore({name = BOUNDED_HAZARD_DB, ordinalP
     async source(id,ordinal){return (await this.readSources(id,ordinal,1))[0];},
     async commitPage(id, offset, rows, {signal, beforeManifest, metadataPatch} = {}) {
       check(signal);
-      if(!Number.isSafeInteger(offset) || offset<0 || !rows.length || rows.length>RESULT_PAGE_ROWS || bytes(rows)>RESULT_PAGE_BYTES)throw Error('Invalid or oversized hazard result page.');
+      if(!Number.isSafeInteger(offset) || offset<0 || !rows.length || rows.length>RESULT_PAGE_ROWS)throw Error('Invalid or oversized hazard result page.');
       for(let i=0;i<rows.length;i++)if(rows[i]?.id!==`${ordinalPrefix}${offset+i+1}`)throw Error('Missing, duplicate or reordered hazard assessment identity.');
       if(metadataPatch && bytes(metadataPatch)>32768)throw Error('Oversized page progress metadata.');
-      const digest=await hazardJsonDigest(rows,{signal});
-      const packed=await packHazardPage(rows);check(signal);
+      // Keep one generation batch atomic even when byte limits require several
+      // durable pages. Checkpoints can retire only after the whole batch commits.
+      await assertHazardRecordBudget(rows,{signal,limit:HAZARD_BATCH_BYTES});
+      const digest=await hazardJsonDigest(rows,{signal}),pages=[];
+      for await(const page of hazardBytePages(rows,{signal})){
+        pages.push({runId:id,offset:offset+page.offset,count:page.rows.length,
+          digest:await hazardJsonDigest(page.rows,{signal}),packed:await packHazardPage(page.rows)});
+      }
+      check(signal);
       const owners=[];for(const row of rows)owners.push(row.cells?await ownershipIdentity(row.cells):null);
       return transaction(['runs','rows','pages','ownership','edits','families','familyOrder'],async tx=>{
         const run=await tx.objectStore('runs').get(id);
         if(!run || run.clearedSnapshot)throw conflict();
         const page=await tx.objectStore('pages').get([id,offset]);
-        if(page){if(page.digest!==digest || page.count!==rows.length)throw conflict();return run;}
+        if(page){if((page.commitDigest || page.digest)!==digest || (page.commitCount || page.count)!==rows.length)throw conflict();return run;}
         if(run.state!=='incomplete' || run.committed!==offset || offset+rows.length>run.total || run.sourcesCommitted!==run.sourceCount)throw conflict();
         let familyCount=run.familyCount;
         for(let i=0;i<rows.length;i++){
@@ -146,7 +157,7 @@ export async function openBoundedHazardStore({name = BOUNDED_HAZARD_DB, ordinalP
           const owner=owners[i] && await tx.objectStore('ownership').get([run.scope,owners[i]]);
           if(owner)await tx.objectStore('edits').put({runId:id,ordinal:offset+i,values:owner.values,owner:'analyst',basisChanged:owner.architectureSnapshotHash!==run.metadata.architectureSnapshotHash});
         }
-        await tx.objectStore('pages').add({runId:id,offset,count:rows.length,digest,packed});
+        for(let index=0;index<pages.length;index++)await tx.objectStore('pages').add({...pages[index],...(index===0?{commitDigest:digest,commitCount:rows.length}:{})});
         // Synchronous test hook exercises a failure after data writes in the same transaction.
         beforeManifest?.();check(signal);
         const next={...run,...(metadataPatch?{metadata:{...run.metadata,...metadataPatch}}:{}),familyCount,committed:offset+rows.length,updatedAt:new Date().toISOString()};
@@ -244,7 +255,7 @@ export async function openBoundedHazardStore({name = BOUNDED_HAZARD_DB, ordinalP
         const rows=page.packed?await unpackHazardPage(page.packed):old.map(value=>value.value);
         if(await hazardJsonDigest(rows,{signal})!==page.digest)throw Error('Correction page failed integrity verification.');
         for(const {ordinal,row} of corrections)rows[ordinal-page.offset]=row;
-        if(bytes(rows)>RESULT_PAGE_BYTES)throw Error('Corrected hazard page is oversized.');
+        if(bytes(rows,RESULT_PAGE_BYTES)>RESULT_PAGE_BYTES)throw Error('Corrected hazard page is oversized.');
         const packed=await packHazardPage(rows);
         retainedPackedBytes+=packed.data?.byteLength || packed.byteLength || bytes(packed);
         if(retainedPackedBytes>64*1024*1024)throw Error('Correction batch exceeds the retained-byte budget.');
