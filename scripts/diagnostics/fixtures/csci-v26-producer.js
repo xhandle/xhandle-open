@@ -5,8 +5,8 @@ import {serialize,deserialize} from 'v8';
 import fs from 'fs';
 import {gzipSync} from 'zlib';
 import {restoreFunctionalCsvSnapshot,buildFunctionalModelRows} from '../code-architecture-context/functionalModel';
-import {openCbaIndexedDB,XHANDLE_IDB_CBA_STORE} from '../code-architecture-assurance/codeArchitectureStorage';
-import {writeRecord} from '../code-architecture-storage/chunkedRecord';
+import {openCbaIndexedDB,writeCbaRowsToIndexedDB,readFirstArchitectureHazardSource,XHANDLE_IDB_CBA_STORE} from '../code-architecture-assurance/codeArchitectureStorage';
+import {writeRecord,rawRecord} from '../code-architecture-storage/chunkedRecord';
 import {prepareProjectHazardSources,projectHazardScopeId} from './projectHazardScope';
 import {runCodeArchitectureHazardAnalysis} from './codeArchitectureHazardRunner';
 import {getLatestCodeArchitectureHazardRun} from './codeArchitectureHazardStore';
@@ -24,11 +24,13 @@ test('export a synthetic v26 multi-CSCI run interrupted at 96 percent',async()=>
  const scope='cba:synthetic-capacity:synthetic/source';
  let rows=restoreFunctionalCsvSnapshot(Array.from({length:128000},(_,i)=>({traceId:`synthetic-${i}`,rowRef:i+1,from:`Producer ${i}`,to:`Consumer ${i}`,action:'Publish',fromArchitecture:allocation(i%640),toArchitecture:allocation((i+1)%640),hazardAnalysisEligibility:'Include',functionalCsvSnapshot:{version:1,kind:'interaction'}})));
  const db=await openCbaIndexedDB();const timer=setInterval(()=>{db._rawDatabase.transactions=db._rawDatabase.transactions.filter(tx=>tx._state!=='finished');},20);
- let record;try{record=await writeRecord(db,XHANDLE_IDB_CBA_STORE,scope,rows);}finally{clearInterval(timer);db.close();}
+ let record;try{expect(await writeCbaRowsToIndexedDB(scope,rows)).toBe(true);record=await rawRecord(db,XHANDLE_IDB_CBA_STORE,scope);}finally{clearInterval(timer);db.close();}
  console.log('V26 source persisted');
  const selectedKeys=components.map(i=>JSON.stringify(['synthetic/source',JSON.stringify(['Synthetic subsystem',`Component ${i}`])]));
  const repoMeta={...codeSourceProvenance(source),owner:source.owner,repo:source.repo,repoName:source.repoName,repoUrl:source.repoUrl,repoPath:source.repoPath,branch:source.branch,commitSha:source.commitSha,analysisContext:source.analysisContext,repoId:source.repoId,operationalContext:'',contextSources:null};
- const model=await prepareProjectHazardSources([{id:source.id,label:source.repoId,repoMeta,rows}],{selectedKeys:new Set(selectedKeys)});rows=null;
+ rows=null;
+ const selected=await readFirstArchitectureHazardSource([scope],{selectedKeys:new Set(components.map(i=>JSON.stringify(['Synthetic subsystem',`Component ${i}`])))});
+ const model=await prepareProjectHazardSources([{...selected,id:source.id,label:source.repoId,repoMeta}],{selectedKeys:new Set(selectedKeys)});
  expect(model.rows).toHaveLength(1600);
  const contexts=[{id:'normal',scenario:'Synthetic normal operation',mode:'Automatic'},{id:'degraded',scenario:'Synthetic degraded operation',mode:'Manual'}];
  fetchLLMResponse.mockImplementation(async(prompt,_a,_b,_c,settings={})=>{
