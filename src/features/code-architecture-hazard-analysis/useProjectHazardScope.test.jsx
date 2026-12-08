@@ -162,6 +162,26 @@ it('restores saved CSCI scope before source hydration and blocks missing saved C
  }finally{act(()=>root.unmount());}
 });
 
+it('shows the catalog while a restored selected scope is still hydrating',async()=>{
+ let scope,finish;
+ const csciKey=JSON.stringify(['Control','Planning']);
+ const sourceKey=JSON.stringify(['one',csciKey]);
+ const loadCatalog=async(owner,source)=>({id:source.id,label:source.id,sourceRows:128000,groups:[{key:csciKey,label:'Control / Planning',count:400}]});
+ const loadSource=jest.fn((owner,source)=>new Promise(resolve=>{finish=()=>resolve({id:source.id,label:source.id,rows,repoMeta:{}});}));
+ function Probe(){scope=useProjectHazardScope({project,enabled:true,loadSource,loadCatalog,revision,savedSelection:{mode:'selected',selected:[sourceKey]}});return null;}
+ const root=createRoot(document.createElement('div'));
+ try{
+  await act(async()=>root.render(<Probe/>));
+  expect(loadSource).toHaveBeenCalledTimes(1);
+  expect(scope.groups).toHaveLength(2);expect(scope.sources).toHaveLength(2);
+  expect(scope.selected).toEqual([sourceKey]);expect(scope.rows).toEqual([]);
+  expect(scope.loading).toBe(true);expect(scope.blocked).toBe(true);
+  await act(async()=>finish());
+  for(let i=0;i<40&&scope.loading;i++)await act(async()=>{await new Promise(resolve=>setTimeout(resolve,5));});
+  expect(scope.loading).toBe(false);expect(scope.rows).toHaveLength(1);
+ }finally{act(()=>root.unmount());}
+});
+
 it('discovers selectable CSCIs for a restored Current source run without loading the entire project',async()=>{
  let scope;
  const loadCatalog=jest.fn(async(owner,source)=>({id:source.id,label:source.id,sourceRows:120000,groups:[{key:'synthetic-csci',label:'Synthetic CSCI',count:120000}]}));

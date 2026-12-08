@@ -71,6 +71,10 @@ export default function useProjectHazardScope({project, enabled, sourceReady = t
         }
         clearTimeout(timeout);
         const groups=discovered.flatMap(source=>(source.groups || []).map(group=>({...group,key:JSON.stringify([source.id,group.key]),sourceId:source.id,sourceLabel:source.label})));
+        // Saved selections may need substantial hydration. Publish the lightweight
+        // outline immediately so the picker does not wait for those row bodies.
+        catalog.current={project,revision,attempt,groups,sources:discovered.map(source=>({id:source.id,label:source.label,rowCount:source.sourceRows || 0}))};
+        setState({projectId:project.id,project,revision,storageRevision,awaitingSelection,selectionKey,loading:true,error:''});
         async function* scopedSources(){
           for(const source of project.repos || []){
             if(selectedKeys && !groups.some(group=>group.sourceId===source.id && selectedKeys.has(group.key)))continue;
@@ -131,7 +135,8 @@ export default function useProjectHazardScope({project, enabled, sourceReady = t
   const current = enabled && sourceReady && (mode !== 'legacy' || Boolean(loadCatalog)) && state.project === project && state.revision === revision && state.selectionKey === selectionKey && (!loadCatalog || state.storageRevision===storageRevision && state.awaitingSelection===awaitingSelection);
   const model = current ? ownedModel.current?.model : null;
   const rows = useMemo(() => mode === 'legacy' ? EMPTY : selectProjectHazardRows(model, mode, selected), [model,mode,selected]);
-  const groups = model?.groups || (enabled && catalog.current?.project===project && catalog.current.revision===revision ? catalog.current.groups : EMPTY);
+  const outline = enabled && catalog.current?.project===project && catalog.current.revision===revision ? catalog.current : null;
+  const groups = model?.groups || outline?.groups || EMPTY;
   const groupKeys = useMemo(() => new Set(groups.map(group => group.key)), [groups]);
   const missing = selected.some(key => !groupKeys.has(key));
   const loading = enabled && !waitingError && (mode !== 'legacy' || Boolean(loadCatalog)) && (!sourceReady || !current || state.loading);
@@ -142,7 +147,7 @@ export default function useProjectHazardScope({project, enabled, sourceReady = t
   const error = ownerError || waitingError || (state.projectId === project?.id ? state.error : '') || sourceError || (mixedModels ? 'Complete Functional processing for the selected sources before combining Functional and Detailed architecture.' : '');
   const invalid = mode !== 'entire' && mode !== 'legacy' && (!selected.length || missing || (mode === 'single' && selected.length !== 1));
   const id = projectHazardScopeId(mode, selected);
-  return {mode, selected, groups, rows, loading, error, invalid, awaitingSelection, id, sources:model?.sources || EMPTY, analyzedSources, context:model?.context || EMPTY_CONTEXT,
+  return {mode, selected, groups, rows, loading, error, invalid, awaitingSelection, id, sources:model?.sources || outline?.sources || EMPTY, analyzedSources, context:model?.context || EMPTY_CONTEXT,
     blocked:mode !== 'legacy' && (awaitingSelection || loading || !!error || invalid || !rows.length),
     change:(nextMode, nextSelected = selected) => {const keys=nextMode === 'single' ? nextSelected.slice(0,1) : nextSelected;onSelectionChange?.(nextMode,keys);setChoice({projectId:project?.id,mode:nextMode,selected:keys});},
     selectForProject:(projectId, nextMode, nextSelected=[]) => setChoice({projectId,mode:nextMode,selected:nextSelected}),
