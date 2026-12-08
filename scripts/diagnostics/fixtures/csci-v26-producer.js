@@ -48,5 +48,12 @@ test('export a synthetic v26 multi-CSCI run interrupted at 96 percent',async()=>
  const databases=[];
  for(const spec of await indexedDB.databases()){const database=await request(indexedDB.open(spec.name)),stores=[];for(const name of database.objectStoreNames){const st=database.transaction(name).objectStore(name);const [records,keys]=await Promise.all([request(st.getAll()),request(st.getAllKeys())]);stores.push({name,keyPath:st.keyPath,autoIncrement:st.autoIncrement,indexes:[...st.indexNames].map(n=>{const i=st.index(n);return {name:n,keyPath:i.keyPath,unique:i.unique,multiEntry:i.multiEntry};}),records:encode(records),keys});}databases.push({name:database.name,version:database.version,stores});database.close();}
  const fixture={provenance:{sharedCommit:'1bcae85f2736aad1c74bff7e3f8be0dce509b6c0',version:'0.2.26'},databases,localStorage:Object.fromEntries(Object.keys(localStorage).map(k=>[k,localStorage.getItem(k)])),expected:{root:record.root,runId:run.id,selectedKeys,contexts,contextId:'normal',committed:run.validatedAssessments,total:run.totalAssessments}};
- fs.writeFileSync(process.env.CSCI_V26_OUTPUT || '/private/tmp/csci-v26-profile.json.gz',gzipSync(JSON.stringify(fixture)));console.log('V26_FIXTURE',JSON.stringify(fixture.expected));
-},900000);
+ const output=process.env.CSCI_V26_OUTPUT || '/private/tmp/csci-v26-profile.json.gz';
+ const header={...fixture,format:'csci-profile-batches-v1',databases:databases.map(db=>({...db,stores:db.stores.map(({records,keys,...schema})=>schema)}))};
+ fs.writeFileSync(output,gzipSync(JSON.stringify(header)+'\n'));
+ for(const database of databases)for(const store of database.stores)for(let offset=0;offset<store.records.length;offset+=128){
+  const batch={name:database.name,store:store.name,keyPath:store.keyPath,records:store.records.slice(offset,offset+128),keys:store.keys?.slice(offset,offset+128)};
+  fs.appendFileSync(output,gzipSync(JSON.stringify(batch)+'\n'));
+ }
+ console.log('V26_FIXTURE',JSON.stringify(fixture.expected));
+},1800000);

@@ -8,5 +8,5 @@ function run(command,args,options={}){const result=spawnSync(command,args,{cwd:r
 run('git',['archive','--output='+archive,baseline]);run('tar',['-xf',archive,'-C',work]);fs.unlinkSync(archive);
 fs.symlinkSync(path.join(root,'node_modules'),path.join(work,'node_modules'),'dir');
 const test='src/features/code-architecture-hazard-analysis/csci26Release.test.js';fs.copyFileSync(path.join(__dirname,'fixtures/csci-v26-producer.js'),path.join(work,test));
-run(process.execPath,[path.join(root,'node_modules/react-app-rewired/bin/index.js'),'test','--watch=false','--runInBand','--runTestsByPath',test],{cwd:work,env:{...process.env,CI:'true',CSCI_V26_OUTPUT:output},timeout:1200000});
+run(process.execPath,[path.join(root,'node_modules/react-app-rewired/bin/index.js'),'test','--watch=false','--runInBand','--runTestsByPath',test],{cwd:work,env:{...process.env,PATH:[path.dirname(process.execPath),process.env.PATH].filter(Boolean).join(path.delimiter),NODE_OPTIONS:[process.env.NODE_OPTIONS,'--max-old-space-size=8192'].filter(Boolean).join(' '),CI:'true',CSCI_V26_OUTPUT:output},timeout:2100000});
 console.log('V26_FIXTURE '+output+' baseline '+baseline+' isolated source '+work);

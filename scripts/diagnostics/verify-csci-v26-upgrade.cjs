@@ -5,10 +5,17 @@ const {electronFixtureMain,cleanEnvironment,stageFixtureWorkers,fingerprint}=req
 const arg=name=>process.argv[process.argv.indexOf(name)+1];
 const out=path.resolve(arg('--out')),stage=path.resolve(arg('--stage')),root=path.resolve(__dirname,'../..');
 assert(!fs.existsSync(out),'Use a fresh output directory');fs.mkdirSync(out,{recursive:true});
-const data=JSON.parse(require('node:zlib').gunzipSync(fs.readFileSync(arg('--fixture'))));
-assert.equal(data.provenance.sharedCommit,'1bcae85f2736aad1c74bff7e3f8be0dce509b6c0');
-const report={status:'running',source:fingerprint(root),baseline:data.provenance,errors:[]};let app,page;
+async function* readBatches(file){
+ const decoder=new (require('node:string_decoder').StringDecoder)('utf8');let pending='';
+ for await(const chunk of fs.createReadStream(file).pipe(require('node:zlib').createGunzip())){
+  pending+=decoder.write(chunk);let end;while((end=pending.indexOf('\n'))>=0){const line=pending.slice(0,end);pending=pending.slice(end+1);if(line)yield JSON.parse(line);}
+ }
+ pending+=decoder.end();if(pending.trim())yield JSON.parse(pending);
+}
+const entries=readBatches(arg('--fixture'));
+const report={status:'running',source:fingerprint(root),errors:[]};let app,page,data;
 (async()=>{try{
+ data=(await entries.next()).value;assert.equal(data.format,'csci-profile-batches-v1');assert.equal(data.provenance.sharedCommit,'1bcae85f2736aad1c74bff7e3f8be0dce509b6c0');report.baseline=data.provenance;
  const bundle=await require('./build-csci-capacity-fixture.cjs').build(path.join(out,'fixture'));stageFixtureWorkers(path.dirname(bundle),stage);
  const shell=path.join(out,'shell');for(const dir of ['profile','session','downloads'])fs.mkdirSync(path.join(shell,dir),{recursive:true});
  fs.writeFileSync(path.join(shell,'package.json'),JSON.stringify({name:'synthetic-v26-upgrade',version:'1.0.0',main:'main.cjs'}));fs.writeFileSync(path.join(shell,'main.cjs'),electronFixtureMain(stage,shell));
@@ -20,12 +27,15 @@ const report={status:'running',source:fingerprint(root),baseline:data.provenance
   const request=r=>new Promise((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
   for(const spec of specs){await request(indexedDB.deleteDatabase(spec.name));const opening=indexedDB.open(spec.name,spec.version);opening.onupgradeneeded=()=>{for(const s of spec.stores){const st=opening.result.createObjectStore(s.name,{keyPath:s.keyPath,autoIncrement:s.autoIncrement});for(const i of s.indexes)st.createIndex(i.name,i.keyPath,{unique:i.unique,multiEntry:i.multiEntry});}};(await request(opening)).close();}
  },schemas);
- for(const spec of data.databases)for(const store of spec.stores)for(let offset=0;offset<store.records.length;offset+=128){
+ let seededBatches=0;
+ for await(const batch of entries){
+  assert(batch.records.length<=128);
   await page.evaluate(async({name,store,records,keys,keyPath})=>{
    const request=r=>new Promise((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
    const decode=v=>v?.$binary?Uint8Array.from(v.$binary).buffer:v?.$typed?new globalThis[v.$typed](Uint8Array.from(v.data).buffer):Array.isArray(v)?v.map(decode):v&&typeof v==='object'?Object.fromEntries(Object.entries(v).map(([k,x])=>[k,decode(x)])):v;
    const db=await request(indexedDB.open(name));try{const tx=db.transaction(store,'readwrite'),done=new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);});records.forEach((value,i)=>keyPath===null?tx.objectStore(store).put(decode(value),keys[i]):tx.objectStore(store).put(decode(value)));await done;}finally{db.close();}
-  },{name:spec.name,store:store.name,keyPath:store.keyPath,records:store.records.slice(offset,offset+128),keys:store.keys?.slice(offset,offset+128)});
+  },batch);
+  if(++seededBatches%500===0)console.log('SEEDED record batches',seededBatches);
  }
  await page.evaluate(values=>{localStorage.clear();for(const [key,value] of Object.entries(values))localStorage.setItem(key,value);},data.localStorage);
  await app.close();app=null;await launch();console.log('START restore v26 selection');
@@ -46,4 +56,4 @@ const report={status:'running',source:fingerprint(root),baseline:data.provenance
  await app.close();app=null;await launch();const restarted=await page.evaluate(()=>window.csciCapacity.savedRun());assert.equal(restarted.runState,'complete');assert.equal(restarted.id,saved.id);assert.equal(await page.evaluate(count=>window.csciCapacity.committedDigest(count),data.expected.committed),before);
  assert.equal(report.errors.length,0,report.errors.join('\n'));assert.equal(fingerprint(root).sha256,report.source.sha256);report.status='passed';report.completed=saved.validatedAssessments;report.restartPreserved=true;
 }catch(error){report.status='failed';report.error=error.stack;console.error(error);if(page){await page.screenshot({path:path.join(out,'failure.png')}).catch(()=>{});fs.writeFileSync(path.join(out,'failure.txt'),await page.locator('body').innerText().catch(()=>''));}process.exitCode=1;}
-finally{if(app)await app.close().catch(()=>{});fs.writeFileSync(path.join(out,'result.json'),JSON.stringify(report,null,2));console.log('RESULT '+path.join(out,'result.json')+' '+report.status);}})();
+finally{await entries.return();if(app)await app.close().catch(()=>{});fs.writeFileSync(path.join(out,'result.json'),JSON.stringify(report,null,2));console.log('RESULT '+path.join(out,'result.json')+' '+report.status);}})();
