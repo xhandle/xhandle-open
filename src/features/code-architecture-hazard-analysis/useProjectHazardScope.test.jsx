@@ -161,3 +161,17 @@ it('restores saved CSCI scope before source hydration and blocks missing saved C
   expect(scope.blocked).toBe(true);expect(scope.selected).toEqual(['missing']);
  }finally{act(()=>root.unmount());}
 });
+
+it('discovers selectable CSCIs for a restored Current source run without loading the entire project',async()=>{
+ let scope;
+ const loadCatalog=jest.fn(async(owner,source)=>({id:source.id,label:source.id,sourceRows:120000,groups:[{key:'synthetic-csci',label:'Synthetic CSCI',count:120000}]}));
+ const loadSource=jest.fn();
+ function Probe(){scope=useProjectHazardScope({project,enabled:true,sourceReady:true,loadCatalog,loadSource,revision,savedSelection:{mode:'legacy',selected:[]}});return null;}
+ const root=createRoot(document.createElement('div'));
+ try{
+  await act(async()=>root.render(<Probe/>));
+  for(let i=0;i<40&&!scope.groups.length;i++)await act(async()=>{await new Promise(r=>setTimeout(r,5));});
+  expect(scope.mode).toBe('legacy');expect(loadSource).not.toHaveBeenCalled();
+  expect(scope.groups).toHaveLength(2);expect(scope.sources).toHaveLength(2);
+ }finally{act(()=>root.unmount());}
+});

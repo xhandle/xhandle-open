@@ -7978,7 +7978,9 @@ useEffect(() => {
     onReload:retryCbaScopeRelease,
     project: activeCodeArchitectureProject,
     enabled: section === 'code-architecture' && codeArchitectureWorkspaceTab === 'safety' && hazardRemediationTab === 'hazard-analysis',
-    sourceReady: !cbaOwnedSnapshot.scope && savedCodeHazardSelection.ready,
+    // Legacy continuation retains its active source. Catalog discovery reads only
+    // allocation metadata and must not wait for that source to be released.
+    sourceReady: savedCodeHazardSelection.ready && (hazardArchitectureScopeMode === 'legacy' || !cbaOwnedSnapshot.scope),
     sourceError:savedCodeHazardSelection.error || (cbaOwnedSnapshot.scope?cbaLoadError:''),
     revision: cbaReloadRequest,
     loadCatalog: async(project,source,signal)=>{

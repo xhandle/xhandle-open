@@ -35,7 +35,7 @@ export default function useProjectHazardScope({project, enabled, sourceReady = t
   const selectionKey = mode === 'entire' ? 'entire' : JSON.stringify([...selected].sort());
   useEffect(() => {
     ownedModel.current=null;
-    if (!enabled || !sourceReady || !project?.id || mode === 'legacy') {
+    if (!enabled || !sourceReady || !project?.id || (mode === 'legacy' && !catalogLoader.current)) {
       catalog.current=null;
       setState(EMPTY_STATE);
       return undefined;
@@ -47,7 +47,7 @@ export default function useProjectHazardScope({project, enabled, sourceReady = t
     let loadedSources=0;
     setState({projectId:project.id, project, revision, storageRevision, awaitingSelection, selectionKey, loading:true, error:''});
     (async () => {
-      const selectedKeys = awaitingSelection ? new Set() : mode === 'entire' ? undefined : new Set(selected);
+      const selectedKeys = awaitingSelection || mode === 'legacy' ? new Set() : mode === 'entire' ? undefined : new Set(selected);
       if(catalogLoader.current){
         const discovered=[];
         for(const source of project.repos || []){
@@ -113,13 +113,13 @@ export default function useProjectHazardScope({project, enabled, sourceReady = t
     });
     return () => { diagnostic.finish('canceled',{loadedSources});lease.release();controller.abort(); if(ownedModel.current?.controller===controller)ownedModel.current=null; };
   }, [project, enabled, sourceReady, attempt, revision, storageRevision, awaitingSelection, mode === 'legacy', selectionKey]); // eslint-disable-line react-hooks/exhaustive-deps
-  const current = enabled && sourceReady && mode !== 'legacy' && state.project === project && state.revision === revision && state.selectionKey === selectionKey && (!loadCatalog || state.storageRevision===storageRevision && state.awaitingSelection===awaitingSelection);
+  const current = enabled && sourceReady && (mode !== 'legacy' || Boolean(loadCatalog)) && state.project === project && state.revision === revision && state.selectionKey === selectionKey && (!loadCatalog || state.storageRevision===storageRevision && state.awaitingSelection===awaitingSelection);
   const model = current ? ownedModel.current?.model : null;
-  const rows = useMemo(() => selectProjectHazardRows(model, mode, selected), [model,mode,selected]);
+  const rows = useMemo(() => mode === 'legacy' ? EMPTY : selectProjectHazardRows(model, mode, selected), [model,mode,selected]);
   const groups = model?.groups || (enabled && catalog.current?.project===project && catalog.current.revision===revision ? catalog.current.groups : EMPTY);
   const groupKeys = useMemo(() => new Set(groups.map(group => group.key)), [groups]);
   const missing = selected.some(key => !groupKeys.has(key));
-  const loading = enabled && mode !== 'legacy' && (!sourceReady || !current || state.loading);
+  const loading = enabled && (mode !== 'legacy' || Boolean(loadCatalog)) && (!sourceReady || !current || state.loading);
   const selectedSources = useMemo(() => new Set(rows.map(row => row.projectHazardSource.id)), [rows]);
   const analyzedSources = useMemo(() => mode === 'entire' ? model?.sources || EMPTY : (model?.sources || EMPTY).filter(source => selectedSources.has(source.id)), [model,mode,selectedSources]);
   const sourceError = model?.issues.find(issue => mode === 'entire' || selectedSources.has(issue.sourceId))?.message;
