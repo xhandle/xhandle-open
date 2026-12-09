@@ -80,3 +80,22 @@ window.csciCapacity.resumeFailedHazard=async()=>{
  if(run.state!=='complete'||run.committed!==selectedComponents().length*2800||window.csciSyntheticRequests.generation!==0)throw Error('Recovery did not reuse completed assessments: '+JSON.stringify({state:run.state,committed:run.committed,requests:window.csciSyntheticRequests}));
  return {milliseconds:performance.now()-start,state:run.state,committed:run.committed,requests:{...window.csciSyntheticRequests},checkpoints:await window.csciCapacity.checkpoints()};
 };
+
+// Historical-profile checks derive every input from saved records, not fixture selections.
+window.csciCapacity.savedRun=()=>getLatestCodeArchitectureHazardRun({projectId:'synthetic-capacity'},{paged:true});
+window.csciCapacity.committedDigest=async(count)=>{
+ const run=await window.csciCapacity.savedRun();
+ const {openBoundedHazardStore,RESULT_PAGE_ROWS}=await import('../../../src/features/code-architecture-hazard-analysis/boundedHazardStore');
+ const db=await openBoundedHazardStore();try{const digests=[];for(let offset=0;offset<count;offset+=RESULT_PAGE_ROWS)digests.push(await hazardJsonDigest(await db.readPage(run.id,offset,Math.min(RESULT_PAGE_ROWS,count-offset))));return hazardJsonDigest(digests);}finally{db.close();}
+};
+window.csciCapacity.installOfflineProvider=async()=>{
+ const {fetchLLMResponse}=await import('./csci-synthetic-provider');
+ const original=window.fetch.bind(window);window.csciSyntheticRequests={generation:0,applicability:0,review:0};
+ window.fetch=async(input,init)=>{
+  const url=new URL(typeof input==='string'?input:input.url,location.href);
+  if(url.pathname!=='/api/chat')return original(input,init);
+  const body=JSON.parse(init.body),prompt=body.messages?.find(message=>message.role==='user')?.content || body.prompt;
+  const content=await fetchLLMResponse(prompt,null,null,null,{workflow:body.xhandleWorkflow});
+  return new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{content:JSON.stringify(content)}}]}),{headers:{'Content-Type':'application/json'}});
+ };
+};
