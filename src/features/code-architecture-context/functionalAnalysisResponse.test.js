@@ -15,6 +15,12 @@ test('accepts explicit empty table but rejects missing and partial rows', () => 
 });
 const wait = jest.fn(async()=>{});
 const truncated = () => incompleteResponse('limit','FUNCTIONAL_RESPONSE_TRUNCATED');
+test('accepts a complete fenced empty table followed by an explanation without discarding rows', () => {
+ const empty=table().split('\n').slice(0,2).join('\n');
+ expect(parseFunctionalAnalysisTable('```markdown\n'+empty+'\n```\n\nRationale: this section contains only comments.')).toEqual([]);
+ expect(() => parseFunctionalAnalysisTable('```markdown\n'+table()+'\n| broken |\n```')).toThrow(/columns/);
+ expect(() => parseFunctionalAnalysisTable('```markdown\n'+empty+'\n```\n| broken |')).toThrow(/outside/);
+});
 test('increases output capacity automatically before splitting', async () => {
  const request=jest.fn().mockRejectedValueOnce(truncated()).mockResolvedValue(table());
  await expect(analyzeFunctionalSourceChunk({content:'source',request,wait})).resolves.toHaveLength(1);
@@ -42,6 +48,25 @@ test('each child can recover without exhausting the other child allowance', asyn
  const request=jest.fn(async part=>{calls++;if(part.length>512)throw truncated();if(calls===3)return 'broken';return table();});
  await expect(analyzeFunctionalSourceChunk({content:'x'.repeat(1024),request,wait})).resolves.toHaveLength(2);
  expect(request).toHaveBeenCalledTimes(5);
+});
+test('default subdivision recovers dense source below the former minimum without losing coverage', async () => {
+ const content='x'.repeat(6000), completed=[];
+ const request=jest.fn(async(part,repair,section)=>{
+  if(part.length>100)throw truncated();
+  completed.push(section);return table();
+ });
+ await expect(analyzeFunctionalSourceChunk({content,request,wait})).resolves.toHaveLength(64);
+ expect(completed[0].start).toBe(0);
+ completed.slice(1).forEach((section,i)=>expect(section.start).toBe(completed[i].end));
+ expect(completed.at(-1).end).toBe(content.length);
+ expect(request).toHaveBeenCalledTimes(128);
+});
+test('exhausted truncation stops instead of retrying the same minimum section', async () => {
+ const request=jest.fn().mockRejectedValue(truncated());
+ const pause=jest.fn();
+ await expect(analyzeFunctionalSourceChunk({content:'small source',request,wait:pause})).rejects.toMatchObject({code:'FUNCTIONAL_RECOVERY_EXHAUSTED',retryable:false});
+ expect(request.mock.calls.map(call=>call[2].maxTokens)).toEqual([4096,8192]);
+ expect(pause).not.toHaveBeenCalled();
 });
 test('retains completed sections across automatic passes', async () => {
  const state={},content='x'.repeat(1024),checkpoint=jest.fn(async()=>{});

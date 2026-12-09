@@ -14,6 +14,7 @@ const repo={owner:'example',repo:'control',branch:'main'},targetSha='b'.repeat(4
 const answer=JSON.stringify({classification:'plain_text',impact:'none',reason:'The complete file is a short non-executable note.'});
 async function fixture(scope){
  const db=await openCbaIndexedDB();const rows=[{traceId:'synthetic-stable',from:'Dispatch',fromFile:'logic.py',to:'Publish',toFile:'logic.py',action:'Publish'}];
+ await putRawRecord(db,STORE,scope+':run',{sourceFileTypes:['.py','(no extension)']});
  await putRawRecord(db,STORE,scope,rows);await putRawRecord(db,STORE,scope+':metadata',{commitSha:baselineSha});
  const observation={id:1,source:scope,generation:0,total:1,baselineSha,targetSha};
  return {db,rows,options:{scope,repo,observation,openObservations:async()=>({get:async()=>[{kind:'added',path:'UntypedNote'}],close(){}})}};
@@ -66,7 +67,7 @@ test('an approved note remains automatic after other files update and the model 
   readGitHubSnapshotFile.mockImplementation(async({ref})=>({content:ref==='c'.repeat(40)?'Example note\n':'Example\nExample 2\nExample 3\n'}));
   requestFunctionalFileImpact.mockResolvedValue(JSON.stringify({classification:'unknown',impact:'possible',reason:'Unspecified possible runtime use'}));
   const result=await runAutomaticArchitectureUpdate(notes);
-  expect(requestFunctionalFileImpact).toHaveBeenCalledTimes(1);expect(generateFunctionalDecompositionFromGitHub).not.toHaveBeenCalled();
+  expect(requestFunctionalFileImpact).toHaveBeenCalledTimes(2);expect(generateFunctionalDecompositionFromGitHub).not.toHaveBeenCalled();
   expect(result.counts.unchangedFiles).toBe(1);expect(await readRecord(db,STORE,options.scope)).toEqual(rows);
   expect((await activeSourceRevision(options.scope)).commitSha).toBe('d'.repeat(40));
   expect((await readRecord(db,STORE,approvedKey)).method).toBe('approved-prose-continuation-v1');
@@ -81,7 +82,7 @@ test('a pre-index approved assessment in live metadata can be reused for a modif
   readGitHubSnapshotFile.mockImplementation(async({ref})=>({content:ref===targetSha?'Example note\n':'Example 2\n'}));
   const next={...options,observation:{...options.observation,id:2,generation:4,baselineSha:targetSha,targetSha:'c'.repeat(40)},openObservations:async()=>({get:async()=>[{kind:'modified',path:'UntypedNote',beforeMode:'100644',afterMode:'100644',beforeEntryKind:'file',afterEntryKind:'file'}],close(){}})};
   await runAutomaticArchitectureUpdate(next);
-  expect(requestFunctionalFileImpact).toHaveBeenCalledTimes(1);
+  expect(requestFunctionalFileImpact).toHaveBeenCalledTimes(2);
   expect((await activeSourceRevision(options.scope)).commitSha).toBe('c'.repeat(40));
  }finally{db.close();}
 });
@@ -106,4 +107,10 @@ test('a staged assessment becomes reusable only after its file update is publish
   expect(await readRecord(db,STORE,options.scope+':assurance:approved-impact:'+JSON.stringify('UntypedNote'))).toBeUndefined();
   expect((await activeSourceRevision(options.scope)).commitSha).toBe(baselineSha);
  }finally{db.close();}
+});
+
+test('all-rejected extraction cannot silently erase saved architecture',async()=>{
+ const {analyzeWithProvider}=require('./incrementalSource');
+ generateFunctionalDecompositionFromGitHub.mockResolvedValueOnce({rows:[],metadata:{commitSha:targetSha,grounding:{accepted:0,rejected:2},sourceAnalysis:{manifestKey:'synthetic-rejected'}}});
+ await expect(analyzeWithProvider({scope:'cba:synthetic:rejected-grounding',repo,change:{path:'iterator.js',kind:'modified'},observation:{baselineSha,targetSha},baseRows:[]})).rejects.toMatchObject({code:'ARCHITECTURE_GROUNDING_REVIEW_REQUIRED'});
 });

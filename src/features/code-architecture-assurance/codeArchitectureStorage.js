@@ -1,3 +1,5 @@
+import {withHazardDiagnostic} from '../code-architecture-hazard-analysis/hazardDiscoveryDiagnostics';
+import {diagnosticCheckpoint} from '../../lib/diagnosticOperations';
 import {ensureArchitectureHazardCatalog,readArchitectureHazardSelection} from '../code-architecture-hazard-analysis/architectureHazardCatalog';
 import { notifyBackupDataChanged } from '../../lib/localBackupEvents';
 import { withDiagnosticOperation } from '../../lib/diagnosticOperations';
@@ -17,7 +19,7 @@ export function openCbaIndexedDB({ signal } = {}) {
     request.onupgradeneeded = () => {
       for (const name of ['code_index', 'copilot_baseline', 'diagram_positions']) if (!request.result.objectStoreNames.contains(name)) request.result.createObjectStore(name, {keyPath:'key'});
     };
-    request.onblocked = () => { blocked = true; reject(new Error('Storage upgrade blocked. Close other xHandle tabs and retry.')); };
+    request.onblocked = () => { blocked = true; reject(Object.assign(new Error('Storage upgrade blocked. Close other xHandle tabs and retry.'),{code:'STORAGE_UPGRADE_BLOCKED'})); };
     request.onerror = () => { signal?.removeEventListener('abort', aborted); reject(request.error); };
     request.onsuccess = () => {
       signal?.removeEventListener('abort', aborted);
@@ -498,28 +500,31 @@ async function readFirstArchitectureHazardSourceNow(keys,{catalogOnly=false,sele
   if(signal?.aborted)throw new DOMException('Loading architecture cancelled.','AbortError');
   const pending=Promise.all(unique.map(flushArchitectureWrites));
   let abort;
-  try{await Promise.race([pending,new Promise((resolve,reject)=>{abort=()=>reject(new DOMException('Loading architecture cancelled.','AbortError'));signal?.addEventListener('abort',abort,{once:true});})]);}
+  try{await withHazardDiagnostic('hazard.catalog.wait-writes',()=>Promise.race([pending,new Promise((resolve,reject)=>{abort=()=>reject(new DOMException('Loading architecture cancelled.','AbortError'));signal?.addEventListener('abort',abort,{once:true});})]),{total:unique.length});}
   finally{signal?.removeEventListener('abort',abort);}
-  const db=await openCbaIndexedDB({signal});
+  const db=await withHazardDiagnostic('hazard.catalog.open-database',()=>openCbaIndexedDB({signal}));
   try{
-    if(await rawRecord(db,XHANDLE_IDB_CBA_STORE,`${unique[0]}:storage-deleted`,{signal}))return {key:unique[0],rows:[],groups:[],found:true};
+    if(await withHazardDiagnostic('hazard.catalog.check-deletion',()=>rawRecord(db,XHANDLE_IDB_CBA_STORE,`${unique[0]}:storage-deleted`,{signal})))return {key:unique[0],rows:[],groups:[],found:true};
     for(const key of unique){
-      let record=await rawRecord(db,XHANDLE_IDB_CBA_STORE,key,{signal});
-      if(!isChunkedRecord(record) && !Array.isArray(record))continue;
+      let record=await withHazardDiagnostic('hazard.catalog.read-source',()=>rawRecord(db,XHANDLE_IDB_CBA_STORE,key,{signal}),{batchStart:unique.indexOf(key),total:unique.length});
+      if(!isChunkedRecord(record) && !Array.isArray(record)){diagnosticCheckpoint('hazard.catalog.record-missing','complete',{batchStart:unique.indexOf(key)});continue;}
+      diagnosticCheckpoint(Array.isArray(record)?'hazard.catalog.legacy-record':'hazard.catalog.chunked-record','complete',Array.isArray(record)?{sourceRows:record.length}:{});
       // Old single-value records cannot be selectively read by IndexedDB.
       // Migrate once, with writeRecord's optimistic revision guard; preserve data.
       if(Array.isArray(record)){
         // A format-only revision change must not invalidate an in-flight or
         // paused publication's optimistic baseline/checkpoint identity.
         if(runningScopes.has(key) || [...pendingInMemory.values()].some(value=>value.scope===key) || await readLatestArchitectureCheckpoint(key))throw new Error('Finish or restore the pending architecture analysis before preparing scoped loading. Existing analysis and checkpoints are preserved.');
-        record=await writeRecord(db,XHANDLE_IDB_CBA_STORE,key,record,{signal});
+        record=await withHazardDiagnostic('hazard.catalog.migrate-record',()=>writeRecord(db,XHANDLE_IDB_CBA_STORE,key,record,{signal}),{sourceRows:record.length});
       }
       const catalog=await ensureArchitectureHazardCatalog(db,XHANDLE_IDB_CBA_STORE,key,record,{signal,allowedScopes:unique,onProgress,catalogOnly});
-      const current=await rawRecord(db,XHANDLE_IDB_CBA_STORE,key,{signal});
-      if(current?.root!==record.root || await rawRecord(db,XHANDLE_IDB_CBA_STORE,`${unique[0]}:storage-deleted`,{signal}))throw Object.assign(new Error('Architecture changed while preparing the selected scope. Refresh sources and retry.'),{code:'SOURCE_PUBLICATION_CONFLICT'});
+      await withHazardDiagnostic('hazard.catalog.verify-revision',async()=>{
+        const current=await rawRecord(db,XHANDLE_IDB_CBA_STORE,key,{signal});
+        if(current?.root!==record.root || await rawRecord(db,XHANDLE_IDB_CBA_STORE,`${unique[0]}:storage-deleted`,{signal}))throw Object.assign(new Error('Architecture changed while preparing the selected scope. Refresh sources and retry.'),{code:'SOURCE_PUBLICATION_CONFLICT'});
+      });
       const summary={key,found:true,groups:catalog.groups.map(({entriesRecord,...group})=>group),sourceRows:catalog.sourceRows,error:catalog.error,revision:record.root};
       if(catalogOnly)return summary;
-      const result=await readArchitectureHazardSelection(db,XHANDLE_IDB_CBA_STORE,record,catalog,selectedKeys,{signal,onMetrics});
+      const result=await withHazardDiagnostic('hazard.catalog.load-selected-rows',()=>readArchitectureHazardSelection(db,XHANDLE_IDB_CBA_STORE,record,catalog,selectedKeys,{signal,onMetrics}));
       const latest=await rawRecord(db,XHANDLE_IDB_CBA_STORE,key,{signal});
       if(latest?.root!==record.root || await rawRecord(db,XHANDLE_IDB_CBA_STORE,`${unique[0]}:storage-deleted`,{signal}))throw Object.assign(new Error('Architecture changed while loading the selected scope. Refresh sources and retry.'),{code:'SOURCE_PUBLICATION_CONFLICT'});
       return {...summary,...result};

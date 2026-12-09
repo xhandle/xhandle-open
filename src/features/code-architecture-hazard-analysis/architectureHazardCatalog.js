@@ -1,3 +1,5 @@
+import {hazardCheckpoint} from './hazardDiscoveryDiagnostics';
+import {withHazardDiagnostic} from './hazardDiscoveryDiagnostics';
 import {architectureRowScopes} from '../../components/architectureSceneScope';
 import {functionalInputKeyAsync,functionalCatalogKeysReady,functionalCatalogKey,functionalCatalogTraceId,buildCatalogFunctionalRows} from '../code-architecture-context/functionalModel';
 import {readRecord,writeRecord,stageRecord,hydrateRecord,hydrateRecordSelection,isChunkedRecord,iterateRecordArrayDescriptors,readRecordFieldsBatch} from '../code-architecture-storage/chunkedRecord';
@@ -18,17 +20,30 @@ const functionalScopes=row=>{
 // recipes, never hydrated source evidence or precomputed Functional bodies.
 export async function ensureArchitectureHazardCatalog(db,store,scope,record,{signal,rows,allowedScopes=[scope],onProgress=()=>{},catalogOnly=false}={}) {
   check(signal);
-  const key=catalogKey(scope,record),saved=await readRecord(db,store,key,{signal});
-  if(saved?.version===4 && saved.root===record.root)return saved;
+  const key=catalogKey(scope,record),saved=await withHazardDiagnostic('hazard.catalog.read-v4-cache',()=>readRecord(db,store,key,{signal}));
+  if(saved?.version===4 && saved.root===record.root){hazardCheckpoint('hazard.catalog.v4-cache-hit','complete',{sourceRows:saved.sourceRows,nodes:saved.groups.length});return saved;}
+  hazardCheckpoint(saved?'hazard.catalog.v4-cache-rejected':'hazard.catalog.v4-cache-miss','complete');
   const summaryKey=`${scope}:hazard-summary:v1:${revision(record)}`;
   if(catalogOnly){
-    const summary=await readRecord(db,store,summaryKey,{signal});
-    if(summary?.version===1 && summary.root===record.root)return summary;
+    const summary=await withHazardDiagnostic('hazard.catalog.read-summary-cache',()=>readRecord(db,store,summaryKey,{signal}));
+    if(summary?.version===1 && summary.root===record.root){hazardCheckpoint('hazard.catalog.summary-cache-hit','complete',{sourceRows:summary.sourceRows,nodes:summary.groups.length});return summary;}
+    hazardCheckpoint(summary?'hazard.catalog.summary-cache-rejected':'hazard.catalog.summary-cache-miss','complete');
+    // Older releases already saved a category outline against this immutable
+    // revision. Reuse only its labels/counts; selected rows still use v4 validation.
+    const legacy=await withHazardDiagnostic('hazard.catalog.read-v3-cache',()=>readRecord(db,store,`${scope}:hazard-catalog:v3:${revision(record)}`,{signal}));
+    if(legacy?.version===3 && legacy.root===record.root && Array.isArray(legacy.groups)){
+      const summary={version:1,root:record.root,scope,functional:legacy.functional,sourceRows:legacy.sourceRows,error:legacy.error || '',
+        groups:legacy.groups.map(({key,label,count})=>({key,label,count}))};
+      hazardCheckpoint('hazard.catalog.v3-outline-reused','complete',{sourceRows:summary.sourceRows,nodes:summary.groups.length});
+      check(signal);await withHazardDiagnostic('hazard.catalog.save-summary',()=>writeRecord(db,store,summaryKey,summary,{signal}));
+      return summary;
+    }
+
   }
   const descriptors=[],metadata=[];
   // Bound concurrent metadata reads. Serial row-by-row IndexedDB round trips
   // dominate cold discovery; evidence fields are never requested here.
-  let batch=[],index=0;
+  let batch=[],index=0,metadataProgress=()=>{};
   const consume=async()=>{
     const offset=index,values=rows?batch.map((descriptor,i)=>
       Object.fromEntries(FIELDS.filter(field=>rows[offset+i][field]!==undefined).map(field=>[field,rows[offset+i][field]])))
@@ -40,15 +55,19 @@ export async function ensureArchitectureHazardCatalog(db,store,scope,record,{sig
       if(!catalogOnly)descriptors.push(isChunkedRecord(descriptor)?descriptor:await stageRecord(db,store,scope,descriptor,{signal}));
       metadata.push(row);
     }
-    index+=values.length;batch=[];onProgress(index);
+    index+=values.length;batch=[];onProgress(index);metadataProgress({sourceRows:index});
     await pause();
   };
-  for await(const descriptor of iterateRecordArrayDescriptors(db,store,record,{signal})){
-    batch.push(descriptor);if(batch.length===128)await consume();
-  }
-  if(batch.length)await consume();
+  await withHazardDiagnostic('hazard.catalog.scan-metadata',async progress=>{
+    metadataProgress=progress;
+    for await(const descriptor of iterateRecordArrayDescriptors(db,store,record,{signal})){
+      batch.push(descriptor);if(batch.length===128)await consume();
+    }
+    if(batch.length)await consume();
+  });
   const functional=functionalCatalogKeysReady(metadata);
-  if(catalogOnly){
+  if(!functional && metadata.some(row=>row.functionalAbstraction))hazardCheckpoint('hazard.catalog.functional-incomplete','complete',{sourceRows:metadata.length});
+  if(catalogOnly)return withHazardDiagnostic('hazard.catalog.build-summary',async progress=>{
     const groups=new Map(),seen=new Set();
     for(let i=0;i<metadata.length;i++){
       const row=metadata[i];
@@ -66,8 +85,9 @@ export async function ensureArchitectureHazardCatalog(db,store,scope,record,{sig
     }
     const summary={version:1,root:record.root,scope,functional,sourceRows:metadata.length,
       error:!functional && metadata.some(row=>row.functionalAbstraction)?invalidFunctional:'',groups:[...groups.values()]};
-    check(signal);await writeRecord(db,store,summaryKey,summary,{signal});return summary;
-  }
+    progress({sourceRows:metadata.length,nodes:summary.groups.length});
+    check(signal);await withHazardDiagnostic('hazard.catalog.save-summary',()=>writeRecord(db,store,summaryKey,summary,{signal}));return summary;
+  });
   const groups=new Map(),members=new Map(),internals=new Map();
   const add=(allocation,entry)=>{
     if(!groups.has(allocation.key))groups.set(allocation.key,{...allocation,entries:[]});

@@ -7983,9 +7983,9 @@ useEffect(() => {
     sourceReady: savedCodeHazardSelection.ready && (hazardArchitectureScopeMode === 'legacy' || !cbaOwnedSnapshot.scope),
     sourceError:savedCodeHazardSelection.error || (cbaOwnedSnapshot.scope?cbaLoadError:''),
     revision: cbaReloadRequest,
-    loadCatalog: async(project,source,signal)=>{
+    loadCatalog: async(project,source,signal,{onProgress}={})=>{
       const key=codeArchitectureRowsKey(project.id,source.id);
-      const data=await readCodeArchitectureRowsForRepo(project,source,key,{signal,hazardScope:{catalogOnly:true}});
+      const data=await readCodeArchitectureRowsForRepo(project,source,key,{signal,hazardScope:{catalogOnly:true,onProgress}});
       const stored=JSON.parse(localStorage.getItem(codeArchitectureMetaKey(project.id,source.id)) || '{}') || {};
       return {...data,id:source.id,label:source.repoName || source.name || source.repoId || source.id,
         repoMeta:{...codeSourceProvenance(source),owner:source.owner,repo:source.repo,repoName:source.repoName,repoUrl:source.repoUrl,repoPath:source.repoPath,branch:source.branch,commitSha:source.commitSha,analysisContext:source.analysisContext,repoId:source.repoId || normalizeRepoIdentity(source),operationalContext:stored.operationalContext || source.operationalContext || '',contextSources:stored.contextSources || source.contextSources || null},

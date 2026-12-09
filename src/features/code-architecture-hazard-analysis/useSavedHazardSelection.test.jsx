@@ -42,3 +42,17 @@ test('selecting scenarios for a new project does not implicitly select the entir
  const probe=mount(async()=>null);
  try{await probe.render('new');act(()=>probe.get().setContext('one'));expect(probe.get().selection.mode).toBe('unselected');}finally{probe.close();}
 });
+
+test('diagnostics distinguish absent selections, missing saved keys, and restoration read errors',async()=>{
+ const recordDiagnostic=jest.fn();window.xhandleDesktop={recordDiagnostic};
+ let probe=mount(async()=>null);
+ try{
+  await probe.render('synthetic-private-project');
+  expect(recordDiagnostic.mock.calls.some(([event])=>event.operation==='hazard.selection.absent')).toBe(true);
+  probe.close();probe=mount(async()=>({runState:'incomplete',analysisScope:{mode:'selected',csciKeys:[]}}));await probe.render('synthetic-private-project');
+  expect(recordDiagnostic.mock.calls.some(([event])=>event.error?.[0]?.code==='HAZARD_SELECTION_KEYS_MISSING')).toBe(true);
+  probe.close();probe=mount(async()=>{throw Error('synthetic-private-provider-payload');});await probe.render('synthetic-private-project');
+  expect(recordDiagnostic.mock.calls.some(([event])=>event.error?.[0]?.code==='HAZARD_SELECTION_READ_FAILED')).toBe(true);
+  expect(JSON.stringify(recordDiagnostic.mock.calls)).not.toContain('synthetic-private');
+ }finally{probe.close();delete window.xhandleDesktop;}
+});

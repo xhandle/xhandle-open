@@ -5,6 +5,13 @@ const FORMAT = 'xhandle-json-tree-v1';
 const PART = ':$part:';
 const PAGE = 64;
 const STRING_PAGE = 32768;
+const verificationSessions = new WeakMap();
+// One read/commit operation only. Never retain a session across writes or runs.
+export function createRecordVerificationSession() {
+  const session = {};
+  verificationSessions.set(session, new WeakMap());
+  return session;
+}
 export const isChunkedRecord = value => value?.format === FORMAT;
 export const isRecordPart = key => String(key).includes(PART);
 const pause = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -290,12 +297,22 @@ export async function countRecordArray(db, store, value, options = {}) {
 // Validate the graph without hydrating its repeated evidence. Only compact
 // visited keys survive a chunk visit. Hash verification is optional for legacy
 // encodings; publication enables it for the content-addressed current format.
-export async function inspectRecord(db, store, value, { prefix, verifyHashes = false, ...options } = {}) {
+export async function inspectRecord(db, store, value, { prefix, verifyHashes = false, verificationSession, ...options } = {}) {
   const reader = recordReader(db, store, options), visited = new Map(), active = new Set();
+  const sessions = verifyHashes && prefix && verificationSessions.get(verificationSession);
+  let verified;
+  if (sessions) {
+    if (!sessions.has(db)) sessions.set(db, new Map());
+    const records = sessions.get(db), namespace = JSON.stringify([store, prefix]);
+    if (!records.has(namespace)) records.set(namespace, new Map());
+    verified = records.get(namespace);
+  }
   const validate = async ref => {
+    aborted(options.signal);
     if (typeof ref !== 'string' || (prefix && !ref.startsWith(prefix + PART))) throw new Error('Analysis chunk belongs to another record.');
     if (active.has(ref)) throw new Error('Cyclic analysis storage chunk.');
     if (visited.has(ref)) return visited.get(ref);
+    if (verified?.has(ref)) { const result=verified.get(ref);visited.set(ref,result);return result; }
     active.add(ref);
     const [type, data] = await reader.part(ref);
     if (verifyHashes && ref !== `${prefix}${PART}${await digest(JSON.stringify([type, data]))}`) throw new Error('Analysis chunk checksum does not match.');
@@ -313,7 +330,7 @@ export async function inspectRecord(db, store, value, { prefix, verifyHashes = f
       for (const ref of data) { const page = await validate(ref); if (!['array', 'object'].includes(page.kind) || (kind !== 'pages' && kind !== page.kind)) throw new Error('Inconsistent analysis storage pages.'); kind = page.kind; count += page.count; }
       if (!data.length) kind = 'array';
     } else if (type === 'string') { const chars = await validate(data); if (chars.kind !== 'array') throw new Error('Invalid analysis storage string.'); }
-    const result = {kind, count}; active.delete(ref); visited.set(ref, result); return result;
+    const result = {kind, count}; active.delete(ref); visited.set(ref, result); verified?.set(ref,result); return result;
   };
   if (!isChunkedRecord(value)) return {kind:Array.isArray(value) ? 'array' : typeof value, count:Array.isArray(value) ? value.length : 0};
   const result = await validate(value.root);

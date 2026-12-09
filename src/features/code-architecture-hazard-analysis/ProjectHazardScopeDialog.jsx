@@ -1,3 +1,4 @@
+import useCsciPickerDiagnostics from './useCsciPickerDiagnostics';
 import React,{useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
 import {Layers,X,Search,LayoutGrid,Table2,ChevronLeft,ChevronRight} from 'lucide-react';
@@ -7,6 +8,7 @@ import '../scenario-catalog/scenarioCatalog.css';
 const EMPTY=[];
 const MODES=[['entire','Entire project'],['single','One CSCI'],['selected','Selected CSCIs'],['legacy','Current source']];
 export default function ProjectHazardScopeDialog({scope,onClose}){
+ useCsciPickerDiagnostics(scope);
  const hostRef=useRef(null),closeRef=useRef(null);
  const [mode,setMode]=useState(scope.mode),[selected,setSelected]=useState(scope.selected),[page,setPage]=useState(0),[focused,setFocused]=useState(null);
  const [view,setView]=useState(()=>{try{return localStorage.getItem('xhandle:csci-picker-view')==='table'?'table':'cards';}catch{return 'cards';}});
@@ -33,7 +35,7 @@ export default function ProjectHazardScopeDialog({scope,onClose}){
  <div className="scenario-catalog-main">
  <div role="group" aria-label="Analysis scope" className="csci-scope-modes">{MODES.map(([value,label])=><button key={value} aria-pressed={mode===value} className={mode===value?'scenario-primary':''} onClick={()=>chooseMode(value)}>{label}</button>)}</div>
  <p className="csci-scope-help">{mode==='entire'?'Includes all saved sources in this project.':mode==='legacy'?'Open existing analyses for the current source.':`${selected.length} selected · Boundary interactions are included.`}</p>
- {scope.loading&&<p role="status">Loading saved project architecture…</p>}{scope.error&&<p role="alert" className="scenario-error">{scope.error}</p>}
+ {scope.loading&&<p role="status">{scope.loadingMessage || 'Loading saved project architecture…'}</p>}{scope.error&&<p role="alert" className="scenario-error">{scope.error}</p>}
  {mode!=='legacy'&&(view==='cards'?<div className="scenario-grid">{groups.slice(current*12,(current+1)*12).map(group=><article key={group.key} className={`scenario-card ${mode==='entire'||selectedKeys.has(group.key)?'scenario-selected':''} ${focused===group.key?'scenario-focused':''}`}><label className="csci-card-label">{check(group)}<span>{group.label}</span></label><p>{group.sourceLabel}</p><div className="scenario-card-footer"><span>{group.count.toLocaleString()} relationships</span></div></article>)}</div>:<div className="scenario-table-scroll" tabIndex={0} role="region" aria-label="CSCI table"><table className="scenario-table csci-scope-table"><caption className="sr-only">Available CSCIs</caption><thead><tr><th scope="col">Select</th><th scope="col">CSCI</th><th scope="col">Source</th><th scope="col">Relationships</th></tr></thead><tbody>{groups.slice(current*12,(current+1)*12).map(group=><tr key={group.key} className={`${mode==='entire'||selectedKeys.has(group.key)?'scenario-row-selected':''} ${focused===group.key?'scenario-row-focused':''}`}><td>{check(group)}</td><th scope="row">{group.label}</th><td>{group.sourceLabel}</td><td>{group.count.toLocaleString()}</td></tr>)}</tbody></table></div>)}
  {!groups.length&&!scope.loading&&mode!=='legacy'&&<p className="scenario-empty">No CSCIs are available in the saved source catalog. Refresh sources to retry discovery; selecting Entire project is not required.</p>}
  {mode!=='legacy'&&pages>1&&<nav className="scenario-pages" aria-label="CSCI pages"><button disabled={current===0} onClick={()=>setPage(current-1)}><ChevronLeft size={16}/>Previous</button><span>{current+1} / {pages}</span><button disabled={current+1===pages} onClick={()=>setPage(current+1)}>Next<ChevronRight size={16}/></button></nav>}

@@ -1,3 +1,4 @@
+import {createArchitectureNodeAllocator} from '../code-architecture-context/architectureNodeIdentity';
 import {createHazardAssessmentPlan,assertEagerHazardCapacity} from './hazardAssessmentPlan';
 import { WORKING_SET } from './hazardWorkingSet';
 import {createHazardTaskYield} from './hazardTaskYield';
@@ -48,42 +49,18 @@ export function makeCodeArchitectureTraceId(prefix = "cba-trace") {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function normalizeFunctionIdentity(value) {
-  return normalizeText(value).toLowerCase();
-}
-
-function functionIdentityKey(row = {}, side = "from") {
-    if ([1, 2, 3].includes(row.classificationPolicyVersion)) return JSON.stringify([row.relationshipEvidence?.[`${side}File`] || row[`${side}File`], row.relationshipEvidence?.[side] || row[side]]);
-  const functionName = side === "to"
-    ? (row.to ?? row.toFunction ?? "")
-    : (row.from ?? row.fromFunction ?? "");
-  const fileName = side === "to"
-    ? (row.toFile ?? "")
-    : (row.fromFile ?? "");
-  return [
-    normalizeFunctionIdentity(functionName),
-    normalizeText(fileName).toLowerCase(),
-  ].filter(Boolean).join("|") || makeCodeArchitectureTraceId("cba-node-key");
-}
-
 function* prepareCodeArchitectureTraceIds(rows) {
   rows = Array.isArray(rows) ? rows : [];
   const result = [];
-  const nodeIdsByIdentity = new Map();
+  const allocator = createArchitectureNodeAllocator(makeCodeArchitectureTraceId);
   for (const value of rows) {
     const row = value === undefined ? {} : value;
-    if (row.fromNodeId) nodeIdsByIdentity.set(functionIdentityKey(row, "from"), row.fromNodeId);
-    if (row.toNodeId) nodeIdsByIdentity.set(functionIdentityKey(row, "to"), row.toNodeId);
+    allocator.register(row);
     yield;
   }
 
   for (const [index, row = {}] of rows.entries()) {
-    const fromKey = functionIdentityKey(row, "from");
-    const toKey = functionIdentityKey(row, "to");
-    const fromNodeId = row.fromNodeId || nodeIdsByIdentity.get(fromKey) || makeCodeArchitectureTraceId("cba-node");
-    const toNodeId = row.toNodeId || nodeIdsByIdentity.get(toKey) || makeCodeArchitectureTraceId("cba-node");
-    nodeIdsByIdentity.set(fromKey, fromNodeId);
-    nodeIdsByIdentity.set(toKey, toNodeId);
+    const {fromNodeId, toNodeId} = allocator.allocate(row);
 
     const traceId = row.traceId || makeCodeArchitectureTraceId("cba-trace");
     result.push(ensureCodeArchitectureHazardEligibility([{

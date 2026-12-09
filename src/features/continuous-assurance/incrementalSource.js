@@ -1,3 +1,5 @@
+import {rememberExplicitAllocations} from './scopedArchitectureAllocations';
+import {indexSavedEndpoints, endpointKey} from './savedEndpointIdentity';
 import {assessScopedFileImpact} from './scopedFileImpact';
 import {assertManualReviewOrder,assertCommitFile} from './manualReviewQueue';
 import {openCbaIndexedDB, readLatestArchitectureCheckpoint, recoverArchitecturePublication, readPublishedArchitectureState, XHANDLE_IDB_CBA_STORE as STORE} from '../code-architecture-assurance/codeArchitectureStorage';
@@ -6,7 +8,7 @@ import {completeSupportedRelationships, pythonRelationshipInventory, comparisonI
 import {decompositionRowsAllowed} from '../code-architecture-context/functionalDecompositionScope';
 import {digestText,readGitHubSnapshotFile} from '../code-architecture-context/codeSourceAcquisition';
 import {ensureCodeArchitectureTraceIds} from '../code-architecture-hazard-analysis/codeArchitectureHazardUtils';
-import {previewSourceVersion} from './sourceVersions';
+import {sourceSnapshotForReview,previewSourceVersion} from './sourceVersions';
 
 export const proposalKey = (scope, observation, change) => scope+':assurance:proposal:'+JSON.stringify([observation.source || '',observation.generation || 0,observation.baselineSha || '',observation.targetSha,change.path]);
 
@@ -42,18 +44,19 @@ const identityOf = row => row.canonicalRelationshipId || JSON.stringify([row.fro
 export async function analyzeWithProvider({scope,repo,change,observation,signal,onProgress,baseRows}) {
   const storageKey=scope+':assurance:analysis:'+JSON.stringify([observation.targetSha,change.path]);
   const db=await openCbaIndexedDB();
-  const neighbors=new Set();
+  const neighbors=new Set(),explicitAllocations=new Map();
   let approvedAssessment=null;
   try {
     for await(const batch of iterateRecordArray(db,STORE,baseRows,{signal})){
       for(const row of batch){
         if(row.lineage?.status==='historical')continue;
         if([row.fromFile,row.toFile].some(path=>path && (path===change.path || path===change.previousPath))){
-          neighbors.add(JSON.stringify([row.fromFile,row.from,row.action,row.toFile,row.to,row.fromDetails,row.controlActionDetails,row.toDetails]).slice(0,4000));
-          if(neighbors.size>=40)break;
+          rememberExplicitAllocations(explicitAllocations,row);
+          if(neighbors.size<40)neighbors.add(JSON.stringify([row.fromFile,row.from,row.action,row.toFile,row.to,row.fromDetails,row.controlActionDetails,row.toDetails]).slice(0,4000));
+
         }
       }
-      if(neighbors.size>=40)break;
+
     }
     approvedAssessment=await rawRecord(db,STORE,scope+':assurance:approved-impact:'+JSON.stringify(change.previousPath || change.path));
     if(!approvedAssessment){
@@ -83,7 +86,7 @@ export async function analyzeWithProvider({scope,repo,change,observation,signal,
     result=checkpoint?.publicationReady
       ? {...await recoverArchitecturePublication(storageKey,checkpoint.key,signal,{summaryOnly:true}),rows:(await readPublishedArchitectureState(storageKey,{signal})).rows}
       : await generateFunctionalDecompositionFromGitHub(()=>{},()=>{},[change.path],{
-    storageKey,analysisContext,repoConfig:{...repo,branch:observation.targetSha},preselectedPaths:[change.path],signal,onProgress,resumeCheckpointKey:checkpoint?.key
+    storageKey,analysisContext,explicitAllocations:[...explicitAllocations],repositoryContextCache:{scope,context},repoConfig:{...repo,branch:observation.targetSha},preselectedPaths:[change.path],signal,onProgress,resumeCheckpointKey:checkpoint?.key
   });
   }catch(cause){
     if(cause.code!=='SOURCE_ANALYSIS_INCOMPLETE')throw cause;
@@ -91,6 +94,8 @@ export async function analyzeWithProvider({scope,repo,change,observation,signal,
   }
   if(result.metadata.commitSha!==observation.targetSha || result.metadata.failedFileCount || result.metadata.skippedForScale || result.metadata.functionalProcessingError)
     throw Error('The scoped analysis did not finish against the target revision.');
+  if(!result.rows.length && result.metadata.grounding?.rejected>0)
+    throw Object.assign(new Error('Every extracted relationship was rejected by source grounding. Review the source index before retrying; the saved architecture has not been replaced.'),{code:'ARCHITECTURE_GROUNDING_REVIEW_REQUIRED',sourcePath:change.path});
   return {rows:result.rows,manifestKey:result.metadata.sourceAnalysis.manifestKey,assessment};
 }
 
@@ -107,27 +112,29 @@ async function functionInventory(file,path) {
   return {inventory,symbols};
 }
 
-export async function stageSourceChange({scope,repo,observation,change,signal,provider=false,reviewReason, semanticChanges=[], deferBaselineAdvance=false, automatic=false, onProgress,analyze=analyzeWithProvider,readFile=readGitHubSnapshotFile}) {
+export async function stageSourceChange({scope,repo,observation,change,signal,provider=false,reviewReason,diffAssessment, semanticChanges=[], deferBaselineAdvance=false, automatic=false, onProgress,analyze=analyzeWithProvider,readFile=readGitHubSnapshotFile}) {
   if ((change.kind!=='deleted' && !supportsScopedFile(change.path) && !reviewReason?.trim() && !provider) || !['modified','added','deleted','renamed'].includes(change.kind)) throw Error('Choose a supported source file.');
   if (observation.origin==='runner' || observation.coverage?.kind==='saved-fingerprints') throw Error('Verify the runner observation first.');
   const orderedReview=automatic?null:await assertManualReviewOrder(scope,repo,observation);
   await assertCommitFile(scope,repo,observation,change,orderedReview);
-  const baseline = await previewSourceVersion(scope,0);
+  const baseline = await (automatic ? sourceSnapshotForReview(scope) : previewSourceVersion(scope,0));
   if (baseline.sequence !== (observation.generation || 0)) throw Error('Check for changes against the current baseline.');
   const targetSha = observation.targetSha;
   if (!/^[a-f0-9]{40}$/i.test(targetSha)) throw Error('A pinned target commit is required.');
+  if(diffAssessment && (diffAssessment.evidence?.path!==change.path || diffAssessment.evidence.baselineSha!==observation.baselineSha || diffAssessment.evidence.targetSha!==targetSha))throw Error('The source diff assessment does not match these pinned revisions.');
+  const noImpact=['no-impact','outside-scope'].includes(diffAssessment?.decision);
   const incoming = new Map();
-  let manifestKey=null,impactAssessment=null;
+  let manifestKey=null,impactAssessment=diffAssessment?.evidence || null;
   let symbolsBefore=new Map(),symbolsAfter=new Map();
   const fileAt=(ref,path)=>readFile({owner:repo.owner,repo:repo.repo,ref,path,signal,token:repo.token || localStorage.getItem('githubToken') || ''});
-  if(!provider && change.kind!=='added' && change.kind!=='deleted' && observation.baselineSha && (change.previousPath || change.path).endsWith('.py')){
+  if(!noImpact && !provider && change.kind!=='added' && change.kind!=='deleted' && observation.baselineSha && (change.previousPath || change.path).endsWith('.py')){
     const path=change.previousPath || change.path;
     symbolsBefore=(await functionInventory(await fileAt(observation.baselineSha,path),path)).symbols;
   }
   if (reviewReason && supportsScopedFile(change.path)) throw Error('Analyze the changed source file before merging.');
-  if (provider && change.kind!=='deleted') {
+  if (!noImpact && provider && change.kind!=='deleted') {
     const result=await analyze({scope,repo,change,observation,signal,onProgress,baseRows:baseline.current.rows});
-    manifestKey=result.manifestKey;impactAssessment=result.assessment || null;
+    manifestKey=result.manifestKey;impactAssessment=result.assessment || impactAssessment;
     for(const row of result.rows){
       if(row.fromFile!==change.path || row.lineage?.status==='historical')continue;
       if(!row.from || !row.to || !row.action)throw Error('Incomplete relationship returned by analysis.');
@@ -135,7 +142,7 @@ export async function stageSourceChange({scope,repo,observation,change,signal,pr
       if(incoming.has(key))throw Error('Ambiguous relationship identity in staged analysis.');
       incoming.set(key,row);
     }
-  } else if (change.kind !== 'deleted' && !reviewReason) {
+  } else if (!noImpact && change.kind !== 'deleted' && !reviewReason) {
     if(!change.path.endsWith('.py'))throw Error('Use the configured analysis provider for this file type.');
     const file=await fileAt(targetSha,change.path);
     const {inventory,symbols}=await functionInventory(file,change.path);
@@ -152,7 +159,7 @@ export async function stageSourceChange({scope,repo,observation,change,signal,pr
     else if(JSON.stringify(hashes)!==JSON.stringify(symbolsBefore.get(name)))symbolChanges.modified++;
   }
   for(const name of symbolsBefore.keys())if(name !== '<module>' && !symbolsAfter.has(name))symbolChanges.removed++;
-  let sourceChanged = !symbolsBefore.size || JSON.stringify([...symbolsBefore]) !== JSON.stringify([...symbolsAfter]);
+  let sourceChanged = !noImpact && (!symbolsBefore.size || JSON.stringify([...symbolsBefore]) !== JSON.stringify([...symbolsAfter]));
   const db = await openCbaIndexedDB();
   const id = crypto.randomUUID();
   const key = proposalKey(scope,observation,change);
@@ -160,8 +167,13 @@ export async function stageSourceChange({scope,repo,observation,change,signal,pr
   const counts = {added:0,modified:0,retired:0};
   const pageHashes=[];
   let operations = [], pages = 0, rowCount = 0, maxRef = 0, unmanaged = 0, impacted = 0;
-  const impactFiles = new Set();
-  const seen = new Set(), nodes = new Map();
+  const impactFiles = new Set(), pendingCallers = new Set();
+  const seen = new Set();
+  let nodes = new Map(), endpointIdentityAliases = [];
+  // Cross-file targets must reuse saved identities too. Retain only endpoints
+  // needed by this proposal, rather than an index of the entire architecture.
+  const neededEndpoints = new Set([...incoming.values()].flatMap(row =>
+    ['from','to'].map(side => JSON.stringify([row[side+'File'],row[side]]))));
   const paths = new Set([change.path,change.previousPath].filter(Boolean));
   const functions = new Map([...incoming.values()].map(row => [row.from,row.fromDetails]));
   async function flush() {
@@ -172,7 +184,6 @@ export async function stageSourceChange({scope,repo,observation,change,signal,pr
   }
   async function note(kind,row) {
     if (kind === 'impacted') impacted++; else counts[kind]++;
-    if (row.toFile && !paths.has(row.toFile)) impactFiles.add(row.toFile);
     operations.push({kind,from:row.from,to:row.to,fromFile:row.fromFile,toFile:row.toFile,traceId:row.traceId,evidence:row.relationshipEvidence?.lines || []});
     if (operations.length === 50) await flush();
   }
@@ -181,19 +192,15 @@ export async function stageSourceChange({scope,repo,observation,change,signal,pr
       for (let i=0; i<batch.length; i++) {
         const row=batch[i];
         maxRef=Math.max(maxRef, Number(row.rowRef)||0);
-        if (row.lineage?.status==='historical') continue;
-        for (const side of ['from','to']) {
-          if (paths.has(row[side+'File']) && row[side+'NodeId']) {
-            const key=JSON.stringify([row[side+'File'],row[side]]);
-            const id=row[side+'NodeId'];
-            nodes.set(key,nodes.has(key) && nodes.get(key)!==id ? null : id);
-          }
-        }
+        if(row.fromFile && row.lineage?.impactedAtCommit===targetSha && row.lineage?.impactAssessedAtCommit!==targetSha)pendingCallers.add(row.fromFile);
+        if(change.kind==='deleted' && row.fromFile && !paths.has(row.fromFile) && paths.has(row.toFile))pendingCallers.add(row.fromFile);
+        if(change.impacted && paths.has(row.fromFile) && row.lineage?.status==='historical')batch[i]={...row,lineage:{...row.lineage,impactAssessedAtCommit:targetSha}};
+        if (row.lineage?.status==='historical' || noImpact) continue;
         const ownsFile = paths.has(row.fromFile), referencesFile = paths.has(row.toFile);
         if (!ownsFile && !referencesFile) continue;
         if (change.kind === 'deleted') {
           const retired = row.traceId ? row : ensureCodeArchitectureTraceIds([row])[0];
-          batch[i] = {...retired,lineage:{...row.lineage,status:'historical',retiredAtCommit:targetSha}};
+          batch[i] = {...retired,lineage:{...row.lineage,status:'historical',retiredAtCommit:targetSha,...(!ownsFile?{impactedAtCommit:targetSha}: {})}};
           await note('retired',retired);
           if (!ownsFile && row.fromFile) impactFiles.add(row.fromFile);
           continue;
@@ -203,7 +210,7 @@ export async function stageSourceChange({scope,repo,observation,change,signal,pr
           batch[i] = {...row,
             ...(change.kind === 'renamed' ? {toFile:change.path} : {}),
             ...(functions.get(row.to) ? {toDetails:functions.get(row.to)} : {}),
-            lineage:{...row.lineage,impactedAtCommit:targetSha,impactReason:'Referenced source changed'}};
+            lineage:{...row.lineage,impactedAtCommit:targetSha,impactAssessedAtCommit:null,impactReason:'Referenced source changed'}};
           if (row.fromFile) impactFiles.add(row.fromFile);
           await note('impacted',batch[i]);
           continue;
@@ -220,7 +227,7 @@ export async function stageSourceChange({scope,repo,observation,change,signal,pr
         if (!supported && !provider) {incoming.delete(identity);unmanaged++;continue;}
         if (!fresh) {
           const retired = row.traceId ? row : ensureCodeArchitectureTraceIds([row])[0];
-          batch[i] = {...retired,lineage:{...row.lineage,status:'historical',retiredAtCommit:targetSha}};
+          batch[i] = {...retired,lineage:{...row.lineage,status:'historical',retiredAtCommit:targetSha,...(change.impacted?{impactAssessedAtCommit:targetSha}:{})}};
           await note('retired',retired);
           continue;
         }
@@ -249,8 +256,10 @@ export async function stageSourceChange({scope,repo,observation,change,signal,pr
       row.rowRef=++maxRef;
       row.lineage={version:1,scope,status:'current',observedAtCommit:targetSha};
       for (const side of ['from','to']) {
-        const node=nodes.get(JSON.stringify([row[side+'File'],row[side]]));
-        if(node===null)throw Error('Ambiguous saved endpoint. Resolve its identity before merging.');
+        const node=nodes.get(endpointKey(row,side));
+        if(node===null)throw Object.assign(new Error(
+          'Ambiguous saved endpoint. Conflicting saved node identities have no verified self-reference alias. Reconcile the endpoint identities before retrying; restoring a checkpoint containing the same conflict will not resolve it.'
+        ),{code:'ARCHITECTURE_ENDPOINT_IDENTITY_CONFLICT',sourcePath:change.path});
         row[side+'NodeId']=node;
       }
       delete row.traceId; delete row.edgeId;
@@ -264,7 +273,9 @@ export async function stageSourceChange({scope,repo,observation,change,signal,pr
     await flush();
   }
   try {
-  if (provider && change.impacted) {
+    ({nodes, aliases:endpointIdentityAliases} = await indexSavedEndpoints(
+      () => iterateRecordArray(db,STORE,baseline.current.rows,{signal}), neededEndpoints));
+  if (!noImpact && provider && change.impacted) {
     sourceChanged = semanticChanges.length > 0;
     const remaining = new Set(incoming.keys());
     const fields = ['from','to','action','fromDetails','toDetails','controlActionDetails','architecture','fromArchitecture','toArchitecture'];
@@ -278,14 +289,18 @@ export async function stageSourceChange({scope,repo,observation,change,signal,pr
     }
     if (remaining.size) sourceChanged = true;
   }
-    const rows=await stageArrayBatches(db,STORE,scope,transform(),{signal});
+    let rows;
+    if(noImpact && baseline.current.rows?.root){for await(const batch of transform()) { void batch; } rows=baseline.current.rows;}
+    else rows=await stageArrayBatches(db,STORE,scope,transform(),{signal});
     if (signal?.aborted) throw new DOMException('Cancelled','AbortError');
     const metadata=baseline.current.metadata || {};
     const previous=metadata.assuranceUpdate;
     const matches=!!previous?.rowsRoot && previous.rowsRoot===baseline.current.rows?.root && previous.targetSha===targetSha && previous?.baselineSha===observation.baselineSha;
     const reviewed=new Set(matches && previous.reviewed ? await hydrateRecord(db,STORE,previous.reviewed) : []);
+    if(automatic)for(const path of pendingCallers)reviewed.delete(path);
     if(!unmanaged)reviewed.add(change.path);
-    const impactTargets=new Set(matches && previous.impactTargets ? await hydrateRecord(db,STORE,previous.impactTargets) : []);
+    if(automatic)for(const path of impactFiles)if(path!==change.path)reviewed.delete(path);
+    const impactTargets=new Set((matches && previous.impactTargets ? await hydrateRecord(db,STORE,previous.impactTargets) : []).filter(path=>pendingCallers.has(path) || reviewed.has(path)));
     if(automatic)for(const path of impactFiles)if(path!==change.path)impactTargets.add(path);
     const impactTargetsRecord=await stageRecord(db,STORE,scope+':assurance:impact-targets',[...impactTargets],{signal});
     const pendingImpactCount=[...impactTargets].filter(path=>!reviewed.has(path)).length;
@@ -299,7 +314,7 @@ export async function stageSourceChange({scope,repo,observation,change,signal,pr
     const synchronized=!deferBaselineAdvance && !!observation.baselineSha && reviewed.size===observation.total && !unmanaged && pendingImpactCount===0;
     const result={...baseline.current,rows,metadata:{...metadata,rowCount,updatedAt:new Date().toISOString(),
       assuranceBaselineSha:synchronized?targetSha:observation.baselineSha||metadata.commitSha||'',
-      assuranceUpdate:{rowsRoot:rows.root,reviewReason:reviewReason?.trim() || null,file:change.path,targetSha,baselineSha:observation.baselineSha || null,reviewed:reviewedRecord,reviewedCount:reviewed.size,impactTargets:impactTargetsRecord,impactTargetCount:impactTargets.size,pendingImpactCount,synchronized,automaticTotals,operations:pagesKey,operationPages:pages,manifestKey,impactAssessment}}};
+      assuranceUpdate:{rowsRoot:rows.root,endpointIdentityAliases,diffAssessment:diffAssessment?.evidence || null,reviewReason:reviewReason?.trim() || null,file:change.path,targetSha,baselineSha:observation.baselineSha || null,reviewed:reviewedRecord,reviewedCount:reviewed.size,impactTargets:impactTargetsRecord,impactTargetCount:impactTargets.size,pendingImpactCount,synchronized,automaticTotals,operations:pagesKey,operationPages:pages,manifestKey,impactAssessment}}};
     const proposal={id,automatic,repository:{owner:repo.owner,repo:repo.repo,branch:repo.branch},orderedReview,impactAssessment,sourceChanged,changedSymbols:[...symbolsBefore.keys()].filter(name => JSON.stringify(symbolsBefore.get(name)) !== JSON.stringify(symbolsAfter.get(name))),impactFiles:[...impactFiles],impact:{new:counts.added,modified:counts.modified,removed:counts.retired,impacted},symbolChanges:!provider && change.kind!=='deleted' && change.path.endsWith('.py') && (observation.baselineSha || change.kind==='added')?symbolChanges:null,reviewReason:reviewReason?.trim() || null,file:change.path,targetSha,sequence:baseline.sequence,base:baseline.current,result,counts,unmanaged,pagesKey,pages,pageHashes};
     const tx=db.transaction(STORE,'readwrite'),done=transactionDone(tx);
     tx.objectStore(STORE).put({key,value:proposal});

@@ -3,7 +3,7 @@ import { serialize, deserialize } from 'v8';
 import { webcrypto } from 'crypto';
 import { TextEncoder } from 'util';
 import { openCbaIndexedDB, prepareArchitecturePublication, recoverArchitecturePublication, readLatestArchitectureCheckpoint, readCbaRowsFromIndexedDB } from '../code-architecture-assurance/codeArchitectureStorage';
-import { stageRecord, putRawRecord, rawRecord, hydrateRecord, iterateRecordArray, inspectRecord } from './chunkedRecord';
+import { stageRecord, putRawRecord, rawRecord, hydrateRecord, iterateRecordArray, inspectRecord, createRecordVerificationSession } from './chunkedRecord';
 import { enrichCodeEvidenceRows } from '../code-architecture-context/codeEvidenceEnrichment';
 import { createByteCache, mapFinalizationBatches } from '../code-architecture-context/finalizationBatches';
 import { collectFunctionalSourceFunctions } from '../code-architecture-context/functionalModel';
@@ -131,4 +131,22 @@ test('functional evidence collection retains distinct citations while eliminatin
   const evidence=collectFunctionalSourceFunctions(Array.from({length:400},()=>row));
   expect(evidence).toEqual([{filePath:'a.py',functionName:'read'},{filePath:'a.py',functionName:'apply'},first,second]);
   expect(row.codeEvidence.files[0].sourceFunctions).toEqual([first,second]);
+});
+
+
+test('one verification session reuses checked shared chunks while later operations recheck integrity', async () => {
+  const db=await openCbaIndexedDB();
+  try {
+    const rows=fixture(130),before=await stageRecord(db,store,scope,rows);
+    const after=await stageRecord(db,store,scope,[...rows.slice(0,-1),{...rows.at(-1),from:'updated'}]);
+    const verificationSession=createRecordVerificationSession();
+    await inspectRecord(db,store,before,{prefix:scope,verifyHashes:true,verificationSession});
+    const shared=await inspectRecord(db,store,after,{prefix:scope,verifyHashes:true,verificationSession});
+    const full=await inspectRecord(db,store,after,{prefix:scope,verifyHashes:true});
+    expect(shared.count).toBe(full.count);expect(shared.kind).toBe(full.kind);
+    expect(shared.chunks).toBeLessThan(full.chunks/2);
+    await putRawRecord(db,store,after.root,JSON.stringify(['array',[]]));
+    await expect(inspectRecord(db,store,after,{prefix:scope,verifyHashes:true,verificationSession:createRecordVerificationSession()})).rejects.toThrow(/checksum/);
+    await expect(inspectRecord(db,store,before,{prefix:'other',verifyHashes:true,verificationSession})).rejects.toThrow(/another record/);
+  }finally{db.close();}
 });

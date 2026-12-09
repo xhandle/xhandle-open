@@ -1,5 +1,6 @@
+import {hazardDiagnosticError} from './hazardDiscoveryDiagnostics';
 import {BACKUP_DATA_CHANGED_EVENT} from '../../lib/localBackupEvents';
-import {beginDiagnosticOperation} from '../../lib/diagnosticOperations';
+import {beginDiagnosticOperation,diagnosticCheckpoint} from '../../lib/diagnosticOperations';
 import {diagnosticResource,registerDiagnosticGuard} from '../../lib/diagnosticResources';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { prepareProjectHazardSources, projectHazardScopeId, selectProjectHazardRows } from './projectHazardScope';
@@ -51,23 +52,49 @@ export default function useProjectHazardScope({project, enabled, sourceReady = t
     const controller = new AbortController();
     const diagnostic=beginDiagnosticOperation('hazard.scope.load');
     const lease=diagnosticResource('hazard.scope');
-    let loadedSources=0;
+    let loadedSources=0,discoveredSources=0,scannedRows=0,categoryCount=0,catalogRows=0,catalogDiagnostic=null;
     setState({projectId:project.id, project, revision, storageRevision, awaitingSelection, selectionKey, loading:true, error:''});
-    const timeout=catalogLoader.current?setTimeout(()=>{
+    let timeout=null,lastProgressRender=0;
+    const armTimeout=milliseconds=>{
+      clearTimeout(timeout);
+      timeout=setTimeout(()=>{
       controller.abort();
-      diagnostic.finish('error',{loadedSources},new Error('Architecture scope loading timed out.'));
+      const failure=Object.assign(new Error('Architecture catalog discovery stopped making progress.'),{code:'HAZARD_CATALOG_TIMEOUT'});
+      catalogDiagnostic?.finish('error',{sourceRows:catalogRows},failure);
+      diagnostic.finish('error',{loadedSources,completed:discoveredSources,sourceRows:scannedRows,nodes:categoryCount},failure);
       lease.release();
       setState({projectId:project.id,project,revision,storageRevision,awaitingSelection,selectionKey,loading:false,
-        error:'Loading saved architecture took too long. Your saved analysis is preserved. Select Refresh sources to retry.'});
-    },60000):null;
+        error:'Loading saved architecture stopped making progress. Your saved analysis is preserved. Select Refresh sources to retry.'});
+      },milliseconds);
+    };
     (async () => {
       const selectedKeys = awaitingSelection || mode === 'legacy' ? new Set() : mode === 'entire' ? undefined : new Set(selected);
       if(catalogLoader.current){
         const discovered=[];
         for(const source of project.repos || []){
-          const data=await catalogLoader.current(project,source,controller.signal);
+          // Legacy source reads may take minutes before the first metadata batch.
+          // Once scanning starts, only advancing work renews the idle deadline.
+          armTimeout(300000);
+          const currentDiagnostic=beginDiagnosticOperation('hazard.scope.catalog',{batchStart:discoveredSources,total:project.repos.length});
+          catalogDiagnostic=currentDiagnostic;catalogRows=0;let sourceRows=0,finished=false;
+          const onProgress=count=>{
+            if(finished || controller.signal.aborted || !Number.isSafeInteger(count) || count<=sourceRows)return;
+            scannedRows+=count-sourceRows;sourceRows=count;catalogRows=count;
+            currentDiagnostic.progress({sourceRows});
+            armTimeout(60000);
+            if(Date.now()-lastProgressRender>=250){
+              lastProgressRender=Date.now();
+              setState(previous=>({...previous,scannedRows}));
+            }
+          };
+          let data;
+          try{data=await catalogLoader.current(project,source,controller.signal,{onProgress});}
+          finally{finished=true;clearTimeout(timeout);}
           if(controller.signal.aborted)return;
-          discovered.push(data);
+          const nodes=data.groups?.length || 0;
+          currentDiagnostic.finish('complete',{sourceRows:data.sourceRows || sourceRows,nodes});catalogDiagnostic=null;
+          if(data.found===false)diagnosticCheckpoint('hazard.scope.source-missing','error',{batchStart:discoveredSources},{error:Object.assign(new Error('No saved architecture record was found for this source.'),{code:'HAZARD_ARCHITECTURE_NOT_FOUND'})});
+          discovered.push(data);discoveredSources++;categoryCount+=nodes;
         }
         clearTimeout(timeout);
         const groups=discovered.flatMap(source=>(source.groups || []).map(group=>({...group,key:JSON.stringify([source.id,group.key]),sourceId:source.id,sourceLabel:source.label})));
@@ -86,12 +113,14 @@ export default function useProjectHazardScope({project, enabled, sourceReady = t
         const model=await prepareProjectHazardSources(scopedSources(),{signal:controller.signal,selectedKeys});
         if(controller.signal.aborted)return;
         model.groups=groups;
+        const missingCount=selected.filter(key=>!groups.some(group=>group.key===key)).length;
+        if(missingCount)diagnosticCheckpoint('hazard.selection.unavailable-categories','error',{nodes:missingCount,total:selected.length},{error:Object.assign(new Error('Saved CSCI selections are absent from the discovered architecture catalog.'),{code:'HAZARD_SELECTION_NOT_IN_CATALOG'})});
         const selectedSummaries=model.sources;
         model.sources=discovered.map(source=>({id:source.id,label:source.label,rowCount:selectedSummaries.find(selected=>selected.id===source.id)?.rowCount ?? source.sourceRows ?? 0}));
         catalog.current={project,revision,attempt,groups,sources:model.sources};
         ownedModel.current={controller,model};
         lease.update({retainedRows:model.rows.length,loadedSources});
-        diagnostic.finish('complete',{loadedSources,resultRows:model.rows.length});
+        diagnostic.finish('complete',{loadedSources,resultRows:model.rows.length,completed:discoveredSources,nodes:categoryCount});
         setState({projectId:project.id,project,revision,storageRevision,awaitingSelection,selectionKey,loading:false,error:''});
         return;
       }
@@ -123,14 +152,18 @@ export default function useProjectHazardScope({project, enabled, sourceReady = t
       if (!controller.signal.aborted) {
         ownedModel.current={controller,model};
         lease.update({retainedRows:model.rows.length,loadedSources});
-        diagnostic.finish('complete',{loadedSources,resultRows:model.rows.length});
+        diagnostic.finish('complete',{loadedSources,resultRows:model.rows.length,completed:discoveredSources,nodes:categoryCount});
         setState({projectId:project.id, project, revision, storageRevision, awaitingSelection, selectionKey, loading:false, error:''});
       }
     })().catch(error => {
-      diagnostic.finish(error?.name==='AbortError'?'canceled':'error',{loadedSources},error);
+      const stage=error?.name==='AbortError'?'canceled':'error';
+      const failure=hazardDiagnosticError(error);
+      if(failure.code==='HAZARD_DISCOVERY_FAILED')failure.code=catalogDiagnostic?'HAZARD_CATALOG_READ_FAILED':'HAZARD_SELECTED_ROWS_FAILED';
+      catalogDiagnostic?.finish(stage,{sourceRows:catalogRows},failure);
+      diagnostic.finish(stage,{loadedSources,completed:discoveredSources,sourceRows:scannedRows,nodes:categoryCount},failure);
       if (!controller.signal.aborted) setState({projectId:project.id, project, revision, storageRevision, awaitingSelection, selectionKey, loading:false, error:error.message});
     }).finally(()=>clearTimeout(timeout));
-    return () => { clearTimeout(timeout);diagnostic.finish('canceled',{loadedSources});lease.release();controller.abort(); if(ownedModel.current?.controller===controller)ownedModel.current=null; };
+    return () => { clearTimeout(timeout);catalogDiagnostic?.finish('canceled');diagnostic.finish('canceled',{loadedSources});lease.release();controller.abort(); if(ownedModel.current?.controller===controller)ownedModel.current=null; };
   }, [project, enabled, sourceReady, attempt, revision, storageRevision, awaitingSelection, mode === 'legacy', selectionKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const current = enabled && sourceReady && (mode !== 'legacy' || Boolean(loadCatalog)) && state.project === project && state.revision === revision && state.selectionKey === selectionKey && (!loadCatalog || state.storageRevision===storageRevision && state.awaitingSelection===awaitingSelection);
   const model = current ? ownedModel.current?.model : null;
@@ -147,7 +180,8 @@ export default function useProjectHazardScope({project, enabled, sourceReady = t
   const error = ownerError || waitingError || (state.projectId === project?.id ? state.error : '') || sourceError || (mixedModels ? 'Complete Functional processing for the selected sources before combining Functional and Detailed architecture.' : '');
   const invalid = mode !== 'entire' && mode !== 'legacy' && (!selected.length || missing || (mode === 'single' && selected.length !== 1));
   const id = projectHazardScopeId(mode, selected);
-  return {mode, selected, groups, rows, loading, error, invalid, awaitingSelection, id, sources:model?.sources || outline?.sources || EMPTY, analyzedSources, context:model?.context || EMPTY_CONTEXT,
+  return {mode, selected, groups, rows, loading, error,
+    loadingMessage:current && state.scannedRows ? `Discovering CSCIs… ${state.scannedRows.toLocaleString()} architecture rows scanned.` : 'Loading saved project architecture…', invalid, awaitingSelection, id, sources:model?.sources || outline?.sources || EMPTY, analyzedSources, context:model?.context || EMPTY_CONTEXT,
     blocked:mode !== 'legacy' && (awaitingSelection || loading || !!error || invalid || !rows.length),
     change:(nextMode, nextSelected = selected) => {const keys=nextMode === 'single' ? nextSelected.slice(0,1) : nextSelected;onSelectionChange?.(nextMode,keys);setChoice({projectId:project?.id,mode:nextMode,selected:keys});},
     selectForProject:(projectId, nextMode, nextSelected=[]) => setChoice({projectId,mode:nextMode,selected:nextSelected}),

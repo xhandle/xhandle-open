@@ -1,3 +1,5 @@
+import {hazardCheckpoint} from './hazardDiscoveryDiagnostics';
+import {beginDiagnosticOperation} from '../../lib/diagnosticOperations';
 import {normalizeHazardOperationalContexts} from '../project-hazard-analysis/hazardOperationalContexts';
 import {useEffect,useRef,useState} from 'react';
 import {getLatestCodeArchitectureHazardRun} from './codeArchitectureHazardStore';
@@ -22,6 +24,8 @@ export default function useSavedHazardSelection(projectId,{enabled=true,readRun=
  useEffect(()=>{
   if(!enabled || !projectId)return undefined;
   const controller=new AbortController();
+  const diagnostic=beginDiagnosticOperation('hazard.selection.restore');
+  let phase='read';
   setState({projectId,ready:false});
   (async()=>{
    const raw=localStorage.getItem(keyFor(projectId));
@@ -29,10 +33,24 @@ export default function useSavedHazardSelection(projectId,{enabled=true,readRun=
    const attempt=saved?.pendingAttempt || saved;
    // A stopped run owns its inputs; a later result-filter change is not a new run scope.
    const resume=attempt && ['incomplete','reviewing'].includes(attempt.runState);
+   phase=resume || !raw?'run':'preferences';
    const selection=resume?selectionFromHazardRun(saved):raw?validate(JSON.parse(raw)):selectionFromHazardRun(saved);
-   if(!controller.signal.aborted)setState({projectId,ready:true,selection,error:''});
-  })().catch(error=>{if(!controller.signal.aborted)setState({projectId,ready:true,error:error.message,selection:null});});
-  return()=>controller.abort();
+   if(controller.signal.aborted)return;
+   const counts={nodes:selection?.selected?.length || 0,total:selection?.contexts?.length || 0};
+   hazardCheckpoint(selection?(phase==='preferences'?'hazard.selection.from-preferences':'hazard.selection.from-run'):'hazard.selection.absent','complete',counts);
+   if(phase==='run' && attempt && !attempt.analysisScope)hazardCheckpoint('hazard.selection.legacy-scope','complete');
+   if(selection && ['selected','single'].includes(selection.mode) && !selection.selected.length){
+    hazardCheckpoint('hazard.selection.keys-missing','error',counts,{error:Object.assign(new Error('Saved selected scope contains no CSCI keys.'),{code:'HAZARD_SELECTION_KEYS_MISSING'})});
+   }
+   if(attempt && !Array.isArray(attempt.operationalContexts))hazardCheckpoint('hazard.selection.scenarios-missing','complete');
+   diagnostic.finish('complete',counts);
+   setState({projectId,ready:true,selection,error:''});
+  })().catch(error=>{
+   if(controller.signal.aborted)return;
+   diagnostic.finish('error',{},Object.assign(new Error('Saved hazard selection restoration failed.'),{code:phase==='read'?'HAZARD_SELECTION_READ_FAILED':phase==='preferences'?'HAZARD_SELECTION_PREFERENCES_INVALID':'HAZARD_SELECTION_RUN_INVALID'}));
+   setState({projectId,ready:true,error:error.message,selection:null});
+  });
+  return()=>{controller.abort();diagnostic.finish('canceled');};
  },[projectId,enabled]);
  const active=state?.projectId===projectId?state:null;
  const update=patch=>{

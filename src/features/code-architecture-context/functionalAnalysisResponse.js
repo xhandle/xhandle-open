@@ -39,7 +39,14 @@ export function parseFunctionalAnalysisTable(text) {
   const separator = cells(lines[headerIndex + 1] || '');
   if (separator.length !== 8 || !separator.every(value => /^:?-{3,}:?$/.test(value))) throw incompleteResponse('The functional table header was incomplete.');
   const result = [];
+  // A closed Markdown fence explicitly delimits the table. Explanatory prose
+  // after that fence is not an unfinished row; table-like output still is.
+  const fenced = /^\s*```(?:markdown|md)?\s*$/i.test(lines[headerIndex - 1] || '');
+  let tableClosed = false;
   for (const line of lines.slice(headerIndex + 2)) {
+    if (fenced && /^\s*```\s*$/.test(line)) { tableClosed = true; continue; }
+    if (tableClosed && !line.includes('|')) continue;
+    if (tableClosed) throw incompleteResponse('Unexpected table rows outside the completed table fence.');
     if (!line.trim() || /^\s*```/.test(line)) continue;
     const values = cells(line);
     if (values.length === 8 && values.every(value => /^:?-{3,}:?$/.test(value))) continue;
@@ -103,7 +110,7 @@ function splitPosition(content, start, end) {
 // State stores only completed leaf outputs and counters, never partial responses.
 export async function analyzeFunctionalSourceChunk({ content, request, signal, onRetry, state = {}, onCheckpoint,
   policy = {}, wait = waitForAnalysisRetry, requestHandlesDeadline = false }) {
-  const limits = {maxDepth:5, minChars:256, maxRequests:128, attempts:3, timeoutMs:FUNCTIONAL_REQUEST_TIMEOUT_MS, initialTokens:FUNCTIONAL_OUTPUT_TOKENS, maxTokens:FUNCTIONAL_MAX_OUTPUT_TOKENS, ...policy};
+  const limits = {maxDepth:8, minChars:64, maxRequests:128, attempts:3, timeoutMs:FUNCTIONAL_REQUEST_TIMEOUT_MS, initialTokens:FUNCTIONAL_OUTPUT_TOKENS, maxTokens:FUNCTIONAL_MAX_OUTPUT_TOKENS, ...policy};
   state.completed ||= {};
   state.splits ||= {};
   state.requests ||= 0;
@@ -150,6 +157,12 @@ export async function analyzeFunctionalSourceChunk({ content, request, signal, o
           const first = await analyze(start,mid,depth+1,tokenBudget);
           const second = await analyze(mid,end,depth+1,tokenBudget);
           return [...first,...second];
+        }
+        if (truncated) {
+          throw Object.assign(incompleteResponse(
+            'The AI response still exceeds its output capacity for the smallest source section. Completed sections are saved; automatic retries have stopped.',
+            'FUNCTIONAL_RECOVERY_EXHAUSTED'
+          ), { retryable: false, cause: error });
         }
         if (attempt + 1 < limits.attempts) {
           const delay = Math.max(Math.min(1000 * (2 ** attempt), 8000), Math.min(60000, error.retryAfterMs || 0));

@@ -1,3 +1,9 @@
+import {preserveExplicitAllocations} from '../features/continuous-assurance/scopedArchitectureAllocations';
+import { sharedRepositoryUnderstanding } from '../features/continuous-assurance/sharedRepositoryUnderstanding';
+import { javascriptCallEvidence } from '../features/code-architecture-context/javascriptCallEvidence';
+import {architectureFileType} from '../features/continuous-assurance/baselineFileTypes';
+import {createArchitectureNodeAllocator} from '../features/code-architecture-context/architectureNodeIdentity';
+import { functionalSectionPrompt } from '../features/code-architecture-context/functionalSectionPrompt';
 import {beginAnalysisHistory} from '../features/continuous-assurance/repositoryChangeHistory';
 import { getClaudeWorkflowDispatcher } from '../features/code-architecture-context/claudeWorkflowDispatch';
 import { claudeRetryAfterMs } from '../features/code-architecture-context/claudeAdaptiveDispatch';
@@ -23,7 +29,7 @@ import { writeAnalysisSourceRecord as idbPut, readAnalysisSourceRecord as idbGet
 import { prepareArchitecturePublication, recoverArchitecturePublication } from '../features/code-architecture-assurance/codeArchitectureStorage';
 import { summarizeCodeAnalysisCoverage } from "../features/code-architecture-context/codeAnalysisCoverage";
 import { scopeFunctionalDecomposition, decompositionRowsAllowed, decompositionTableEntries } from '../features/code-architecture-context/functionalDecompositionScope';
-import { FUNCTIONAL_OUTPUT_TOKENS, FUNCTIONAL_FILE_PASSES, FUNCTIONAL_RECOVERY_POLICY } from '../features/code-architecture-context/functionalAnalysisPolicy';
+import { FUNCTIONAL_OUTPUT_TOKENS, FUNCTIONAL_MAX_OUTPUT_TOKENS, FUNCTIONAL_FILE_PASSES, FUNCTIONAL_RECOVERY_POLICY } from '../features/code-architecture-context/functionalAnalysisPolicy';
 import { analyzeFunctionalSourceChunk, incompleteResponse, retryAfterMilliseconds, waitForAnalysisRetry, withAnalysisRequestDeadline, retryAnalysisOperation } from '../features/code-architecture-context/functionalAnalysisResponse';
 import { pythonRelationshipInventory, createPythonModuleIndex, isPlaceholderRelationship, updatePublishedProposalCounts, reconcileSourceProposals, completeSupportedRelationships, dedupeEvidenceRows, reconcileArchitectureRows } from "../features/code-architecture-context/codeRelationshipEvidence";
 import { ANALYSIS_VERSION, createRunGuard, settingsFromAuth, runFingerprint } from "../features/code-architecture-context/codeAnalysisRun";
@@ -81,8 +87,8 @@ const architectureTableColumnWidthsKey = (repoName, branch) =>
 
 // --- Lightweight file indexer for Copilot grounding ---
 function detectLangFromPath(path) {
-  if (/\.tsx?$/.test(path)) return "ts";
-  if (/\.jsx?$/.test(path)) return "js";
+  if (/\.[cm]?tsx?$/i.test(path)) return "ts";
+  if (/\.[cm]?jsx?$/i.test(path)) return "js";
   if (/\.py$/.test(path)) return "py";
   if (/\.(c|cc|cp|cpp|cxx|c\+\+|h|hh|hpp|hxx|h\+\+|ipp|inl|tpp)$/i.test(path)) return "cpp";
   if (/\.json$/.test(path)) return "json";
@@ -185,13 +191,46 @@ function makeSourceFunction({ owner, repo, path, branch, commitSha, functionName
 }
 
 function extractFunctionRangesJS(source, meta) {
+  try {
+    const {parse}=require('@babel/parser');
+    const ast=parse(source,{sourceType:'unambiguous',plugins:[...(/\.[cm]?tsx?$/i.test(meta.path)?['typescript']:[]),'jsx']});
+    const memberName = node => node?.type === 'Identifier' ? node.name
+      : node?.type === 'MemberExpression' && !node.computed ? [memberName(node.object), memberName(node.property)].filter(Boolean).join('.') : '';
+    const callbackCalleeName = node => node?.type === 'CallExpression' ? callbackCalleeName(node.callee) : memberName(node);
+    const ranges=[],seen=new Set(),pending=[{node:ast,parent:null}];
+    while(pending.length){
+      const {node,parent}=pending.pop();
+      if(!node || typeof node!=='object')continue;
+      if(['FunctionDeclaration','FunctionExpression','ArrowFunctionExpression','ObjectMethod','ClassMethod','ClassPrivateMethod'].includes(node.type)&&node.body){
+        const names=[node.id?.name];
+        if(parent?.type==='VariableDeclarator')names.push(parent.id?.name);
+        if(parent?.type==='AssignmentExpression' && parent.right===node)names.push(memberName(parent.left));
+        if(parent?.type==='CallExpression' && parent.arguments.includes(node) && callbackCalleeName(parent.callee))names.push(`${callbackCalleeName(parent.callee)} callback`);
+        if(['ObjectMethod','ClassMethod','ClassPrivateMethod'].includes(node.type)&&!node.computed)names.push(node.key?.name||node.key?.id?.name||node.key?.value);
+        if(parent?.type==='ObjectProperty'&&!parent.computed)names.push(parent.key?.name||parent.key?.value);
+        for(const functionName of names.filter(name=>typeof name==='string'&&name)){
+          const key=functionName+':'+node.loc.start.line;
+          if(!seen.has(key)){seen.add(key);ranges.push(makeSourceFunction({...meta,functionName,startLine:node.loc.start.line,endLine:node.loc.end.line}));}
+        }
+      }
+      for(const [key,value] of Object.entries(node)){
+        if(['loc','comments','leadingComments','trailingComments','innerComments','extra','tokens'].includes(key))continue;
+        if(Array.isArray(value)){
+          for(let i=value.length-1;i>=0;i--)if(value[i]?.type)pending.push({node:value[i],parent:node});
+        }else if(value?.type)pending.push({node:value,parent:node});
+      }
+    }
+    return ranges.sort((a,b)=>a.startLine-b.startLine);
+  } catch {
+    // Retain legacy indexing for syntax unsupported by the installed parser.
+  }
   const ranges = [];
   const seen = new Set();
   const patterns = [
-    /(?:export\s+)?(?:async\s+)?function\s+([A-Za-z0-9_$]+)\s*\([^)]*\)\s*{/g,
+    /(?:export\s+)?(?:async\s+)?function(?:\s*\*\s*|\s+)([A-Za-z0-9_$]+)\s*\([^)]*\)\s*{/g,
     /(?:export\s+)?(?:const|let|var)\s+([A-Za-z0-9_$]+)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z0-9_$]+)\s*=>\s*{/g,
-    /(?:export\s+)?(?:const|let|var)\s+([A-Za-z0-9_$]+)\s*=\s*(?:async\s*)?function\s*\([^)]*\)\s*{/g,
-    /^\s*(?:async\s+)?([A-Za-z_$][A-Za-z0-9_$]*)\s*\([^)]*\)\s*{/gm,
+    /(?:export\s+)?(?:const|let|var)\s+([A-Za-z0-9_$]+)\s*=\s*(?:async\s*)?function\s*\*?\s*(?:[A-Za-z_$][A-Za-z0-9_$]*\s*)?\([^)]*\)\s*{/g,
+    /^\s*(?:async\s+)?\*?\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\([^)]*\)\s*{/gm,
   ];
 
   for (const pattern of patterns) {
@@ -310,6 +349,7 @@ export function buildSourceFileIndexRecord({ owner, repo, path, content, branch,
     commitSha,
     functions: Array.from(indexedFunctionNames),
     sourceFunctions,
+    javascriptCalls: ['js', 'ts'].includes(lang) ? javascriptCallEvidence(clipped, path) : [],
     sourceAudit,
     imports: importsList,
     exports: exportsList,
@@ -371,7 +411,7 @@ const DEFAULT_FUNCTIONAL_ANALYSIS_BATCH_FILES = 80;
 
 const MAX_AI_ARCHITECTURE_ALLOCATION_ROWS = 300;
 const FUNCTIONAL_DECOMPOSITION_CHECKPOINT_PREFIX = "functional-decomposition-checkpoint:";
-const FUNCTIONAL_GROUNDING_VERSION = 6;
+const FUNCTIONAL_GROUNDING_VERSION = 10;
 const FUNCTIONAL_ANALYSIS_VENDOR_PATH_RE = /(^|\/)(venv|site-packages|node_modules|\.git|\.next|dist|build|target|__pycache__|coverage|thirdparty|third_party|3rdparty|vendor|external|extern|submodules|sdkclient[^/]*|[^/]*sdk|sdk[^/]*|sdk_client|sdk-client|dependencies|deps)(\/|$)/i;
 
 function isVendorFunctionalAnalysisPath(path = "") {
@@ -728,9 +768,9 @@ const LARGE_FILE_MAX_CHARS_PER_PROMPT = 6000;
 const CHUNK_OVERLAP_CHARS = 400;
 
 
-export function chunkTextWithOverlap(text, maxLen = MAX_CHARS_PER_PROMPT, overlap = CHUNK_OVERLAP_CHARS) {
+export function chunkTextWithOverlap(text, maxLen = MAX_CHARS_PER_PROMPT, overlap = CHUNK_OVERLAP_CHARS, offsets = []) {
   const source = String(text || "");
-  if (!source || source.length <= maxLen) return [source];
+  if (!source || source.length <= maxLen) { offsets.push(0); return [source]; }
   const limit = Math.max(2, maxLen);
   const context = Math.min(Math.max(0, overlap), Math.floor(limit / 4));
   const chunks = [];
@@ -742,6 +782,7 @@ export function chunkTextWithOverlap(text, maxLen = MAX_CHARS_PER_PROMPT, overla
       if (boundary > start + limit / 2) end = boundary + 1;
     }
     if (end < source.length && /[\uD800-\uDBFF]/.test(source[end-1]) && /[\uDC00-\uDFFF]/.test(source[end])) end--;
+    offsets.push(start);
     chunks.push(source.slice(start, end));
     if (end === source.length) break;
     start = end - context;
@@ -754,12 +795,12 @@ function makeChunkHeader(path, idx, total) {
   return `// File: ${path}\n// Part ${idx + 1} of ${total}\n\n`;
 }
 
-function chunksForFunctionalAnalysis(text = "") {
+function chunksForFunctionalAnalysis(text = "", offsets = []) {
   const source = String(text || "");
   const maxLen = source.length > LARGE_FILE_CHARS
     ? LARGE_FILE_MAX_CHARS_PER_PROMPT
     : MAX_CHARS_PER_PROMPT;
-  return chunkTextWithOverlap(source, maxLen, CHUNK_OVERLAP_CHARS);
+  return chunkTextWithOverlap(source, maxLen, CHUNK_OVERLAP_CHARS, offsets);
 }
 
 const PLACEHOLDER_RELATED_FILE_VALUES = new Set(["none", "n/a", "na", "-", "null", "undefined"]);
@@ -837,7 +878,17 @@ function normalizeFunctionLabelForEvidence(value) {
     .trim();
 }
 
+// A location supplied by the model is evidence only when the declaration exists
+// at that exact line. Never remove arbitrary annotations before checking source.
+function sourceAnnotatedFunction(label, sourceFunctions = []) {
+  const match = String(label || '').match(/^(.+?)\s+\(line ([1-9]\d*)\)$/);
+  if (!match) return null;
+  const matches = sourceFunctions.filter(fn => fn.functionName === match[1].trim() && fn.startLine === Number(match[2]));
+  return matches.length === 1 ? matches[0] : null;
+}
+
 function functionLabelMatchesSource(label, sourceFunctions = [], imports = []) {
+  if (/\(line\b/i.test(String(label || ""))) return !!sourceAnnotatedFunction(label, sourceFunctions);
   const normalizedLabel = normalizeFunctionLabelForEvidence(label);
   if (!normalizedLabel || PLACEHOLDER_ENDPOINT_VALUES.has(normalizedLabel)) return false;
   const compactLabel = normalizedLabel.replace(/\s+/g, "");
@@ -1255,8 +1306,34 @@ export function groundFunctionalDecompositionRow({
     return null;
   }
 
+  const sourceLabelLines = {};
+  for (const side of ['from','to']) {
+    const location = baseRow[side+'File'].match(/^(.*):([1-9]\d*)$/);
+    if (location && location[1] === currentFile?.path && Number(location[2]) <= String(currentFileRecord?.content || '').split('\n').length) {
+      baseRow[side+'File'] = currentFile.path;
+      sourceLabelLines[side+'FileLine'] = Number(location[2]);
+    }
+    // Remote labels require that remote file's index; this record only proves
+    // declarations in the current file (including resolver-normalized paths).
+    const resolved = repoPathResolver.resolve(baseRow[side+'File'], currentFile?.path);
+    if (resolved.path !== currentFile?.path) continue;
+    const verified = sourceAnnotatedFunction(baseRow[side], currentFileRecord?.sourceFunctions);
+    if (verified) {
+      baseRow[side] = verified.functionName;
+      sourceLabelLines[side+'SymbolLine'] = verified.startLine;
+    }
+  }
+
   const fromResolution = repoPathResolver.resolve(baseRow.fromFile, currentFile?.path);
-  const toResolution = repoPathResolver.resolve(baseRow.toFile, currentFile?.path);
+  let toResolution = repoPathResolver.resolve(baseRow.toFile, currentFile?.path);
+  const externalCall = fromResolution.path === currentFile?.path
+    ? (currentFileRecord?.javascriptCalls || []).find(call => call.from === baseRow.from &&
+      (call.to === baseRow.to || call.to.replace(/^node:/, '') === baseRow.to) &&
+      (baseRow.toFile === call.module || toResolution.path === currentFile?.path)) : null;
+  if (externalCall) {
+    // Own the call site in this source file; never invent a repository file for a package.
+    toResolution = { status: 'source-call-site', path: currentFile.path };
+  }
   const invalidResolution = [fromResolution, toResolution].find((item) =>
     ["missing", "placeholder", "ambiguous", "not-found"].includes(item.status)
   );
@@ -1284,10 +1361,10 @@ export function groundFunctionalDecompositionRow({
     recordFunctionalGroundingRejection(stats, "row_not_grounded_in_current_file", baseRow, { filePath: currentFile?.path, chunk: chunkIndex });
     return null;
   }
-  const fromSymbolGrounded = baseRow.fromFile === currentFile?.path
+  const fromSymbolGrounded = externalCall ? true : baseRow.fromFile === currentFile?.path
     ? functionLabelMatchesSource(baseRow.from, sourceFunctions, imports)
     : true;
-  const toSymbolGrounded = baseRow.toFile === currentFile?.path
+  const toSymbolGrounded = externalCall ? true : baseRow.toFile === currentFile?.path
     ? functionLabelMatchesSource(baseRow.to, sourceFunctions, imports)
     : true;
   const currentFileSymbolMismatch = currentFileIsCode && sourceFunctions.length && (
@@ -1336,13 +1413,15 @@ export function groundFunctionalDecompositionRow({
     fromFile: baseRow.fromFile,
     toFile: baseRow.toFile,
     grounding: {
+      ...sourceLabelLines,
+      ...(externalCall ? { externalModule: externalCall.module, callSiteLine: externalCall.line } : {}),
       evidenceConfidence,
       currentFile: currentFile?.path || "",
       fromFileResolution: fromResolution.status,
       toFileResolution: toResolution.status,
       fromSymbolGrounded,
       toSymbolGrounded,
-      relationshipType: relationshipEvidence.verified ? relationshipEvidence.relationshipType : "",
+      relationshipType: externalCall ? 'external_call_site' : relationshipEvidence.verified ? relationshipEvidence.relationshipType : "",
       relationshipEvidence: relationshipEvidence.verified ? relationshipEvidence.evidence : "",
     },
   };
@@ -2834,41 +2913,21 @@ export async function buildCodeEvidenceForRows({ owner, repo, rows, signal, onBa
   });
 }
 
-async function ensureCodeArchitectureTraceIdsCooperative(rows = [], signal) {
+export async function ensureCodeArchitectureTraceIdsCooperative(rows = [], signal) {
   const safeRows = Array.isArray(rows) ? rows : [];
-  const normalizeIdentity = (value) => String(value ?? "").trim().replace(/\s+/g, " ").toLowerCase();
-  const functionIdentityKey = (row = {}, side = "from") => {
-    if ([1, 2, 3].includes(row.classificationPolicyVersion)) return JSON.stringify([row.relationshipEvidence?.[`${side}File`] || row[`${side}File`], row.relationshipEvidence?.[side] || row[side]]);
-    const functionName = side === "to"
-      ? (row.to ?? row.toFunction ?? "")
-      : (row.from ?? row.fromFunction ?? "");
-    const fileName = side === "to"
-      ? (row.toFile ?? "")
-      : (row.fromFile ?? "");
-    return [
-      normalizeIdentity(functionName),
-      normalizeIdentity(fileName),
-    ].filter(Boolean).join("|") || makeCodeArchitectureTraceId("cba-node-key");
-  };
-  const nodeIdsByIdentity = new Map();
+  const allocator = createArchitectureNodeAllocator(makeCodeArchitectureTraceId);
   for (let index = 0; index < safeRows.length; index++) {
     throwIfAborted(signal);
     if (index > 0 && index % 100 === 0) await sleep(0, signal);
     const row = safeRows[index] || {};
-    if (row.fromNodeId) nodeIdsByIdentity.set(functionIdentityKey(row, "from"), row.fromNodeId);
-    if (row.toNodeId) nodeIdsByIdentity.set(functionIdentityKey(row, "to"), row.toNodeId);
+    allocator.register(row);
   }
   const output = [];
   for (let index = 0; index < safeRows.length; index++) {
     throwIfAborted(signal);
     if (index > 0 && index % 100 === 0) await sleep(0, signal);
     const row = safeRows[index] || {};
-    const fromKey = functionIdentityKey(row, "from");
-    const toKey = functionIdentityKey(row, "to");
-    const fromNodeId = row.fromNodeId || nodeIdsByIdentity.get(fromKey) || makeCodeArchitectureTraceId("cba-node");
-    const toNodeId = row.toNodeId || nodeIdsByIdentity.get(toKey) || makeCodeArchitectureTraceId("cba-node");
-    nodeIdsByIdentity.set(fromKey, fromNodeId);
-    nodeIdsByIdentity.set(toKey, toNodeId);
+    const {fromNodeId, toNodeId} = allocator.allocate(row);
     output.push({
       ...row,
       rowRef: row.rowRef || index + 1,
@@ -3051,16 +3110,19 @@ export const generateFunctionalDecompositionFromGitHub = async (
 
     // Determine which files to include
     let selectedFiles;
+    let selectedFileTypes = resume?.sourceFileTypes || null;
     const resumePaths = resume?.selectedPaths || resume?.inputManifest?.map(entry => entry.path);
     if (resumePaths?.length || opts?.preselectedPaths?.length) {
       const set = new Set(resumePaths || opts.preselectedPaths);
       selectedFiles = candidates.filter((f) => set.has(f.path));
     } else if (opts?.selectedExtensions?.length) {
       const chosen = new Set((opts.selectedExtensions || []).map((e) => String(e || "").toLowerCase()));
+      selectedFileTypes = [...chosen];
       selectedFiles = candidates.filter((f) => chosen.has(extOf(f.path)));
     } else if (typeof opts?.onChooseFileTypes === "function") {
       const chosenExts = await opts.onChooseFileTypes({ files: candidates });
       const chosen = new Set((chosenExts || []).map((e) => e.toLowerCase()));
+      selectedFileTypes = [...chosen];
       selectedFiles = candidates.filter((f) => chosen.has(extOf(f.path)));
     } else {
       // Back-compat fallback: include common code files when no modal is provided
@@ -3075,6 +3137,7 @@ export const generateFunctionalDecompositionFromGitHub = async (
       : selectedFiles;
 
     if (!finalList.length) throw new Error("No matching files after filters.");
+    const sourceFileTypes = [...new Set([...(selectedFileTypes || finalList.map(file => architectureFileType(file.path))), ...(append ? base.run?.sourceFileTypes || (base.run?.inputManifest || []).map(file => architectureFileType(file.path)) : [])])].sort();
     if (append) {
       const planned = planArchitectureAppend(base, finalList, outputStorageKey, repoConfig);
       await verifyArchitectureAppendSource(base, planned.previousPaths, {
@@ -3131,7 +3194,7 @@ export const generateFunctionalDecompositionFromGitHub = async (
     }, { concurrency: 4, signal: opts.signal });
     const inputManifestByPath = new Map(inputManifest.map(entry=>[entry.path,entry]));
     const planSignature = functionalAnalysisPlanSignature(validFiles);
-    const fingerprint = await runFingerprint({ snapshot: local ? source.snapshotId : commitSha, planSignature, inputManifest: inputManifest.map(({ blobSha, ...entry }) => entry), context: userAnalysisContext, repoContext, settings: runGuard.settings, grounding: FUNCTIONAL_GROUNDING_VERSION, ...(append ? { analysisMode, baseIdentity, integrationVersion: APPEND_INTEGRATION_VERSION } : {}) });
+    const fingerprint = await runFingerprint({ snapshot: local ? source.snapshotId : commitSha, planSignature, inputManifest: inputManifest.map(({ blobSha, ...entry }) => entry), context: userAnalysisContext, repoContext, settings: runGuard.settings, grounding: FUNCTIONAL_GROUNDING_VERSION, ...(opts.explicitAllocations ? {explicitAllocations:opts.explicitAllocations} : {}), ...(append ? { analysisMode, baseIdentity, integrationVersion: APPEND_INTEGRATION_VERSION } : {}) });
     let checkpointKey = `${FUNCTIONAL_DECOMPOSITION_CHECKPOINT_PREFIX}${outputStorageKey}:${fingerprint}`;
     if (resume && resume.fingerprint !== fingerprint) throw Object.assign(new Error('Analysis inputs or provider settings changed since this checkpoint. Start a new analysis from repository configuration.'), { code: 'SOURCE_RUN_CHANGED' });
     if (resume) checkpointKey = opts.resumeCheckpointKey;
@@ -3141,10 +3204,15 @@ export const generateFunctionalDecompositionFromGitHub = async (
     activeCheckpoint = { scope:outputStorageKey, key:checkpointKey };
     await recordArchitectureInterruption(outputStorageKey, checkpointKey, null);
     if (checkpoint) runGuard.restore(checkpoint.actualSettings);
-    const systemUnderstanding = checkpoint?.systemUnderstanding ?? await deriveSystemUnderstanding({ repoContext, userContext: userAnalysisContext, bearer, metricsRun, signal:opts.signal });
+    const deriveUnderstanding = userContext => deriveSystemUnderstanding({repoContext,userContext,bearer,metricsRun,signal:opts.signal});
+    const systemUnderstanding = checkpoint?.systemUnderstanding ?? (opts.repositoryContextCache
+      ? await sharedRepositoryUnderstanding({scope:opts.repositoryContextCache.scope,snapshot:[owner,repo,commitSha],repoContext,
+        userContext:opts.repositoryContextCache.context,settings:runGuard.settings,signal:opts.signal,
+        derive:()=>deriveUnderstanding(opts.repositoryContextCache.context)})
+      : await deriveUnderstanding(userAnalysisContext));
     throwIfAborted(opts.signal);
     runGuard.check();
-    const checkpointContext = { historySessionId:historyObserver?.id, historyStartedAt:historyObserver?.startedAt, phase: "extraction", version: ANALYSIS_VERSION, fingerprint, actualSettings: runGuard.actual, systemUnderstanding, scope: outputStorageKey, source: codeSourceProvenance(source), inputManifest,
+    const checkpointContext = { historySessionId:historyObserver?.id, historyStartedAt:historyObserver?.startedAt, phase: "extraction", version: ANALYSIS_VERSION, fingerprint, actualSettings: runGuard.actual, systemUnderstanding, scope: outputStorageKey, source: codeSourceProvenance(source), sourceFileTypes, inputManifest,
       analysisMode, baseIdentity, selectedPaths: validFiles.map(file => file.path), analysisContext: userAnalysisContext, repoContext };
     await idbPut(IDB_STORES.cba, checkpointKey, { ...checkpoint, ...checkpointContext });
 
@@ -3172,6 +3240,8 @@ Rules:
 - Use concise, source-specific descriptions for Details fields. Prioritize complete relationship coverage over verbose prose. Escape literal pipe characters within cells.
 - "Control Action" should be an imperative verb phrase.
 - Related File(s) columns must use exact repository-relative paths from the supplied current file evidence or imported/referenced files visible in the source chunk. Never use placeholders such as None, N/A, "-", or files that are not present in the repository evidence.
+- Use the exact source-index function or callback name for endpoints. Keep declaration line numbers in Details, not in the endpoint name or file path. File fields must contain repository paths without :line suffixes. Do not invent module-scope relationships such as a callback returning to the module.
+- For calls to external packages or built-ins, use the current repository file as the related file for the call site, retain the exact called API name, and name the external module in Details. Use "(module scope)" for top-level calls and "<callee> callback" for anonymous callbacks. Never invent a repository path for an external package.
 - Every row must have all columns populated.
 - Keep control action details in base form tense.
 - Only emit source-evidenced relationships: direct calls, inheritance, imports/exports, concrete data/control flows, shared state mutations, API boundaries, or explicit artifact dependencies. Do not emit rows for conceptual similarity or speculative sequencing. If you would need to write "does not directly call", "likely used", "may be used", "similar structure", or "broader context", omit that row.
@@ -3313,7 +3383,8 @@ Rules:
             const progress = fileProgress[file.path] || { textDigest, chunks: {}, sections: {} };
             if (progress.textDigest !== textDigest) throw new Error(`Source content changed during analysis: ${file.path}`);
             fileProgress[file.path] = progress;
-            const chunks = chunksForFunctionalAnalysis(fileBody);
+            const chunkOffsets = [];
+            const chunks = chunksForFunctionalAnalysis(fileBody, chunkOffsets);
             const total = chunks.length;
             opts?.onProgress?.({
               phase: "decomposition",
@@ -3325,6 +3396,7 @@ Rules:
 
             for (let i = 0; i < total; i++) {
               throwIfAborted(signal);
+              const chunkStart = chunkOffsets[i];
               if (progress.chunks[i]) { fileTableData.push(...progress.chunks[i]); continue; }
               const header = makeChunkHeader(file.path, i, total);
               const chunkedContent = header + chunks[i];
@@ -3338,28 +3410,21 @@ Rules:
                   name: fn.functionName,
                   startLine: fn.startLine,
                   endLine: fn.endLine,
-                })).slice(0, 200),
+                })),
                 verifiedSameFilePythonCallEdges: verifiedPythonCallEdgesForRecord(currentFileRecord),
                 imports: (currentFileRecord.imports || []).slice(0, 80),
-                repositoryPathsAvailableForRelatedFiles: allFiles.map((entry) => entry.path).slice(0, 1200),
+                repositoryPathsAvailableForRelatedFiles: allFiles.map((entry) => entry.path),
               };
-              const filePrompt = `${prompt}
-
-  Current file evidence contract:
-  ${JSON.stringify(sourceEvidenceContract, null, 2)}
-
-  Rows that do not use exact repository paths and current-file symbols/imported APIs will be rejected by deterministic validation.
-
-  ${chunkedContent}`;
-
               const parsedRows = await analyzeFunctionalSourceChunk({
                 content: chunks[i], signal, requestHandlesDeadline: true,
+                ...(opts.repositoryContextCache ? {policy:{initialTokens:FUNCTIONAL_MAX_OUTPUT_TOKENS}} : {}),
                 state: progress.sections[i] ||= {},
                 onCheckpoint: () => persistCheckpoint(),
                 onRetry: message => opts?.onProgress?.({ phase: "decomposition", completedFiles: completedPathSet.size, totalFiles: totalFileCount, currentFile: file.path, message: `${file.path}: ${message}` }),
                 request: async (content, repair, section) => {
                   const { result } = await requestOpenAIProxyJsonWithMetrics({
-                    prompt: content === chunks[i] && !repair ? filePrompt : `${prompt}\nCurrent file evidence contract:\n${JSON.stringify(sourceEvidenceContract)}\nReturn a complete eight-column Markdown table. Keep each description concise so the table fits the output limit. Escape literal pipe characters. Analyze all relationships originating in the primary section; surrounding context is provided only to understand boundaries. If this section contains no relationships, return the header and separator only.\n${header}\nContext before:\n${section.contextBefore}\nPrimary section [${section.start}, ${section.end}):\n${content}\nContext after:\n${section.contextAfter}`,
+                    prompt: functionalSectionPrompt({ instructions: prompt, evidence: sourceEvidenceContract,
+                      header, content, section, source: fileBody, chunkStart }),
                     bearer, label: `Functional decomposition AI for ${file.path} chunk ${i + 1}/${total}`,
                     signal: section.signal, metricsRun, attempts: 1, maxTokens: section.maxTokens,
                   });
@@ -3533,6 +3598,7 @@ Rules:
       ? appendArchitectureRows(previousRows, architectureRows, outputStorageKey)
       : reconcileArchitectureRows(architectureRows, previousRows, outputStorageKey));
     if (append) classifiedArchitectureRows = classifiedArchitectureRows.map((row, index) => index < previousRows.length ? { ...previousRows[index], lineage: previousRows[index].lineage ? { ...previousRows[index].lineage } : undefined } : row);
+    if(opts.explicitAllocations)classifiedArchitectureRows=preserveExplicitAllocations(classifiedArchitectureRows,opts.explicitAllocations);
     let functionalProcessingError = '';
     try {
       const processModel = rows => processResumableFunctionalModel(rows, {
@@ -3557,7 +3623,7 @@ Rules:
     const selectablePaths = new Set(candidates.map(file => file.path));
     const selectionManifest = allFiles.map(file => ({ path: file.path, entryKind: file.entryKind || "file", size: file.size, disposition: selectedPaths.has(file.path) ? "analyzed" : requestedPaths.has(file.path) ? "skipped-limit" : selectablePaths.has(file.path) ? "not-selected" : "excluded-by-policy-or-entry-kind" })).sort((a,b)=>compareSourcePaths(a.path,b.path));
     const coverage = { ...summarizeCodeAnalysisCoverage(publishedLedger, publishedManifest), ...(combined.legacyCoverageUnknown ? { legacyCoverageUnknown: true } : {}) };
-    const runRecord = { historySessionId:historyObserver?.id, historyStartedAt:historyObserver?.startedAt, coverage, version: 1, analysisVersion: ANALYSIS_VERSION, recoveryPolicy: FUNCTIONAL_RECOVERY_POLICY, generationSettings: runGuard.settings, publishedAt: new Date().toISOString(), selectionManifest, adapterExclusions: sourceProvider?.skipped || [], fingerprint: publicationFingerprint, comparisonFingerprint, inputManifest: publishedManifest, relationshipLedger: publishedLedger,
+    const runRecord = { historySessionId:historyObserver?.id, historyStartedAt:historyObserver?.startedAt, coverage, version: 1, analysisVersion: ANALYSIS_VERSION, recoveryPolicy: FUNCTIONAL_RECOVERY_POLICY, generationSettings: runGuard.settings, publishedAt: new Date().toISOString(), sourceFileTypes, selectionManifest, adapterExclusions: sourceProvider?.skipped || [], fingerprint: publicationFingerprint, comparisonFingerprint, inputManifest: publishedManifest, relationshipLedger: publishedLedger,
       integration: integrationResult ? { ...integrationResult.coverage,
         relationships: integrationResult.rows.map(({from,fromFile,to,toFile,integrationEvidence}) => ({from,fromFile,to,toFile,integrationEvidence})),
         unresolved: integrationState.unresolved, rejected: integrationState.rejected } : null,
