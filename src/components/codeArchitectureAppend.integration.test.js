@@ -30,6 +30,10 @@ const bodies={'native.c':'int nativeSend(int v) { return v; }\nint nativeRun(int
 const savedGlobals={indexedDB:global.indexedDB,IDBKeyRange:global.IDBKeyRange,structuredClone:global.structuredClone,crypto:global.crypto,TextEncoder:global.TextEncoder,TextDecoder:global.TextDecoder,fetch:global.fetch};
 const originalBodies={...bodies};
 let prompts, providerHook, sourceHook;
+function fileEvidence(prompt){
+ const data=prompt.split('File evidence (lookup only):\n')[1]?.split('\nSource section (JSON data):')[0];
+ return data ? JSON.parse(data) : null;
+}
 function provider(prompt){
  if(prompt.includes('Functional hierarchy input: '))return JSON.stringify(hierarchyResponse(prompt));
  if(prompt.includes('Consolidation input: '))return JSON.stringify({responsibilities:JSON.parse(prompt.split('Consolidation input: ')[1]).functions.map(fn=>({members:[fn.id],name:fn.name,description:fn.description}))});
@@ -37,8 +41,8 @@ function provider(prompt){
   const evidence=JSON.parse(prompt.split('Relationships (descriptions may be excerpts; classify only the supplied evidence): ')[1]);
   return JSON.stringify({function:{name:`Execute ${evidence[0].from}`,description:'Execute requested processing.',significance:'meaningful'},relationships:evidence.map(row=>({index:row.index,disposition:'interaction',significance:'meaningful',target:{name:'Send value',description:'Send requested value.'},action:'Value request',kind:'control',description:'Requested value',rationale:'Source contains the call.'}))});
  }
- if(prompt.includes('Current file evidence contract:')){
-  const path=prompt.includes('"currentFile": "native.c"')||prompt.includes('"currentFile":"native.c"')?'native.c':'ui.js',prefix=path==='native.c'?'native':'ui';
+ if(prompt.includes('File evidence (lookup only):')){
+  const path=fileEvidence(prompt)?.currentFile==='native.c'?'native.c':'ui.js',prefix=path==='native.c'?'native':'ui';
   return '| Function (From) | Function (From) Related File(s) | Function (From) Details | Control Action | Control Action Details | Function (To) | Function (To) Related File(s) | Function (To) Details |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n'+`| ${prefix}Run | ${path} | Execute request | Call ${prefix}Send | Send requested value | ${prefix}Send | ${path} | Send value |`;
  }
  return '[]';
@@ -71,9 +75,9 @@ test('C then JS appends once with complete union coverage, stable IDs, old edits
  expect(loaded.run.inputManifest.map(file=>file.path)).toEqual(['native.c','ui.js']);expect(loaded.run.batches).toHaveLength(2);
  expect(loaded.run.parentFingerprint).toBe(initial.run.fingerprint);expect(functionalModelIsReady(loaded.rows)).toBe(true);
  expect(buildFunctionalModelRows(loaded.rows).map(row=>row.traceId)).toEqual(expect.arrayContaining(oldFunctionalIds));
- const extraction=prompts.filter(prompt=>prompt.includes('Current file evidence contract:'));
- expect(extraction.filter(prompt=>prompt.includes('"currentFile": "native.c"'))).toHaveLength(1);
- expect(extraction.filter(prompt=>prompt.includes('"currentFile": "ui.js"'))).toHaveLength(1);
+ const extraction=prompts.filter(prompt=>prompt.includes('File evidence (lookup only):'));
+ expect(extraction.filter(prompt=>fileEvidence(prompt)?.currentFile==='native.c')).toHaveLength(1);
+ expect(extraction.filter(prompt=>fileEvidence(prompt)?.currentFile==='ui.js')).toHaveLength(1);
  const count=prompts.length;
  await expect(run(['.js'],{analysisMode:'append'})).rejects.toMatchObject({code:'SOURCE_APPEND_NO_NEW_FILES'});
  expect(prompts).toHaveLength(count);expect((await readPublishedArchitectureState(scope)).identity).toBe(loaded.identity);
@@ -104,11 +108,11 @@ test('append functional failure leaves earlier publication intact and retries th
  expect((await readPublishedArchitectureState(scope)).identity).toBe(initial.identity);
  const checkpoint=await readLatestArchitectureCheckpoint(scope);expect(checkpoint.completed).toBe(1);
  const saved=await readArchitectureCheckpoint(checkpoint.key);expect(saved.analysisMode).toBe('append');expect(saved.baseIdentity).toBe(initial.identity);
- const extracted=prompts.filter(prompt=>prompt.includes('Current file evidence contract:')).length;
+ const extracted=prompts.filter(prompt=>prompt.includes('File evidence (lookup only):')).length;
  fail=false;resolveGitHubRevision.mockResolvedValue(nextCommit);
  const result=await run(['.c'],{resumeCheckpointKey:checkpoint.key});
  expect(result.metadata.analysisMode).toBe('append');expect(result.metadata.commitSha).toBe(commit);
- expect(prompts.filter(prompt=>prompt.includes('Current file evidence contract:'))).toHaveLength(extracted);
+ expect(prompts.filter(prompt=>prompt.includes('File evidence (lookup only):'))).toHaveLength(extracted);
  expect(result.rows.filter(row=>row.lineage.status==='current')).toHaveLength(2);
 });
 
@@ -160,7 +164,7 @@ test('successful append preserves analyst edits, overrides and immutable evidenc
  const result=await run(['.js'],{analysisMode:'append'});
  const {functionalAbstraction,...old}=result.rows[0],{functionalAbstraction:prior,...expected}=edits[0];
  expect(old).toEqual(expected);expect(functionalModelIsReady(result.rows)).toBe(true);
- expect(prompts.filter(prompt=>prompt.includes('Current file evidence contract:')&&prompt.includes('"currentFile": "native.c"'))).toHaveLength(1);
+ expect(prompts.filter(prompt=>prompt.includes('File evidence (lookup only):')&&fileEvidence(prompt)?.currentFile==='native.c')).toHaveLength(1);
 });
 
 test('an empty new file still records union coverage and prevents duplicate work on the next append',async()=>{
@@ -168,7 +172,7 @@ test('an empty new file still records union coverage and prevents duplicate work
  const originalFetch=global.fetch;
  global.fetch=jest.fn(async(url,options)=>{
   const request=JSON.parse(options.body);
-  if(request.prompt.includes('Current file evidence contract:')){
+  if(request.prompt.includes('File evidence (lookup only):')){
    prompts.push(request.prompt);
    return {ok:true,headers:{get:key=>key==='X-AI-Provider-Used'||key==='X-AI-Model-Used'?'fixture':null},json:async()=>({result:'| Function (From) | Function (From) Related File(s) | Function (From) Details | Control Action | Control Action Details | Function (To) | Function (To) Related File(s) | Function (To) Details |\n| --- | --- | --- | --- | --- | --- | --- | --- |'})};
   }
@@ -249,7 +253,7 @@ test('Append discovers previously missing C↔JS binding links in both direction
  const incoming=model.find(row=>row.functionalModel.sourceTraceIds.includes(links.find(row=>row.fromFile==='ui.js').traceId));
  expect(incoming.toNodeId).toBe(oldNode);expect(model.some(row=>row.fromFile==='native.c'&&row.toFile==='ui.js')).toBe(true);
  expect(isCodeArchitectureHazardAnalysisStale({run:hazard,cbaRows:loaded.rows})).toBe(true);
- const oldCount=prompts.filter(prompt=>prompt.includes('Current file evidence contract:')&&prompt.includes('"currentFile": "native.c"')).length;
+ const oldCount=prompts.filter(prompt=>prompt.includes('File evidence (lookup only):')&&fileEvidence(prompt)?.currentFile==='native.c').length;
  expect(oldCount).toBe(1);
 });
 
@@ -278,11 +282,11 @@ test('integration failure retains prior architecture and resumes successful inte
  const checkpoint=await readLatestArchitectureCheckpoint(scope),saved=await readArchitectureCheckpoint(checkpoint.key);
  expect(Object.keys(saved.integration.completed)).toHaveLength(1);
  const previousFirst=prompts.filter(prompt=>prompt.includes('Append integration input: '))[0];
- const extracts=prompts.filter(prompt=>prompt.includes('Current file evidence contract:')).length;
+ const extracts=prompts.filter(prompt=>prompt.includes('File evidence (lookup only):')).length;
  fail=false;const result=await run(['.c'],{resumeCheckpointKey:checkpoint.key});
  expect(result.rows.filter(row=>row.integrationEvidence)).toHaveLength(2);
  expect(prompts.filter(prompt=>prompt===previousFirst)).toHaveLength(1);
- expect(prompts.filter(prompt=>prompt.includes('Current file evidence contract:'))).toHaveLength(extracts);
+ expect(prompts.filter(prompt=>prompt.includes('File evidence (lookup only):'))).toHaveLength(extracts);
 });
 
 test('fenced integration responses with surrounding prose resume a failed append without reanalyzing files',async()=>{
@@ -294,11 +298,11 @@ test('fenced integration responses with surrounding prose resume a failed append
  await expect(run(['.js'],{analysisMode:'append'})).rejects.toMatchObject({code:'SOURCE_INTEGRATION_INCOMPLETE'});
  expect((await readPublishedArchitectureState(scope)).identity).toBe(initial.identity);
  const checkpoint=await readLatestArchitectureCheckpoint(scope);
- const extracts=prompts.filter(prompt=>prompt.includes('Current file evidence contract:')).length;
+ const extracts=prompts.filter(prompt=>prompt.includes('File evidence (lookup only):')).length;
  fail=false;
  const result=await run(['.js'],{resumeCheckpointKey:checkpoint.key});
  expect(result.rows.filter(row=>row.integrationEvidence)).toHaveLength(2);
- expect(prompts.filter(prompt=>prompt.includes('Current file evidence contract:'))).toHaveLength(extracts);
+ expect(prompts.filter(prompt=>prompt.includes('File evidence (lookup only):'))).toHaveLength(extracts);
  expect(result.rows[0].traceId).toBe(initial.rows[0].traceId);
 });
 
@@ -322,7 +326,7 @@ test('integration cancellation, malformed responses and invalid citations cannot
 
 test('old files whose first analysis produced no rows are still revisited and missing source indexes are reacquired',async()=>{
  const specs=bindingFixture();
- providerHook=prompt=>prompt.includes('Current file evidence contract:')?{result:'| Function (From) | Function (From) Related File(s) | Function (From) Details | Control Action | Control Action Details | Function (To) | Function (To) Related File(s) | Function (To) Details |\n| --- | --- | --- | --- | --- | --- | --- | --- |'}:null;
+ providerHook=prompt=>prompt.includes('File evidence (lookup only):')?{result:'| Function (From) | Function (From) Related File(s) | Function (From) Details | Control Action | Control Action Details | Function (To) | Function (To) Related File(s) | Function (To) Details |\n| --- | --- | --- | --- | --- | --- | --- | --- |'}:null;
  await run(['.c']);const initial=await readPublishedArchitectureState(scope);expect(initial.rows).toHaveLength(0);
  const db=await openCbaIndexedDB();try{await new Promise((resolve,reject)=>{const tx=db.transaction('code_index','readwrite');tx.objectStore('code_index').clear();tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);});}finally{db.close();}
  const reads=readGitHubSnapshotFile.mock.calls.filter(([args])=>args.path==='native.c').length;
