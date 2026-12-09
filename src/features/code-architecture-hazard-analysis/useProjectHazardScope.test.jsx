@@ -206,7 +206,7 @@ it('ends a stalled catalog read and allows retry without publishing the abandone
  const root=createRoot(document.createElement('div'));
  try{
   await act(async()=>root.render(<Probe/>));
-  await act(async()=>jest.advanceTimersByTime(60000));
+  await act(async()=>jest.advanceTimersByTime(300000));
   expect(oldSignal.aborted).toBe(true);expect(scope.loading).toBe(false);
   expect(scope.error).toMatch(/Refresh sources/);expect(scope.blocked).toBe(true);
   loadCatalog.mockResolvedValue({id:'source',label:'Source',groups:[{key:'new',label:'Recovered',count:1}]});
@@ -230,5 +230,40 @@ it('offers retry when the active architecture owner never releases its rows',asy
   await act(async()=>scope.reload());expect(scope.loading).toBe(true);expect(scope.error).toBe('');
   await act(async()=>root.render(<Probe ready/>));
   expect(scope.loading).toBe(false);expect(scope.error).toBe('');expect(loadCatalog).toHaveBeenCalledTimes(2);
+ }finally{act(()=>root.unmount());jest.useRealTimers();}
+});
+
+it('allows slow legacy startup and advancing discovery beyond one minute without saved selections',async()=>{
+ jest.useFakeTimers();let scope,progress,finish,signal;
+ const single={id:'large-synthetic',repos:[{id:'source'}]};
+ const loadCatalog=jest.fn((owner,source,abort,{onProgress})=>{signal=abort;progress=onProgress;return new Promise(resolve=>{finish=resolve;});});
+ const loadSource=jest.fn();
+ function Probe(){scope=useProjectHazardScope({project:single,enabled:true,loadCatalog,loadSource,revision,savedSelection:{mode:'selected',selected:[]}});return null;}
+ const root=createRoot(document.createElement('div'));
+ try{
+  await act(async()=>root.render(<Probe/>));
+  await act(async()=>jest.advanceTimersByTime(240000));
+  expect(signal.aborted).toBe(false);
+  for(let i=1;i<=10;i++)await act(async()=>{progress(i*15000);jest.advanceTimersByTime(45000);});
+  expect(signal.aborted).toBe(false);expect(scope.loadingMessage).toContain('150,000');
+  await act(async()=>finish({id:'source',sourceRows:150000,groups:Array.from({length:640},(_,i)=>({key:String(i),label:`Synthetic ${i}`,count:400}))}));
+  expect(scope.groups).toHaveLength(640);expect(scope.selected).toEqual([]);expect(loadSource).not.toHaveBeenCalled();
+  expect(scope.loading).toBe(false);expect(scope.invalid).toBe(true);
+  await act(async()=>{progress(160000);jest.advanceTimersByTime(300000);});
+  expect(signal.aborted).toBe(false);expect(scope.error).toBe('');
+ }finally{act(()=>root.unmount());jest.useRealTimers();}
+});
+
+it('times out idle scans even when duplicate or invalid progress callbacks continue',async()=>{
+ jest.useFakeTimers();let scope,progress,signal;
+ const single={id:'stalled-synthetic',repos:[{id:'source'}]};
+ const loadCatalog=(owner,source,abort,{onProgress})=>{signal=abort;progress=onProgress;return new Promise(()=>{});};
+ function Probe(){scope=useProjectHazardScope({project:single,enabled:true,loadCatalog,loadSource:jest.fn(),revision});return null;}
+ const root=createRoot(document.createElement('div'));
+ try{
+  await act(async()=>root.render(<Probe/>));
+  await act(async()=>{progress(128);jest.advanceTimersByTime(45000);progress(128);progress(64);progress(NaN);});
+  await act(async()=>jest.advanceTimersByTime(15000));
+  expect(signal.aborted).toBe(true);expect(scope.error).toContain('stopped making progress');expect(scope.loading).toBe(false);
  }finally{act(()=>root.unmount());jest.useRealTimers();}
 });

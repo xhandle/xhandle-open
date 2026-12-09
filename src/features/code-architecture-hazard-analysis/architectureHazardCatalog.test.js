@@ -277,3 +277,24 @@ test('discovery trace distinguishes a cold metadata scan from a summary cache hi
   expect(JSON.stringify(events)).not.toContain(scope);
  }finally{delete window.xhandleDesktop;}
 });
+
+test.each([true,false])('legacy outline reuse requires the exact architecture revision: %s',async matching=>{
+ const {ensureArchitectureHazardCatalog}=require('./architectureHazardCatalog');
+ const {writeRecord}=require('../code-architecture-storage/chunkedRecord');
+ await writeCbaRowsToIndexedDB(scope,[make(0)]);
+ const db=await openCbaIndexedDB();
+ try{
+  const record=await rawRecord(db,store,scope),suffix=record.root.split(':$part:').pop();
+  await putRawRecord(db,store,`${scope}:hazard-catalog:v4:${suffix}`,null);
+  await putRawRecord(db,store,`${scope}:hazard-summary:v1:${suffix}`,null);
+  await writeRecord(db,store,`${scope}:hazard-catalog:v3:${suffix}`,{version:3,root:matching?record.root:'stale',functional:false,sourceRows:150000,
+   groups:Array.from({length:640},(_,i)=>({key:String(i),label:`Synthetic ${i}`,count:400,entriesRecord:{format:'xhandle-json-tree-v1',root:'must-not-read'}}))});
+  const onProgress=jest.fn();
+  const catalog=await ensureArchitectureHazardCatalog(db,store,scope,record,{catalogOnly:true,onProgress});
+  expect(catalog.groups).toHaveLength(matching?640:1);
+  if(matching){expect(onProgress).not.toHaveBeenCalled();expect(catalog.groups[0]).not.toHaveProperty('entriesRecord');}
+  else expect(onProgress).toHaveBeenCalled();
+  // Detailed selection ignores the legacy projection and validates current rows.
+  expect((await readFirstArchitectureHazardSource([scope],{selectedKeys:keys('Selected')})).rows).toEqual([make(0)]);
+ }finally{db.close();}
+});

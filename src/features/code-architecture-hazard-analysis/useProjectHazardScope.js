@@ -54,30 +54,42 @@ export default function useProjectHazardScope({project, enabled, sourceReady = t
     const lease=diagnosticResource('hazard.scope');
     let loadedSources=0,discoveredSources=0,scannedRows=0,categoryCount=0,catalogRows=0,catalogDiagnostic=null;
     setState({projectId:project.id, project, revision, storageRevision, awaitingSelection, selectionKey, loading:true, error:''});
-    const timeout=catalogLoader.current?setTimeout(()=>{
+    let timeout=null,lastProgressRender=0;
+    const armTimeout=milliseconds=>{
+      clearTimeout(timeout);
+      timeout=setTimeout(()=>{
       controller.abort();
-      const failure=Object.assign(new Error('Architecture catalog discovery timed out.'),{code:'HAZARD_CATALOG_TIMEOUT'});
+      const failure=Object.assign(new Error('Architecture catalog discovery stopped making progress.'),{code:'HAZARD_CATALOG_TIMEOUT'});
       catalogDiagnostic?.finish('error',{sourceRows:catalogRows},failure);
       diagnostic.finish('error',{loadedSources,completed:discoveredSources,sourceRows:scannedRows,nodes:categoryCount},failure);
       lease.release();
       setState({projectId:project.id,project,revision,storageRevision,awaitingSelection,selectionKey,loading:false,
-        error:'Loading saved architecture took too long. Your saved analysis is preserved. Select Refresh sources to retry.'});
-    },60000):null;
+        error:'Loading saved architecture stopped making progress. Your saved analysis is preserved. Select Refresh sources to retry.'});
+      },milliseconds);
+    };
     (async () => {
       const selectedKeys = awaitingSelection || mode === 'legacy' ? new Set() : mode === 'entire' ? undefined : new Set(selected);
       if(catalogLoader.current){
         const discovered=[];
         for(const source of project.repos || []){
+          // Legacy source reads may take minutes before the first metadata batch.
+          // Once scanning starts, only advancing work renews the idle deadline.
+          armTimeout(300000);
           const currentDiagnostic=beginDiagnosticOperation('hazard.scope.catalog',{batchStart:discoveredSources,total:project.repos.length});
           catalogDiagnostic=currentDiagnostic;catalogRows=0;let sourceRows=0,finished=false;
           const onProgress=count=>{
             if(finished || controller.signal.aborted || !Number.isSafeInteger(count) || count<=sourceRows)return;
             scannedRows+=count-sourceRows;sourceRows=count;catalogRows=count;
             currentDiagnostic.progress({sourceRows});
+            armTimeout(60000);
+            if(Date.now()-lastProgressRender>=250){
+              lastProgressRender=Date.now();
+              setState(previous=>({...previous,scannedRows}));
+            }
           };
           let data;
           try{data=await catalogLoader.current(project,source,controller.signal,{onProgress});}
-          finally{finished=true;}
+          finally{finished=true;clearTimeout(timeout);}
           if(controller.signal.aborted)return;
           const nodes=data.groups?.length || 0;
           currentDiagnostic.finish('complete',{sourceRows:data.sourceRows || sourceRows,nodes});catalogDiagnostic=null;
@@ -168,7 +180,8 @@ export default function useProjectHazardScope({project, enabled, sourceReady = t
   const error = ownerError || waitingError || (state.projectId === project?.id ? state.error : '') || sourceError || (mixedModels ? 'Complete Functional processing for the selected sources before combining Functional and Detailed architecture.' : '');
   const invalid = mode !== 'entire' && mode !== 'legacy' && (!selected.length || missing || (mode === 'single' && selected.length !== 1));
   const id = projectHazardScopeId(mode, selected);
-  return {mode, selected, groups, rows, loading, error, invalid, awaitingSelection, id, sources:model?.sources || outline?.sources || EMPTY, analyzedSources, context:model?.context || EMPTY_CONTEXT,
+  return {mode, selected, groups, rows, loading, error,
+    loadingMessage:current && state.scannedRows ? `Discovering CSCIs… ${state.scannedRows.toLocaleString()} architecture rows scanned.` : 'Loading saved project architecture…', invalid, awaitingSelection, id, sources:model?.sources || outline?.sources || EMPTY, analyzedSources, context:model?.context || EMPTY_CONTEXT,
     blocked:mode !== 'legacy' && (awaitingSelection || loading || !!error || invalid || !rows.length),
     change:(nextMode, nextSelected = selected) => {const keys=nextMode === 'single' ? nextSelected.slice(0,1) : nextSelected;onSelectionChange?.(nextMode,keys);setChoice({projectId:project?.id,mode:nextMode,selected:keys});},
     selectForProject:(projectId, nextMode, nextSelected=[]) => setChoice({projectId,mode:nextMode,selected:nextSelected}),

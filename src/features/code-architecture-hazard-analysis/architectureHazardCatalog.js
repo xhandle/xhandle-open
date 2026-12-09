@@ -28,6 +28,17 @@ export async function ensureArchitectureHazardCatalog(db,store,scope,record,{sig
     const summary=await withHazardDiagnostic('hazard.catalog.read-summary-cache',()=>readRecord(db,store,summaryKey,{signal}));
     if(summary?.version===1 && summary.root===record.root){hazardCheckpoint('hazard.catalog.summary-cache-hit','complete',{sourceRows:summary.sourceRows,nodes:summary.groups.length});return summary;}
     hazardCheckpoint(summary?'hazard.catalog.summary-cache-rejected':'hazard.catalog.summary-cache-miss','complete');
+    // Older releases already saved a category outline against this immutable
+    // revision. Reuse only its labels/counts; selected rows still use v4 validation.
+    const legacy=await withHazardDiagnostic('hazard.catalog.read-v3-cache',()=>readRecord(db,store,`${scope}:hazard-catalog:v3:${revision(record)}`,{signal}));
+    if(legacy?.version===3 && legacy.root===record.root && Array.isArray(legacy.groups)){
+      const summary={version:1,root:record.root,scope,functional:legacy.functional,sourceRows:legacy.sourceRows,error:legacy.error || '',
+        groups:legacy.groups.map(({key,label,count})=>({key,label,count}))};
+      hazardCheckpoint('hazard.catalog.v3-outline-reused','complete',{sourceRows:summary.sourceRows,nodes:summary.groups.length});
+      check(signal);await withHazardDiagnostic('hazard.catalog.save-summary',()=>writeRecord(db,store,summaryKey,summary,{signal}));
+      return summary;
+    }
+
   }
   const descriptors=[],metadata=[];
   // Bound concurrent metadata reads. Serial row-by-row IndexedDB round trips
