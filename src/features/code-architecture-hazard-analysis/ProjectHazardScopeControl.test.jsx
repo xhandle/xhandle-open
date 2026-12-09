@@ -6,7 +6,7 @@ let root,host;
 const groups=Array.from({length:30},(_,i)=>({key:`c${i}`,label:`Component ${i}`,sourceLabel:'Example source',count:100}));
 const button=label=>[...document.querySelectorAll('button')].find(item=>item.textContent===label);
 beforeEach(()=>{localStorage.clear();host=document.createElement('div');document.body.append(host);root=createRoot(host);});
-afterEach(()=>{act(()=>root.unmount());host.remove();});
+afterEach(()=>{act(()=>root.unmount());host.remove();delete window.xhandleDesktop;jest.useRealTimers();});
 function render(overrides={}){const scope={id:'p',mode:'entire',selected:[],groups,sources:[{}],change:jest.fn(),reload:jest.fn(),...overrides};act(()=>root.render(<ProjectHazardScopeControl scope={scope}/>));return scope;}
 test('sidebar stays compact; card/table selections apply together and are bounded',()=>{
  const scope=render();expect(document.querySelectorAll('input')).toHaveLength(0);
@@ -40,4 +40,37 @@ test('640 CSCI choices keep cards and table bounded and retain selections across
  expect(document.querySelectorAll('tbody tr')).toHaveLength(12);expect(document.querySelector('input').checked).toBe(true);
  act(()=>button('Apply scope').click());
  expect(scope.change).toHaveBeenCalledWith('selected',['synthetic-0','synthetic-639']);
+});
+
+
+test('opening an empty picker records its failure and saved-selection counts without project content',()=>{
+ const recordDiagnostic=jest.fn();window.xhandleDesktop={recordDiagnostic};
+ render({groups:[],selected:['synthetic-sensitive-key'],sources:[],error:'synthetic-sensitive-message',loading:false});
+ expect(recordDiagnostic).not.toHaveBeenCalled();
+ act(()=>button('Choose CSCIs').click());
+ const reports=recordDiagnostic.mock.calls.map(([event])=>event);
+ expect(reports.find(event=>event.stage==='start')).toMatchObject({operation:'hazard.picker.open',counts:{nodes:0,total:1,completed:0}});
+ expect(reports.find(event=>event.stage==='error').error[0].code).toBe('HAZARD_PICKER_LOAD_FAILED');
+ expect(JSON.stringify(reports)).not.toMatch(/synthetic-sensitive/);
+});
+
+test('picker logs a persistent empty load, then successful category arrival, and a new opening',()=>{
+ jest.useFakeTimers();const recordDiagnostic=jest.fn();window.xhandleDesktop={recordDiagnostic};
+ render({groups:[],loading:true});act(()=>button('Choose CSCIs').click());
+ act(()=>jest.advanceTimersByTime(60000));
+ expect(recordDiagnostic.mock.calls.some(([event])=>event.error?.[0]?.code==='HAZARD_PICKER_STILL_LOADING')).toBe(true);
+ render({loading:false});
+ expect(recordDiagnostic.mock.calls.some(([event])=>event.stage==='complete'&&event.counts.nodes===30)).toBe(true);
+ act(()=>button('Cancel').click());act(()=>button('Choose CSCIs').click());
+ const starts=recordDiagnostic.mock.calls.map(([event])=>event).filter(event=>event.stage==='start');
+ expect(starts).toHaveLength(2);expect(starts[0].id).not.toBe(starts[1].id);
+});
+
+test('finished-empty picker is logged, while closing a pending picker cancels the delayed report',()=>{
+ jest.useFakeTimers();const recordDiagnostic=jest.fn();window.xhandleDesktop={recordDiagnostic};
+ render({groups:[],loading:false});act(()=>button('Choose CSCIs').click());
+ expect(recordDiagnostic.mock.calls.some(([event])=>event.error?.[0]?.code==='HAZARD_PICKER_EMPTY')).toBe(true);
+ act(()=>button('Cancel').click());render({groups:[],loading:true});act(()=>button('Choose CSCIs').click());
+ act(()=>button('Cancel').click());act(()=>jest.advanceTimersByTime(60000));
+ expect(recordDiagnostic.mock.calls.some(([event])=>event.error?.[0]?.code==='HAZARD_PICKER_STILL_LOADING')).toBe(false);
 });

@@ -1,3 +1,4 @@
+import useCsciPickerDiagnostics from './useCsciPickerDiagnostics';
 import React,{useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
 import {Layers,X,Search,LayoutGrid,Table2,ChevronLeft,ChevronRight} from 'lucide-react';
@@ -7,6 +8,7 @@ import '../scenario-catalog/scenarioCatalog.css';
 const EMPTY=[];
 const MODES=[['entire','Entire project'],['single','One CSCI'],['selected','Selected CSCIs'],['legacy','Current source']];
 export default function ProjectHazardScopeDialog({scope,onClose}){
+ useCsciPickerDiagnostics(scope);
  const hostRef=useRef(null),closeRef=useRef(null);
  const [mode,setMode]=useState(scope.mode),[selected,setSelected]=useState(scope.selected),[page,setPage]=useState(0),[focused,setFocused]=useState(null);
  const [view,setView]=useState(()=>{try{return localStorage.getItem('xhandle:csci-picker-view')==='table'?'table':'cards';}catch{return 'cards';}});

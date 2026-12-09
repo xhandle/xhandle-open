@@ -260,3 +260,20 @@ test('summary batches preserve membership across batch boundaries and reject mis
  await expect(readFirstArchitectureHazardSource([broken],{catalogOnly:true})).rejects.toThrow(/missing a data chunk/);
  db.close();
 });
+
+test('discovery trace distinguishes a cold metadata scan from a summary cache hit',async()=>{
+ const {writeRecord}=require('../code-architecture-storage/chunkedRecord');
+ const db=await openCbaIndexedDB();await writeRecord(db,store,scope,[make(0)]);db.close();
+ const recordDiagnostic=jest.fn();window.xhandleDesktop={recordDiagnostic};
+ try{
+  await readFirstArchitectureHazardSource([scope],{catalogOnly:true});
+  let events=recordDiagnostic.mock.calls.map(([event])=>event);
+  for(const operation of ['wait-writes','open-database','read-source','read-v4-cache','read-summary-cache','scan-metadata','build-summary','save-summary','verify-revision'])expect(events.some(event=>event.operation==='hazard.catalog.'+operation&&event.stage==='complete')).toBe(true);
+  expect(events.find(event=>event.operation==='hazard.catalog.scan-metadata'&&event.stage==='complete').counts.sourceRows).toBe(1);
+  recordDiagnostic.mockClear();await readFirstArchitectureHazardSource([scope],{catalogOnly:true});
+  events=recordDiagnostic.mock.calls.map(([event])=>event);
+  expect(events.some(event=>event.operation==='hazard.catalog.summary-cache-hit')).toBe(true);
+  expect(events.some(event=>event.operation==='hazard.catalog.scan-metadata')).toBe(false);
+  expect(JSON.stringify(events)).not.toContain(scope);
+ }finally{delete window.xhandleDesktop;}
+});
