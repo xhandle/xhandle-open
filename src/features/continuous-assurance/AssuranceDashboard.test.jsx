@@ -138,7 +138,7 @@ test('a partially applied automatic update can continue in manual review against
   const scope = codeArchitectureRowsKey(project.id,'s'), db = await openCbaIndexedDB();
   await putRawRecord(db,store,scope,[]);await putRawRecord(db,store,scope + ':metadata',{commitSha:'a'.repeat(40)});
   const acquisition=require('../code-architecture-context/codeSourceAcquisition');
-  jest.spyOn(acquisition,'readGitHubSnapshotFile').mockResolvedValue({content:'enabled: true\n'});
+  jest.spyOn(acquisition,'readGitHubSnapshotFile').mockImplementation(async({ref})=>({content:ref==='a'.repeat(40)?'enabled: false\n':'enabled: true\n'}));
   require('../../components/generateFunctionalDecompositionFromGitHub').requestFunctionalFileImpact.mockResolvedValue(JSON.stringify({classification:'configuration',impact:'possible',reason:'Runtime settings changed'}));
   assessRepository.mockResolvedValue({targetSha:'b'.repeat(40),baselineSha:'a'.repeat(40),outstanding:[
     {kind:'modified',path:'README.md'},{kind:'modified',path:'settings.yaml'},
@@ -180,6 +180,7 @@ test('a scoped automatic failure offers an in-place retry that completes without
  const {generateFunctionalDecompositionFromGitHub:generate}=require('../../components/generateFunctionalDecompositionFromGitHub');
  const project={id:'retry-example',name:'Retry example',repos:[{id:'source',owner:'example',repo:'control',branch:'main',commitSha:'a'.repeat(40)}]};
  const scope=codeArchitectureRowsKey(project.id,'source'),db=await openCbaIndexedDB();
+ await putRawRecord(db,STORE,scope+':run',{sourceFileTypes:['.cpp']});
  await putRawRecord(db,STORE,scope,[]);await putRawRecord(db,STORE,scope+':metadata',{commitSha:'a'.repeat(40)});
  assessRepository.mockResolvedValue({targetSha:'b'.repeat(40),baselineSha:'a'.repeat(40),outstanding:[{kind:'added',path:'logic.cpp'}]});
  generate.mockRejectedValueOnce(Object.assign(new Error('Incomplete table'),{code:'SOURCE_ANALYSIS_INCOMPLETE'}))

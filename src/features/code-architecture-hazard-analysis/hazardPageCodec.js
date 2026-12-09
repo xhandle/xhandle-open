@@ -1,3 +1,4 @@
+import {assertHazardRecordBudget,hazardJsonBytes} from './hazardPageBudget';
 import {encodeCompact,decodeCompact} from '../code-architecture-transfer/compactArchiveCodec';
 const MAX_BYTES=16*1024*1024;
 async function transform(bytes,stream,limit){
@@ -9,7 +10,11 @@ async function transform(bytes,stream,limit){
  const result=new Uint8Array(length);let offset=0;for(const chunk of chunks){result.set(chunk,offset);offset+=chunk.length;}return result;
 }
 export async function packHazardPage(values){
- const bytes=new TextEncoder().encode(JSON.stringify(await encodeCompact(values)));
+ // Reject oversized input before compact encoding creates another object graph.
+ await assertHazardRecordBudget(values,{limit:MAX_BYTES});
+ const encoded=await encodeCompact(values);
+ if(hazardJsonBytes(encoded,MAX_BYTES)>MAX_BYTES)throw Error('Hazard page exceeds encoded byte limit.');
+ const bytes=new TextEncoder().encode(JSON.stringify(encoded));
  if(bytes.length>MAX_BYTES)throw Error('Hazard page exceeds encoded byte limit.');
  return {encoding:'compact-gzip-v1',decodedBytes:bytes.length,data:await transform(bytes,new CompressionStream('gzip'),MAX_BYTES)};
 }

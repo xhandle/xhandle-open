@@ -1,7 +1,9 @@
+import {legacyPartialRecoveryReference,prepareLegacyPartialRecovery} from './legacyPartialHazardRecovery';
+import {hazardBytePages,HAZARD_PAGE_BYTES} from './hazardPageBudget';
 import {reviewBoundedHazardsWithCli} from './boundedHazardCliReview';
 import {organizationProfileContextIdentity} from '../organization-profile/organizationProfile';
 import {migrateLegacyHazardOwnership} from './legacyHazardOwnership';
-import {getCodeArchitectureHazardRunById} from './codeArchitectureHazardStore';
+import {getCodeArchitectureHazardRunById,getLatestCodeArchitectureHazardRun} from './codeArchitectureHazardStore';
 import {familyKey} from './generatedSiblingContext';
 import {reconcileBoundedHazards} from './boundedHazardReconciliation';
 import {beginBoundedHazardActivity} from './boundedHazardActivity';
@@ -12,7 +14,7 @@ import {compactHazardSources, sharedHazardCodeEvidence, generateFastHazards} fro
 import {fastHazardSheets} from './fastHazardRunner';
 import {fastMethod, FAST_HAZARD_VERSION} from './fastHazardSchema';
 import {stpaMinimumAssessmentIssues} from './stpaCompletionPolicy';
-import {createCodeHazardCheckpoint} from './codeHazardGenerationCheckpoint';
+import {createBoundedHazardCheckpoint} from './boundedHazardCheckpoint';
 import {hazardJsonDigest} from './hazardJson';
 import {hazardValueBytes} from './hazardMemory';
 import {openBoundedHazardStore, RESULT_PAGE_ROWS} from './boundedHazardStore';
@@ -30,6 +32,8 @@ export async function runBoundedCodeArchitectureHazardAnalysis(options = {}) {
   if(fastMethod(method)!=='STPA')throw Error('Bounded HARA aggregation is not implemented; use the existing HARA runner.');
   const batchSize=boundedPipeline.batchSize || 112;
   if(!Number.isSafeInteger(batchSize) || batchSize<1 || batchSize>RESULT_PAGE_ROWS)throw Error('Invalid bounded hazard batch size.');
+  const batchBytes=boundedPipeline.batchBytes || HAZARD_PAGE_BYTES;
+  if(!Number.isSafeInteger(batchBytes) || batchBytes<1024 || batchBytes>HAZARD_PAGE_BYTES)throw Error('Invalid bounded hazard byte budget.');
   const progress=safeHazardObserver(options.setProgress || (()=>{}));
   const metrics=safeHazardObserver(value=>{boundedPipeline.onResidentState?.(value);if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('xhandle:hazard-bounded-resident',{detail:{...value,at:performance.now()}}));});
   const check=()=>{if(signal?.aborted)throw new DOMException('Hazard analysis cancelled.','AbortError');};
@@ -44,17 +48,23 @@ export async function runBoundedCodeArchitectureHazardAnalysis(options = {}) {
   const identity=await hazardJsonDigest({format:'hazard-ordinal-v1',pipeline:FAST_HAZARD_VERSION,scope,modelSettings,organizationPromptIdentity:getOrganizationPromptContext({projectId}).identity,architectureSnapshotHash:input.architectureSnapshotHash,functionalModelSnapshotHash:input.functionalModelSnapshotHash,contexts:input.analysisOperationalContexts,context},{signal});
   const store=await openBoundedHazardStore();
   const endActivity=beginBoundedHazardActivity(projectId);
-  let run;
+  let run,partialRecovery;
   const priorComplete=previousRun?.runState==='complete'?previousRun:ordinalRunDescriptor(await store.authoritative(scope));
   try{
-    const legacy=previousRun?.__xhandleHazardWorkingSet?await getCodeArchitectureHazardRunById(previousRun.id,{paged:true}):previousRun;
+    let legacy=previousRun?.__xhandleHazardWorkingSet?await getCodeArchitectureHazardRunById(previousRun.id,{paged:true,signal}):previousRun;
+    const previousAttempt=previousRun?.pendingAttempt || previousRun;
+    if(!regenerate && previousAttempt?.__xhandleOrdinalHazard && previousAttempt.legacyPartialRecovery===undefined)
+      legacy=await getLatestCodeArchitectureHazardRun({projectId,repoId:input.repoId},{paged:true,skipOrdinal:true,signal});
+    // Persist the recovery source atomically with the new attempt. Cancellation
+    // before this point must not leave a discoverable run that forgets it.
+    const legacyReference=regenerate?null:await legacyPartialRecoveryReference(legacy,{signal});
     await migrateLegacyHazardOwnership(store,scope,legacy,{signal,resolveIdentity:cells=>{
       if(!/^(?:not applicable|n\/a)?$/i.test(String(cells['Trace ID']||'')))return cells;
       let matched;for(const source of input.sourceTableRows){if(source.fromFunction===cells['Function (From)']&&source.controlAction===cells['Control Action']&&source.toFunction===cells['Function (To)']){if(matched)throw Error('Legacy analyst identity is ambiguous across current source traces. Prior values remain saved.');matched=source;}}
       if(!matched)throw Error('Legacy analyst identity no longer matches the current source. Prior values remain saved.');return {...cells,'Trace ID':matched.traceId};
     }});
     run=await store.begin({id:makeCodeArchitectureHazardId('hazard-ordinal'),identity,scope,total:plan.total,sourceCount:plan.sourceCount,regenerate,
-      metadata:{requiresSemanticReview:true,requiresCliReview:Boolean(boundedPipeline.cliReview),projectId,repoId:input.repoId,hazardMethod:method,architectureSnapshotHash:input.architectureSnapshotHash,functionalModelSnapshotHash:input.functionalModelSnapshotHash,analysisAbstraction:input.analysisAbstraction,variantsPerSource:plan.variantsPerSource,modelSettings,organizationProfileProvenance:organizationContext?{...options.organizationProfileProvenance,effectiveContextIdentity:organizationProfileContextIdentity(organizationContext)}:null,analysisScope:repoMeta.analysisScope || null,repoName:repoMeta.repoName || input.repoId,operationalContexts:input.configuredOperationalContexts,analysisOperationalContexts:input.analysisOperationalContexts,selectedOperationalContextId:input.selectedOperationalContextId,operationalContext:input.operationalContext}});
+      metadata:{legacyPartialRecovery:legacyReference,reuseLegacyCheckpoints:!regenerate,requiresSemanticReview:true,requiresCliReview:Boolean(boundedPipeline.cliReview),projectId,repoId:input.repoId,hazardMethod:method,architectureSnapshotHash:input.architectureSnapshotHash,functionalModelSnapshotHash:input.functionalModelSnapshotHash,analysisAbstraction:input.analysisAbstraction,variantsPerSource:plan.variantsPerSource,modelSettings,organizationProfileProvenance:organizationContext?{...options.organizationProfileProvenance,effectiveContextIdentity:organizationProfileContextIdentity(organizationContext)}:null,analysisScope:repoMeta.analysisScope || null,repoName:repoMeta.repoName || input.repoId,operationalContexts:input.configuredOperationalContexts,analysisOperationalContexts:input.analysisOperationalContexts,selectedOperationalContextId:input.selectedOperationalContextId,operationalContext:input.operationalContext}});
     if(run.state==='complete' && boundedPipeline.cliReview && run.metadata.cliReview?.status!=='complete'){
       // Enabling whole-run review does not invalidate generated assessments.
       // Stage a resumable reviewed replacement while the old head remains live.
@@ -63,9 +73,21 @@ export async function runBoundedCodeArchitectureHazardAnalysis(options = {}) {
     }
     if(run.state==='complete')return options.boundedPipeline?.rawManifest?run:ordinalRunDescriptor(run);
     if(boundedPipeline.cliReview && !run.metadata.requiresCliReview)run=await store.updateMetadata(run.id,{requiresCliReview:true},{expectedRevision:run.revision||0});
-    for(let start=run.sourcesCommitted;start<input.sourceTableRows.length;start+=batchSize){
+    const applyOwnership=async row=>{
+      const owner=await store.ownedValues(scope,sourceOwnershipCells(row));
+      if(owner){row.userPreprocessing={values:owner.values};if(/^(Yes|No)$/.test(owner.values?.['Guide Phrase Applicable'])){row.guidePhraseApplicable=owner.values['Guide Phrase Applicable'];row.guidePhraseApplicabilityRationale=owner.values['Guide Phrase Applicability Rationale']||'';row.guidePhraseApplicabilityReviewStatus='Reviewed';}}
+      return row;
+    };
+    if(run.committed<run.total && run.metadata.reuseLegacyCheckpoints && !run.metadata.reviewSourceRunId){
+      if(!Object.prototype.hasOwnProperty.call(run.metadata,'legacyPartialRecovery')){
+        run=await store.updateMetadata(run.id,{legacyPartialRecovery:legacyReference},{expectedRevision:run.revision||0});
+      }
+      partialRecovery=await prepareLegacyPartialRecovery({reference:run.metadata.legacyPartialRecovery,input,context,signal,onProgress:progress,
+        sourceAt:async ordinal=>{const row=await applyOwnership(plan.read(ordinal,1)[0]);return {row,source:compactHazardSources([row],ordinal)[0]};}});
+    }
+    for await(const page of hazardBytePages(input.sourceTableRows,{offset:run.sourcesCommitted,maxRows:batchSize,signal})){
       checkSettings();
-      await store.commitSources(run.id,start,input.sourceTableRows.slice(start,start+batchSize));
+      await store.commitSources(run.id,page.offset,page.rows,{signal});
       await new Promise(resolve=>setTimeout(resolve,0));
     }
     if(run.metadata.reviewSourceRunId){
@@ -78,20 +100,24 @@ export async function runBoundedCodeArchitectureHazardAnalysis(options = {}) {
         progress({completed:run.committed,assessmentTotal:run.total,message:`Reusing ${run.committed} of ${run.total} committed assessments for whole-run review…`});
       }
     }
-    for await(const batch of plan.batches({offset:run.committed,batchSize,signal})){
-      checkSettings();
-      for(const row of batch.rows){
-        const owner=await store.ownedValues(scope,sourceOwnershipCells(row));
-        if(owner){row.userPreprocessing={values:owner.values};if(/^(Yes|No)$/.test(owner.values?.['Guide Phrase Applicable'])){row.guidePhraseApplicable=owner.values['Guide Phrase Applicable'];row.guidePhraseApplicabilityRationale=owner.values['Guide Phrase Applicability Rationale']||'';row.guidePhraseApplicabilityReviewStatus='Reviewed';}}
+    async function* generationBatches(){
+      for await(const planned of plan.batches({offset:run.committed,batchSize,signal})){
+        for await(const page of hazardBytePages(planned.rows,{maxRows:batchSize,maxBytes:batchBytes,signal}))
+          yield {offset:planned.offset+page.offset,rows:page.rows};
       }
+    }
+    for await(const batch of generationBatches()){
+      checkSettings();
+      for(const row of batch.rows)await applyOwnership(row);
       const sources=compactHazardSources(batch.rows,batch.offset);
       const controller=new AbortController();
       const cancel=()=>controller.abort();
       signal?.addEventListener('abort',cancel,{once:true});
       let checkpoint;
       try{
-        checkpoint=await createCodeHazardCheckpoint({pipeline:FAST_HAZARD_VERSION,projectId,repoId:input.repoId,method:'STPA',boundedAttempt:run.id,boundedOffset:batch.offset,...modelSettings},{signal:controller.signal,trackUsed:false});
-        const assessments=await generateFastHazards({method:'STPA',completionPolicy:'practical',sources,context,checkpoint,signal,checkpointSignal:controller.signal,checkSettings,
+        checkpoint=await createBoundedHazardCheckpoint({pipeline:FAST_HAZARD_VERSION,projectId,repoId:input.repoId,method:'STPA',boundedAttempt:run.id,boundedOffset:batch.offset,...modelSettings},{signal:controller.signal,trackUsed:false,reuseLegacy:run.metadata.reuseLegacyCheckpoints===true});
+        const recoveredAssessments=await partialRecovery?.readBatch(batch.offset,batch.rows.length);
+        const assessments=await generateFastHazards({recoveredAssessments,method:'STPA',completionPolicy:'practical',sources,context,checkpoint,signal,checkpointSignal:controller.signal,checkSettings,
           onProgress:patch=>progress({...patch,completed:batch.offset+(patch.completed || 0),assessmentTotal:plan.total}),
         });
         if(assessments.length!==sources.length)throw Error('Incomplete hazard batch.');
@@ -135,5 +161,5 @@ export async function runBoundedCodeArchitectureHazardAnalysis(options = {}) {
   }catch(error){
     if(run){error.boundedRecovery={id:run.id,identity,scope};const partial=ordinalRunDescriptor(await store.manifest(run.id));error.recoveryRun=priorComplete?{...priorComplete,pendingAttempt:partial}:partial;notifyOrdinalRun(run);}
     throw error;
-  }finally{endActivity();store.close();}
+  }finally{try{await partialRecovery?.close();}finally{endActivity();store.close();}}
 }

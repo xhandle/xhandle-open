@@ -792,7 +792,10 @@ describe('complete selected-file scheduling', () => {
  });
  it('bounds long lines and preserves all source characters with overlap', () => {
   const source='a'.repeat(23000)+'\n'+'b'.repeat(17000);
-  const chunks=chunkTextWithOverlap(source,6000,400);
+  const offsets=[];
+  const chunks=chunkTextWithOverlap(source,6000,400,offsets);
+  expect(offsets[1]).toBe(5600);
+  chunks.forEach((chunk,i)=>expect(source.slice(offsets[i],offsets[i]+chunk.length)).toBe(chunk));
   expect(chunks.every(chunk=>chunk.length<=6000)).toBe(true);
   expect(chunks[0]+chunks.slice(1).map(chunk=>chunk.slice(400)).join('')).toBe(source);
  });
@@ -865,4 +868,106 @@ test('diagram forwards the on-demand hazard detail loader without eagerly invoki
   expect(diagram.onRequestHazardDetails).toBe(request);
   React.act(()=>diagram.onRequestHazardDetails());expect(request).toHaveBeenCalledTimes(1);
  }finally{React.act(()=>root.unmount());}
+});
+
+
+it('cooperative allocation shares one identity for fresh self-references and preserves saved IDs', async () => {
+  const {ensureCodeArchitectureTraceIdsCooperative} = require('./generateFunctionalDecompositionFromGitHub');
+  const self = {fromFile:'src/helper.js',toFile:'src/helper.js',from:'helper',to:'helper',action:'Return',classificationPolicyVersion:3};
+  const rows = await ensureCodeArchitectureTraceIdsCooperative(Array.from({length:105}, () => ({...self})));
+  expect(new Set(rows.flatMap(row => [row.fromNodeId,row.toNodeId])).size).toBe(1);
+  expect(await ensureCodeArchitectureTraceIdsCooperative(rows)).toEqual(rows);
+  const legacy = {...self,fromNodeId:'original-source',toNodeId:'original-target'};
+  expect((await ensureCodeArchitectureTraceIdsCooperative([legacy]))[0]).toMatchObject(legacy);
+});
+
+test('indexes generator declarations and assigned generators for relationship grounding',()=>{
+ const path='src/iterator.js',content='export function*steps() { const walk = function*(value) { yield value; }; return walk(1); }\nexport async function * asyncSteps() { yield 1; }\nfunction run() { return steps(); }\nconst concise = value => value + 1;';
+ const record=buildSourceFileIndexRecord({owner:'example',repo:'synthetic',path,content});
+ expect(record.sourceFunctions.map(fn=>fn.functionName)).toEqual(expect.arrayContaining(['steps','walk','asyncSteps','run','concise']));
+ const stats=makeStats();
+ const row=groundFunctionalDecompositionRow({row:{from:'run',to:'steps',action:'Iterate',fromFile:path,toFile:path},currentFile:{path},currentFileRecord:record,repoPathResolver:exactRepoPathResolver(),stats,chunkIndex:1});
+ expect(row).not.toBeNull();expect(stats.rejected).toBe(0);
+});
+
+describe('JavaScript module external call grounding', () => {
+  const content = "const path = require('node:path');\nfunction build() { return path.resolve('.'); }";
+  test.each(['cjs', 'mjs', 'cts', 'mts'])('indexes .%s modules', extension => {
+    const record = buildSourceFileIndexRecord({ path: `src/build.${extension}`, content });
+    expect(record.lang).toBe(extension.endsWith('ts') ? 'ts' : 'js');
+    expect(record.sourceFunctions.map(fn => fn.functionName)).toContain('build');
+  });
+  test.each([
+    ['build', 'path.resolve', 'node:path', true],
+    ['build', 'path.resolve', 'src/build.cjs', true],
+    ['invented', 'path.resolve', 'node:path', false],
+    ['build', 'path.remove', 'node:path', false],
+    ['build', 'path.resolve', 'invented-package', false],
+  ])('grounds %s -> %s at %s only with source evidence', (from, to, toFile, accepted) => {
+    const path = 'src/build.cjs';
+    const stats = { accepted: 0, rejected: 0, normalizedPathCount: 0, weakEvidenceCount: 0, rejectionReasons: {}, rejectedRows: [] };
+    const result = groundFunctionalDecompositionRow({
+      row: { from, to, fromFile: path, toFile, action: 'Call' }, currentFile: { path },
+      currentFileRecord: buildSourceFileIndexRecord({ path, content }), stats,
+      repoPathResolver: { resolve: value => value === path ? { status: 'exact', path } : { status: 'not-found', path: '' } },
+    });
+    expect(!!result).toBe(accepted);
+    if (accepted) {
+      expect(result.toFile).toBe(path);
+      expect(result.grounding.externalModule).toBe('node:path');
+      expect(result.grounding.callSiteLine).toBe(2);
+    }
+  });
+});
+
+test('grounds property-assigned functions and names callbacks from source syntax', () => {
+  const path='src/runner.js';
+  const content="import api from 'package'; window.runJob = async () => api.start(); queue.run(() => api.finish());";
+  const record=buildSourceFileIndexRecord({path,content});
+  expect(record.sourceFunctions.map(fn=>fn.functionName)).toEqual(expect.arrayContaining(['window.runJob','queue.run callback']));
+  const stats={accepted:0,rejected:0,normalizedPathCount:0,weakEvidenceCount:0,rejectionReasons:{},rejectedRows:[]};
+  const result=groundFunctionalDecompositionRow({row:{from:'window.runJob',fromFile:path,to:'api.start',toFile:'package',action:'Call'},currentFile:{path},currentFileRecord:record,stats,repoPathResolver:{resolve:value=>value===path?{status:'exact',path}:{status:'not-found',path:''}}});
+  expect(result).not.toBeNull();
+  expect(result.grounding.relationshipType).toBe('external_call_site');
+});
+
+describe('source-verified declaration line annotations',()=>{
+ const path='src/widget.test.jsx';
+ const content="import api from 'synthetic-package';\ntest('first', () => {\n  function Capture(){ return api.read(); }\n  Capture();\n});\ntest('second', () => { api.read(); });";
+ const record=buildSourceFileIndexRecord({path,content});
+ const resolver={resolve:value=>value===path?{status:'exact',path}:value==='src/service.js'?{status:'exact',path:value}:{status:'not-found',path:''}};
+ const ground=(from,to='service',toFile='src/service.js')=>{
+  const stats={accepted:0,rejected:0,normalizedPathCount:0,weakEvidenceCount:0,rejectionReasons:{},rejectedRows:[]};
+  return groundFunctionalDecompositionRow({row:{from,to,fromFile:path,toFile,action:'Call'},currentFile:{path},currentFileRecord:record,repoPathResolver:resolver,stats});
+ };
+ test.each([['test callback (line 2)','test callback',2],['test callback (line 6)','test callback',6],['Capture (line 3)','Capture',3]])('verifies and canonicalizes %s', (label,name,line)=>{
+  expect(ground(label)).toMatchObject({from:name,grounding:{fromSymbolLine:line,fromSymbolGrounded:true}});
+ });
+ test.each(['test callback (line 3)','test callback (line 99)','Capture (line 6)','Invented (line 3)','Capture (line -3)','Capture (line 3) invented'])('rejects unverified annotation %s',label=>{
+  expect(ground(label)).toBeNull();
+ });
+ test('uses verified annotations for external call evidence without accepting an invented API',()=>{
+  expect(ground('Capture (line 3)','api.read','synthetic-package')).toMatchObject({from:'Capture',toFile:path,grounding:{fromSymbolLine:3,externalModule:'synthetic-package'}});
+  expect(ground('Capture (line 6)','api.read','synthetic-package')).toBeNull();
+  expect(ground('Capture (line 3)','api.destroy','synthetic-package')).toBeNull();
+ });
+ test('keeps unsupported module-scope targets rejected',()=>{
+  expect(ground('test callback (line 2)','(module scope)',path)).toBeNull();
+ });
+ test('does not canonicalize a label owned by another file from current-file evidence',()=>{
+  const result=ground('Capture (line 3)','Capture (line 3)','src/service.js');
+  expect(result).toMatchObject({from:'Capture',to:'Capture (line 3)'});
+ });
+});
+
+test('grounds current-file line locations and curried test callbacks using the source index',()=>{
+ const path='src/sample.test.js',content="import api from 'synthetic-api';\ntest.each([1,2])('case', () => { api.read(); });";
+ const record=buildSourceFileIndexRecord({path,content});
+ expect(record.sourceFunctions.map(fn=>fn.functionName)).toContain('test.each callback');
+ expect(record.javascriptCalls).toContainEqual(expect.objectContaining({from:'test.each callback',to:'api.read'}));
+ const ground=(fromFile,toFile='synthetic-api',to='api.read')=>groundFunctionalDecompositionRow({row:{from:'test.each callback',to,fromFile,toFile,action:'Call'},currentFile:{path},currentFileRecord:record,stats:makeStats(),repoPathResolver:{resolve:value=>value===path?{status:'exact',path}:{status:'not-found',path:''}}});
+ expect(ground(path+':2')).toMatchObject({fromFile:path,toFile:path,grounding:{fromFileLine:2,externalModule:'synthetic-api'}});
+ expect(ground(path+':999')).toBeNull();expect(ground(path+':0')).toBeNull();
+ expect(ground('src/missing.js:2')).toBeNull();expect(ground(path+':2','src/missing.js:2')).toBeNull();
+ expect(ground(path+':2',path+':2','test.each callback')).toMatchObject({fromFile:path,toFile:path,grounding:{fromFileLine:2,toFileLine:2}});
 });

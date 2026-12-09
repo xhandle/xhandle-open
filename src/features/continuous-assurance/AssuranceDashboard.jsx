@@ -17,6 +17,7 @@ import RunnerSettings from './RunnerSettings';
 import ChangeTable from './ChangeTable';
 import ScopeAssessment from './ScopeAssessment';
 import SourceVersionHistory from './SourceVersionHistory';
+import AssuranceSummary from './AssuranceSummaryPanel';
 import {assessRepository} from './repositoryAssessment';
 
 const database = () => openDB('xhandle-assurance-observations', 1, {
@@ -244,7 +245,7 @@ function SourceMonitor({project, repo, sourcePicker, onSourceUpdated}) {
   }
   const changeTable = <ChangeTable scope={storageScope} observation={latest} openDatabase={database}
     rows={rows} page={page} setPage={setPage} onReview={reviewFile} busy={busy}/>;
-  const tabs=[['Overview',LayoutDashboard],['Changes',Files],['Analysis',ScanLine],['History',History]];
+  const tabs=[['Overview',LayoutDashboard],['Changes',Files],['Analysis',ScanLine],['Summary',Files],['History',History]];
   return <section className="assurance">
     <header className="as-heading">
       <div className="as-mark"><ShieldCheck size={26}/></div>
@@ -306,6 +307,7 @@ function SourceMonitor({project, repo, sourcePicker, onSourceUpdated}) {
         <p>Inspect the proposed relationship changes for each file, then approve its architecture update.</p>{changeTable}</section>}
       <ScopeAssessment key={latest?.id} storageScope={storageScope} observation={latest} openObservations={database}/>
     </>}
+    {tab==='Summary'&&<AssuranceSummary scope={storageScope} source={source} openObservations={database} generation={generation}/>}
     {tab==='History'&&<div>{checkpoint?<p>Original source checkpoint · {checkpoint.rowCount} relationships · {new Date(checkpoint.createdAt).toLocaleString()}</p>:<button disabled={busy} onClick={protect} className="rounded border px-3 py-1">Protect original source checkpoint</button>}</div>}
     {tab==='History'&&checkpoint&&<SourceVersionHistory scope={storageScope} onRestored={async revision=>{configureUpdates('manual');setAutomaticState(null);await reconcileVersion(revision);}}/>}
     {tab==='History'&&generation>0&&<DownstreamReview key={generation} projectId={project.id} repoId={repo.id} scope={storageScope} generation={generation}/>}

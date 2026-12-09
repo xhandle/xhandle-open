@@ -1,3 +1,4 @@
+import {abortableHazardTask} from './abortableHazardTask';
 import {openBoundedHazardStore,BOUNDED_HAZARD_DB} from './boundedHazardStore';
 import {PAGED_HAZARD} from './hazardRowIndex';
 export const ORDINAL_HAZARD='__xhandleOrdinalHazard';
@@ -11,13 +12,21 @@ export function ordinalRunDescriptor(run){
 }
 const matches=(run,filters)=>!run.clearedSnapshot && Object.entries(filters).every(([key,value])=>value==null || value==='' || String(run.metadata[key]??run[key]??'')===String(value));
 export async function readOrdinalRun(id){const store=await openBoundedHazardStore();try{return ordinalRunDescriptor(await store.manifest(id));}finally{store.close();}}
-export async function latestOrdinalRun(filters){
- const store=await openBoundedHazardStore();try{
-  let latest;for await(const run of store.attempts())if(matches(run,filters) && (!latest || (run.updatedAt||run.createdAt)>(latest.updatedAt||latest.createdAt)))latest=run;
+export async function latestOrdinalRun(filters,{signal}={}){
+ const check=()=>{if(signal?.aborted)throw new DOMException('Hazard discovery cancelled.','AbortError');};
+ return abortableHazardTask(async()=>{
+ check();const store=await openBoundedHazardStore();
+ let closed=false;const close=()=>{if(!closed){closed=true;store.close();}};
+ signal?.addEventListener('abort',close,{once:true});
+ try{
+ check();
+  let latest;for await(const run of store.attempts()){check();if(matches(run,filters) && (!latest || (run.updatedAt||run.createdAt)>(latest.updatedAt||latest.createdAt)))latest=run;}
+  check();
   if(!latest)return null;
-  if(latest.state!=='complete' && latest.previousCompleted){const prior=await store.manifest(latest.previousCompleted);if(prior)return {...ordinalRunDescriptor(prior),pendingAttempt:ordinalRunDescriptor(latest)};}
+  if(latest.state!=='complete' && latest.previousCompleted){const prior=await store.manifest(latest.previousCompleted);check();if(prior)return {...ordinalRunDescriptor(prior),pendingAttempt:ordinalRunDescriptor(latest)};}
   return ordinalRunDescriptor(latest);
- }finally{store.close();}
+ }finally{signal?.removeEventListener('abort',close);close();}
+ },signal);
 }
 export async function listOrdinalRuns(filters){if(typeof indexedDB==='undefined')return [];const store=await openBoundedHazardStore();try{const runs=[];for await(const run of store.attempts())if(matches(run,filters))runs.push(ordinalRunDescriptor(run));return runs;}finally{store.close();}}
 export async function deleteOrdinalRuns(filters){if(typeof indexedDB==='undefined')return 0;if(indexedDB.databases && !(await indexedDB.databases()).some(db=>db.name===BOUNDED_HAZARD_DB))return 0;const store=await openBoundedHazardStore();try{let count=0;for await(const run of store.attempts())if(Object.entries(filters).every(([key,value])=>value==null||value===''||String(run.metadata[key]??run[key]??'')===String(value))){await store.remove(run.id);count++;}return count;}finally{store.close();}}

@@ -129,3 +129,28 @@ test('cancellation during ownership finalization preserves the prior head and ev
  expect((await store.authoritative('synthetic-scope')).id).toBe('first');expect((await store.manifest('replacement')).committed).toBe(1);
  await store.publish('replacement');expect((await store.authoritative('synthetic-scope')).id).toBe('replacement');
 });
+
+test('byte-split commits remain atomic, idempotent and readable across page boundaries',async()=>{
+ const large=rows(0,3).map(row=>({...row,assessment:{...row.assessment,narrative:'s'.repeat(1500000)}}));
+ await begin();await store.commitSources('first',0,[{}]);
+ await expect(store.commitPage('first',0,large,{beforeManifest:()=>{throw Error('Synthetic transaction failure');}})).rejects.toThrow('Synthetic transaction failure');
+ const db=await openDB(dbName);
+ try{
+  expect(await db.count('pages')).toBe(0);expect((await store.manifest('first')).committed).toBe(0);
+  expect((await store.commitPage('first',0,large)).committed).toBe(3);
+  expect(await db.count('pages')).toBeGreaterThan(1);
+  expect((await store.commitPage('first',0,large)).committed).toBe(3);
+  expect(await store.readPage('first',1,2)).toEqual(large.slice(1));
+  const pages=await db.getAll('pages');expect(pages.map(page=>page.count).reduce((a,b)=>a+b,0)).toBe(3);
+ }finally{db.close();}
+},30000);
+
+test('byte-split source pages preserve full evidence and resume after a durable prefix',async()=>{
+ const {hazardBytePages}=await import('./hazardPageBudget');
+ const sources=Array.from({length:3},(_,id)=>({id,evidence:'s'.repeat(1500000)}));
+ await store.begin({id:'sources',identity:'sources',scope:'scope',total:1,sourceCount:3});
+ for await(const page of hazardBytePages(sources)){await store.commitSources('sources',page.offset,page.rows);break;}
+ const committed=(await store.manifest('sources')).sourcesCommitted;expect(committed).toBeGreaterThan(0);expect(committed).toBeLessThan(3);
+ for await(const page of hazardBytePages(sources,{offset:committed}))await store.commitSources('sources',page.offset,page.rows);
+ expect(await store.readSources('sources',0,3)).toEqual(sources);
+},30000);

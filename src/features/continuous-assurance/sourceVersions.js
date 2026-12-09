@@ -1,6 +1,6 @@
 import {assertManualReviewOrder} from './manualReviewQueue';
 import {flushArchitectureWrites,openCbaIndexedDB,withArchitectureStorageCleanup,XHANDLE_IDB_CBA_STORE as STORE} from '../code-architecture-assurance/codeArchitectureStorage';
-import {inspectRecord,isChunkedRecord,requestValue,transactionDone,readRecordProperty,putRawRecord} from '../code-architecture-storage/chunkedRecord';
+import {inspectRecord,isChunkedRecord,requestValue,transactionDone,readRecordProperty,putRawRecord,createRecordVerificationSession} from '../code-architecture-storage/chunkedRecord';
 import {digestText} from '../code-architecture-context/codeSourceAcquisition';
 import {notifyBackupDataChanged} from '../../lib/localBackupEvents';
 
@@ -15,24 +15,24 @@ async function readSet(db,keys) {
   return Promise.all(keys.map(key=>requestValue(store.get(key)).then(item=>item?.value)));
 }
 
-async function verify(db,scope,record) {
+async function verify(db,scope,record,verificationSession) {
   if(!record || !record.rows)throw Error('The selected source version is unavailable.');
   async function check(value) {
     if(!isChunkedRecord(value))return inspectRecord(db,STORE,value);
     const prefix=value.root.split(':$part:')[0];
     if(prefix!==scope && !prefix.startsWith(scope+':run:'))throw Error('Source version contains a foreign record.');
-    return inspectRecord(db,STORE,value,{prefix,verifyHashes:true});
+    return inspectRecord(db,STORE,value,{prefix,verifyHashes:true,verificationSession});
   }
   const rows=await check(record.rows);
   if(rows.kind!=='array'||(record.summary && rows.count!==record.summary.rowCount))throw Error('Source version failed row validation.');
   if(record.run)await check(record.run);
   const update=record.metadata?.assuranceUpdate;
   if(update?.reviewed) {
-    const status=await inspectRecord(db,STORE,update.reviewed,{prefix:scope+':assurance:reviewed-files',verifyHashes:true});
+    const status=await inspectRecord(db,STORE,update.reviewed,{prefix:scope+':assurance:reviewed-files',verifyHashes:true,verificationSession});
     if(status.kind!=='array'||status.count!==update.reviewedCount)throw Error('Version file-review history failed validation.');
   }
   if(update?.impactTargets){
-    const targets=await inspectRecord(db,STORE,update.impactTargets,{prefix:scope+':assurance:impact-targets',verifyHashes:true});
+    const targets=await inspectRecord(db,STORE,update.impactTargets,{prefix:scope+':assurance:impact-targets',verifyHashes:true,verificationSession});
     if(targets.kind!=='array'||targets.count!==update.impactTargetCount)throw Error('Version dependency tracking failed validation.');
   }
   return rows.count;
@@ -56,6 +56,18 @@ export async function activeSourceRevision(scope) {
     const [record]=await readSet(db,[versionPrefix(scope)+sequence+':summary']);
     return {sequence,commitSha:record?.commitSha || ''};
   } finally {db.close();}
+}
+
+// Staging needs a consistent current snapshot, not a restoration comparison.
+// Publication still verifies both snapshots and rejects concurrent edits.
+export async function sourceSnapshotForReview(scope) {
+  const db=await openCbaIndexedDB();
+  try {
+    const [rows,run,metadata,deleted,cleanup,sequence,checkpoint]=await readSet(db,[...liveKeys(scope),sequenceKey(scope),original(scope)]);
+    if(deleted || cleanup)throw Error('The source was deleted or storage cleanup is pending.');
+    if(!rows || !checkpoint)throw Error('Protect the original source checkpoint before staging a review.');
+    return {sequence:sequence || 0,current:{rows,run,metadata}};
+  }finally{db.close();}
 }
 
 export async function savedFileManifest(scope,signal) {
@@ -90,7 +102,9 @@ export async function previewSourceVersion(scope,id,comparisonId = null) {
       ...(comparisonId === null ? [] : [versionKey(comparisonId)])]);
     if(live[3]||live[4])throw Error('The source was deleted or storage cleanup is pending.');
     const current=comparisonId === null ? {rows:live[0],run:live[1],metadata:live[2]} : live[5];
-    const [targetCount,currentCount]=await Promise.all([verify(db,scope,target),verify(db,scope,current)]);
+    const verificationSession=createRecordVerificationSession();
+    const targetCount=await verify(db,scope,target,verificationSession);
+    const currentCount=await verify(db,scope,current,verificationSession);
     return {id,scope,comparisonId,sequence:sequence || 0,targetCount,currentCount,current,target,rowsChanged:!equal(current.rows,target.rows),runChanged:!equal(current.run,target.run),metadataChanged:!equal(current.metadata,target.metadata)};
   }finally{db.close();}
 }
@@ -149,7 +163,9 @@ export async function mergeReviewedSource(scope, stageKey, approvalId) {
       if (!checkpoint || !proposal || proposal.id !== approvalId) throw Error('Review the current proposal before merging.');
       const manualGuard=!proposal.automatic && proposal.repository ? await assertManualReviewOrder(scope,proposal.repository,{
         baselineSha:proposal.orderedReview?.baselineSha || proposal.base.metadata?.assuranceBaselineSha || proposal.base.metadata?.commitSha,targetSha:proposal.targetSha}) : null;
-      const [currentCount,targetCount] = await Promise.all([verify(db,scope,proposal.base),verify(db,scope,proposal.result)]);
+      const verificationSession=createRecordVerificationSession();
+      const currentCount=await verify(db,scope,proposal.base,verificationSession);
+      const targetCount=await verify(db,scope,proposal.result,verificationSession);
       if(proposal.pageHashes?.length!==proposal.pages)throw Error('Rebuild the proposal to verify the review record.');
       for(let i=0;i<proposal.pages;i++){
         const [page]=await readSet(db,[proposal.pagesKey+i]);

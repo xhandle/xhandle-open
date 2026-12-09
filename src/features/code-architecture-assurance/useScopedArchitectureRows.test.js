@@ -159,3 +159,14 @@ test('a failed suspension save can be retried without discarding edits',async()=
  await act(async()=>root.render(<Probe suspend/>));expect(api.snapshot.dirty).toBe(true);
  saved=true;await act(async()=>api.retryRelease());expect(api.snapshot.scope).toBeNull();expect(api.rows).toEqual([]);
 });
+
+test('retiring a clean architecture before scoped hazards does not persist or accept a stale load',async()=>{
+ const persist=jest.fn();
+ function Probe({suspend}){api=useScopedArchitectureRows(A,{suspend,persist});return null;}
+ await act(async()=>root.render(<Probe suspend={false}/>));
+ const synthetic=Array.from({length:1200},(_,i)=>({from:`Synthetic function ${i}`}));
+ await act(async()=>api.adoptRows(synthetic));const oldLoad=api.beginLoad();
+ await act(async()=>root.render(<Probe suspend/>));
+ expect(api.snapshot.scope).toBeNull();expect(api.rows).toEqual([]);expect(persist).not.toHaveBeenCalled();expect(oldLoad()).toBe(false);
+ await act(async()=>api.adoptRows(synthetic));expect(api.rows).toEqual([]);
+});

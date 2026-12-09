@@ -1,3 +1,5 @@
+// This suite isolates legacy transactions; ordinal discovery has its own cancellation tests.
+jest.mock('./boundedHazardRunAdapter',()=>({...jest.requireActual('./boundedHazardRunAdapter'),latestOrdinalRun:async()=>null,legacyVisibleAfterOrdinalReset:async()=>true}));
 // Regression coverage for the workspace memory review findings.
 import { getLatestCodeArchitectureHazardRun } from './codeArchitectureHazardStore';
 import { openHazardSchema } from './hazardSchema';

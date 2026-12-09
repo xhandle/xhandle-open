@@ -2,6 +2,7 @@ import {fetchLLMResponse} from '../../components/aiAnalysisSTPA';
 import {runLiteAIAnalysis} from '../../components/aiAnalysisLite';
 import {saveCodeArchitectureHazardRun} from './codeArchitectureHazardStore';
 import {runCodeArchitectureHazardAnalysis} from './codeArchitectureHazardRunner';
+import {runFastCodeArchitectureHazardAnalysis} from './fastHazardRunner';
 import {normalizeCodeArchitectureHazardRun} from './codeArchitectureHazardUtils';
 import {importHazardSoftwareRequirements} from '../code-architecture-assurance/artifactAI';
 import {FAST_HAZARD_COLUMNS,FAST_HAZARD_VERSION} from './fastHazardSchema';
@@ -391,7 +392,7 @@ test('manifest-only reload preserves an imported exclusion from an incomplete ru
  expect(resumed.userPreprocessing[id]).toBeDefined();
 });
 
-test.each([[],['HA-1'],['HA-2']].map(completed=>[completed]))('partial recovery preserves identities with completed rows %j',async completed=>{
+test.each([[],['HA-1'],['HA-2']].map(completed=>[completed]))('eager partial recovery preserves identities with completed rows %j',async completed=>{
  fetchLLMResponse.mockImplementation(async prompt=>JSON.stringify(JSON.parse(prompt.split('\nRows: ')[1]).map(({id})=>answer('STPA',id))));
  const previous=await runCodeArchitectureHazardAnalysis(base);previous.runState='incomplete';
  const headers=previous.generatedSheets.Summary[0],row=previous.generatedSheets.Summary[1],prior=[...row];
@@ -403,7 +404,9 @@ test.each([[],['HA-1'],['HA-2']].map(completed=>[completed]))('partial recovery 
  try{await runCodeArchitectureHazardAnalysis({...base,previousRun:previous});}catch(error){if(!error.recoveryRun)throw error;recovery=error.recoveryRun;}finally{generate.mockRestore();}
  expect(recovery.preprocessingIdentitySheet).toHaveLength(2);
  fetchLLMResponse.mockClear();
- const resumed=await runCodeArchitectureHazardAnalysis({...base,previousRun:normalizeCodeArchitectureHazardRun(JSON.parse(JSON.stringify(recovery)))});
+ // This unit fixture mocks persistence. Production dispatch and durable partial
+ // recovery are covered with real IndexedDB in legacyPartialHazardRecovery.test.js.
+ const resumed=await runFastCodeArchitectureHazardAnalysis({...base,previousRun:normalizeCodeArchitectureHazardRun(JSON.parse(JSON.stringify(recovery)))});
  expect(fetchLLMResponse.mock.calls.flatMap(([p])=>JSON.parse(p.split('\nRows: ')[1]))).toHaveLength(6);
  expect(resumed.generatedSheets.Summary[1][headers.indexOf('Guide Phrase Applicable')]).toBe('No');
 });

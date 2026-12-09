@@ -146,7 +146,7 @@ async function requireUpgradeableSource(db, root, options) {
 }
 export async function getLatestCodeArchitectureHazardRun(filters = {}, options = {}) {
   if(!options.skipOrdinal && typeof indexedDB!=='undefined'){
-    const [ordinal,savedLegacy]=await Promise.all([latestOrdinalRun(filters),getLatestCodeArchitectureHazardRun(filters,{...options,skipOrdinal:true})]);
+    const [ordinal,savedLegacy]=await Promise.all([latestOrdinalRun(filters,options),getLatestCodeArchitectureHazardRun(filters,{...options,skipOrdinal:true})]);
     const legacy=await legacyVisibleAfterOrdinalReset(savedLegacy)?savedLegacy:null;
     if(!ordinal)return legacy;
     if(!legacy)return ordinal;
