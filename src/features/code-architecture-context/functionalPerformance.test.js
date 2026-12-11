@@ -3,6 +3,13 @@ import { functionalHierarchyIsReady } from './functionalHierarchy';
 import { createFunctionalRequestRuntime, createValidatedFunctionalCache } from './functionalRequestRuntime';
 import { mapAnalysisWork, serialAnalysisWriter, createAnalysisPacer } from './functionalWorkScheduler';
 import { claudeAnalysisRatePolicy } from '../../lib/claudeAnalysisRatePolicy';
+import { functionalWorkRevision } from './functionalWorkRevision';
+import { webcrypto } from 'crypto';
+import { TextEncoder } from 'util';
+
+const originalCrypto = global.crypto, originalEncoder = global.TextEncoder;
+beforeAll(() => { global.crypto = webcrypto; global.TextEncoder = TextEncoder; });
+afterAll(() => { global.crypto = originalCrypto; global.TextEncoder = originalEncoder; });
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const evidenceMarker = 'Relationships (descriptions may be excerpts; classify only the supplied evidence): ';
@@ -29,7 +36,7 @@ function cacheFor(store, overrides = {}) {
 }
 async function run(rows, request, options = {}) {
   const runtime = createFunctionalRequestRuntime({ request, ...options });
-  try { return await processFunctionalModel(rows, { request: runtime, concurrency: 32, signal: options.signal }); }
+  try { return await processFunctionalModel(rows, { request: runtime, concurrency: 32, signal: options.signal, onProgress: options.onProgress }); }
   finally { runtime.close(); }
 }
 
@@ -146,6 +153,42 @@ test('invalid semantic output is not checkpointed; valid caller siblings survive
   const invalidStore = new Map();
   await expect(run(fixtures(1), () => ({ function: { name: 'X', description: 'Y' }, relationships: [] }), { cache: cacheFor(invalidStore) })).rejects.toThrow('coverage');
   expect(invalidStore.size).toBe(0);
+});
+
+test('interrupted source relationships reuse accepted work after recovery regenerates provenance IDs', async () => {
+  const rows = fixtures(30), store = new Map(), controller = new AbortController();
+  const revision = await functionalWorkRevision(rows);
+  await expect(run(rows, reply, {
+    cache: cacheFor(store, { revision }), signal: controller.signal,
+    onProgress: progress => { if (progress.completed >= 26) controller.abort(); },
+  })).rejects.toMatchObject({ name: 'AbortError' });
+  const acceptedPrompts = [...store.values()].map(record => record.prompt);
+  expect(acceptedPrompts.length).toBeGreaterThanOrEqual(26);
+  const recovered = JSON.parse(JSON.stringify(rows)).map((row, index) => ({
+    ...row, traceId: `recovered-${index}`, edgeId: `new-edge-${index}`, rowRef: index + 1,
+  }));
+  const recoveredRevision = await functionalWorkRevision(recovered);
+  expect(recoveredRevision).toBe(revision);
+  const resumed = jest.fn(reply), events = jest.fn();
+  const result = await run(recovered, resumed, {
+    cache: cacheFor(store, { revision: recoveredRevision, onEvent: events }),
+  });
+  expect(functionalModelIsReady(result) && functionalHierarchyIsReady(result)).toBe(true);
+  expect(events.mock.calls.filter(([event]) => event.type === 'cache-hit').length).toBeGreaterThanOrEqual(acceptedPrompts.length);
+  expect(resumed.mock.calls.every(([prompt]) => !acceptedPrompts.includes(prompt))).toBe(true);
+  expect(result.map(row => row.traceId)).toEqual(recovered.map(row => row.traceId));
+});
+
+test('resume revision still invalidates changed evidence, allocation, lifecycle and row ordering', async () => {
+  const rows = fixtures(2), revision = await functionalWorkRevision(rows);
+  const changes = [
+    { action: 'Different transformation' }, { fromDetails: 'New source evidence' },
+    { architecture: { subsystem: 'Other', csci: 'Other' } }, { lineage: { status: 'historical' } },
+  ];
+  for (const change of changes) {
+    expect(await functionalWorkRevision([{ ...rows[0], ...change }, rows[1]])).not.toBe(revision);
+  }
+  expect(await functionalWorkRevision([...rows].reverse())).not.toBe(revision);
 });
 
 test.each([

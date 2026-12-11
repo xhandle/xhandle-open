@@ -347,3 +347,24 @@ it('shows one progress indicator for a large saved table and resolves its initia
   expect(host.querySelectorAll('tbody tr').length).toBeLessThan(80);
  } finally {act(()=>root.unmount());host.remove();jest.useRealTimers();}
 });
+
+it('reorders columns and cells without moving filters to another field, and restores the order',()=>{
+ const host=document.createElement('div');document.body.appendChild(host);let root=createRoot(host);
+ const storageKey='synthetic-column-drag';
+ const summarySheet=[['Guide Phrase','Hazard','Safety Constraint'],['Alpha','Hazard A','Constraint A'],['Beta','Hazard B','Constraint B']];
+ const render=()=>act(()=>root.render(<CodeArchitectureHazardSummaryTable summarySheet={summarySheet} storageKey={storageKey} hazardMethod="STPA-Textbook" showReview={false}/>));
+ const header=name=>host.querySelector(`[title="Filter ${name}"]`);
+ const drag=(type,node)=>{const event=new Event(type,{bubbles:true,cancelable:true});Object.defineProperty(event,'dataTransfer',{value:{setData:jest.fn()}});act(()=>node.dispatchEvent(event));};
+ try{
+  render();act(()=>header('Guide Phrase').click());
+  act(()=>[...host.querySelectorAll('label')].find(label=>label.textContent==='Alpha').querySelector('input').click());
+  drag('dragstart',header('Guide Phrase'));drag('dragover',header('Safety Constraint').closest('th'));drag('drop',header('Safety Constraint').closest('th'));
+  const labels=()=>[...host.querySelectorAll('thead button[title^="Filter "]')].map(button=>button.title);
+  expect(labels()).toEqual(['Filter Operational Context','Filter Hazard','Filter Safety Constraint','Filter Guide Phrase']);
+  expect(host.textContent).toContain('Constraint A');expect(host.textContent).not.toContain('Constraint B');
+  act(()=>header('Guide Phrase').click());expect([...host.querySelectorAll('input[type=checkbox]')].some(input=>input.checked)).toBe(true);
+  act(()=>root.unmount());root=createRoot(host);render();
+  expect(labels().at(-1)).toBe('Filter Guide Phrase');
+  expect(host.textContent).toContain('Constraint B');
+ }finally{act(()=>root.unmount());host.remove();localStorage.clear();}
+});

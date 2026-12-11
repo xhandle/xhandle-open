@@ -454,7 +454,11 @@ export async function deleteCodeArchitectureHazardRuns(filters = {}) {
   while (snapshot) {
     if (matchesFilters(snapshot.value, filters)) {
       let entry = await tx.objectStore(HAZARD_RESET_ENTRIES).index('snapshotId').openCursor(snapshot.primaryKey);
-      while (entry) { await entry.delete(); entry = await entry.continue(); }
+      while (entry) {
+        const generation = snapshot.value.format === 'references-v1' && entry.value.store === STORE_NAME && entry.value.value?.payload?.generation;
+        if (generation) await tx.objectStore(HAZARD_CHUNKS).delete(IDBKeyRange.bound(generation+':',generation+':\uffff'));
+        await entry.delete(); entry = await entry.continue();
+      }
       await snapshot.delete();
     }
     snapshot = await snapshot.continue();

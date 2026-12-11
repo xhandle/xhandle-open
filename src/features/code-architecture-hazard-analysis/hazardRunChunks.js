@@ -2,7 +2,7 @@ import {createHazardRowIndex} from './hazardRowIndex';
 import {createHazardTableIndex,validateHazardTableIndex} from './hazardTableIndex';
 import { sha256 } from 'hash.js';
 import { streamValue, createValueAssembler, fitsArchiveLine } from '../code-architecture-transfer/archiveValueStream';
-import { HAZARD_CHUNKS, HAZARD_STAGING, HAZARD_SCHEMA, newHazardStorageRevision } from './hazardSchema';
+import { HAZARD_CHUNKS, HAZARD_STAGING, HAZARD_SCHEMA, HAZARD_RESET_ENTRIES, newHazardStorageRevision } from './hazardSchema';
 export { HAZARD_CHUNKS };
 export const HAZARD_CHUNK_FORMAT = 'xhandle-hazard-run-chunks-v1';
 export const isChunkedHazardRun = run => run?.payload?.format === HAZARD_CHUNK_FORMAT;
@@ -36,12 +36,16 @@ export async function* chunkHazardRun(run,{signal,tokenSource,yieldEveryPages=1}
 }
 const LEASE_MS = 10 * 60 * 1000;
 // One transaction makes reclamation atomic with respect to other writers and readers.
-async function reclaimHazardGenerations(db,runId) {
-  const tx=db.transaction(['hazardAnalysisRuns',HAZARD_CHUNKS,HAZARD_STAGING],'readwrite');
+async function reclaimHazardGenerations(db,run) {
+  const runId=run.id;
+  const tx=db.transaction(['hazardAnalysisRuns',HAZARD_CHUNKS,HAZARD_STAGING,HAZARD_RESET_ENTRIES],'readwrite');
   tx.done.catch(()=>{});
   try {
     const root=await tx.objectStore('hazardAnalysisRuns').get(runId);
     const keep=new Set(isChunkedHazardRun(root)?[root.payload.generation]:[]);
+    const snapshotId=JSON.stringify([run.projectId,run.repoId]);
+    const recovery=await tx.objectStore(HAZARD_RESET_ENTRIES).get(JSON.stringify([snapshotId,'hazardAnalysisRuns',runId]));
+    if(isChunkedHazardRun(recovery?.value))keep.add(recovery.value.payload.generation);
     let lease=await tx.objectStore(HAZARD_STAGING).index('runId').openCursor(runId);
     while(lease){
       if(Date.now()-lease.value.touched<LEASE_MS)keep.add(lease.value.id);
@@ -59,7 +63,7 @@ export async function stageHazardRun(db,run,assertCurrent=()=>{},options={}) {
     for await(const entry of chunkHazardRun(run,options)){
       assertCurrent();
       if(entry.chunk){
-        if(!generation){await reclaimHazardGenerations(db,run.id);generation=entry.chunk.generation;}
+        if(!generation){await reclaimHazardGenerations(db,run);generation=entry.chunk.generation;}
         const tx=db.transaction([HAZARD_CHUNKS,HAZARD_STAGING],'readwrite');tx.done.catch(()=>{});
         try {
           const leases=tx.objectStore(HAZARD_STAGING),lease=await leases.get(generation);
@@ -78,7 +82,7 @@ export async function removeHazardGeneration(db,generation) {
   await tx.objectStore(HAZARD_STAGING).delete(generation);await tx.done;
 }
 export async function publishHazardRun(db,run,metadata,assertCurrent=()=>{},expectedLegacy,expectedRevision,signal) {
-  const tx=db.transaction(['hazardAnalysisRuns','runMetadata',HAZARD_CHUNKS,HAZARD_STAGING],'readwrite');tx.done.catch(()=>{});
+  const tx=db.transaction(['hazardAnalysisRuns','runMetadata',HAZARD_CHUNKS,HAZARD_STAGING,HAZARD_RESET_ENTRIES],'readwrite');tx.done.catch(()=>{});
   const abort=()=>{try{tx.abort();}catch{}};signal?.addEventListener('abort',abort,{once:true});
   try{
     const roots=tx.objectStore('hazardAnalysisRuns'),old=await roots.get(run.id);
@@ -102,7 +106,9 @@ export async function publishHazardRun(db,run,metadata,assertCurrent=()=>{},expe
     const storageRevision=newHazardStorageRevision();
     await roots.put(run);await tx.objectStore('runMetadata').put({...metadata, storageRevision});
     if(isChunkedHazardRun(old) && old.payload.generation!==run?.payload?.generation){
-      await tx.objectStore(HAZARD_CHUNKS).delete(IDBKeyRange.bound(old.payload.generation+':',old.payload.generation+':\uffff'));
+      const snapshotId=JSON.stringify([old.projectId,old.repoId]);
+      const recovery=await tx.objectStore(HAZARD_RESET_ENTRIES).get(JSON.stringify([snapshotId,'hazardAnalysisRuns',old.id]));
+      if(recovery?.value?.payload?.generation!==old.payload.generation)await tx.objectStore(HAZARD_CHUNKS).delete(IDBKeyRange.bound(old.payload.generation+':',old.payload.generation+':\uffff'));
     }
     if(isChunkedHazardRun(run))await tx.objectStore(HAZARD_STAGING).delete(run.payload.generation);
     await tx.done;return storageRevision;

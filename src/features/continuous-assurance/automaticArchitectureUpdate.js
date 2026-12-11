@@ -1,3 +1,5 @@
+import {createAnalysisLookahead,independentLookahead} from './analysisLookahead';
+import {deferAutomaticBackups} from '../../lib/localBackupEvents';
 import {listGitHubSnapshot} from '../code-architecture-context/codeSourceAcquisition';
 import {compareInventories} from './repositoryAssessment';
 import {DependencyReviewScheduler} from './dependencyReviewScheduler';
@@ -5,10 +7,10 @@ import {assessSourceDiff} from './sourceDiffTriage';
 import {baselineFileTypes,architectureFileType} from './baselineFileTypes';
 import {withDiagnosticOperation} from '../../lib/diagnosticOperations';
 import {openCbaIndexedDB, XHANDLE_IDB_CBA_STORE as STORE} from '../code-architecture-assurance/codeArchitectureStorage';
-import {iterateRecordArray, rawRecord} from '../code-architecture-storage/chunkedRecord';
+import {iterateRecordArray, iterateRecordFields, rawRecord} from '../code-architecture-storage/chunkedRecord';
 import {originalSourceCheckpoint, protectSourceCheckpoint} from './sourceCheckpoints';
-import {activeSourceRevision,previewSourceVersion, completeAutomaticUpdate, completeUnchangedSource, mergeReviewedSource} from './sourceVersions';
-import {proposalKey, stageSourceChange, supportsScopedFile} from './incrementalSource';
+import {activeSourceRevision,sourceSnapshotForReview,previewSourceVersion, completeAutomaticUpdate, completeUnchangedSource, mergeReviewedSource} from './sourceVersions';
+import {proposalKey, stageSourceChange, supportsScopedFile, analyzeWithProvider, scopedProviderContext} from './incrementalSource';
 
 const documentation = path => /(?:\.(?:md|txt|rst|adoc)|(?:^|\/)(?:LICENSE|NOTICE)(?:\.[^/]*)?)$/i.test(path);
 const stopped = signal => {if (signal?.aborted) throw new DOMException('Automatic update stopped','AbortError');};
@@ -30,7 +32,7 @@ async function architecturePlan(scope, observation, openObservations, signal) {
   try {
     const rows = await rawRecord(db,STORE,scope,{signal});
     if (!rows) throw Error('This source has no saved architecture to update.');
-    for await (const batch of iterateRecordArray(db,STORE,rows,{signal})) {
+    for await (const batch of iterateRecordFields(db,STORE,rows,['fromFile','toFile','lineage'],{signal})) {
       for (const row of batch) {
         if (row.fromFile && row.lineage?.impactedAtCommit === observation.targetSha && row.lineage?.impactAssessedAtCommit !== observation.targetSha) affectedCallers.add(row.fromFile);
         if (row.fromFile && row.fromFile !== row.toFile && fileJobs.get(row.toFile)?.kind === 'deleted') affectedCallers.add(row.fromFile);
@@ -81,7 +83,7 @@ async function applyUpdate({scope,repo,observation,openObservations,signal,onPro
       interrupted=update;
   }finally{stateDb.close();}
   if(interrupted){
-    onProgress({status:'running',phase:'Reconciling interrupted architecture update',completed:0});
+    onProgress({status:'running',phase:'Preparing recovery',completed:0,updateStage:'recovery',updateTargetSha:interrupted.targetSha,latestTargetSha:observation.targetSha});
     const token=repo.token || (typeof localStorage!=='undefined' && localStorage.getItem('githubToken')) || '';
     const trees=new Map();
     const tree=async sha=>{
@@ -94,15 +96,15 @@ async function applyUpdate({scope,repo,observation,openObservations,signal,onPro
     // moving branch cannot change their meaning partway through the update.
     const remaining=await changesBetween(observation.baselineSha,interrupted.targetSha);
     const next=await changesBetween(interrupted.targetSha,observation.targetSha);
-    const runPhase=async(baselineSha,targetSha,changes)=>{
+    const runPhase=async(baselineSha,targetSha,changes,updateStage)=>{
       stopped(signal);
       const revision=await activeSourceRevision(scope);
-      return applyUpdate({scope,repo,signal,onProgress,stage,assessDiff,inventory,
+      return applyUpdate({scope,repo,signal,onProgress:progress=>onProgress({...progress,updateStage,updateTargetSha:targetSha,latestTargetSha:observation.targetSha}),stage,assessDiff,inventory,
         observation:{...observation,baselineSha,targetSha,generation:revision.sequence,total:changes.length},
         openObservations:async()=>({get:async(_,key)=>changes.slice(key[1]*50,key[1]*50+50),close(){}})});
     };
-    await runPhase(observation.baselineSha,interrupted.targetSha,remaining);
-    return runPhase(interrupted.targetSha,observation.targetSha,next);
+    await runPhase(observation.baselineSha,interrupted.targetSha,remaining,'recovery');
+    return runPhase(interrupted.targetSha,observation.targetSha,next,'latest');
   }
   if(!observation.total){
     if(current.commitSha===observation.targetSha)return {files:0,counts:{new:0,modified:0,removed:0,impacted:0,unchangedFiles:0},revision:current};
@@ -115,6 +117,8 @@ async function applyUpdate({scope,repo,observation,openObservations,signal,onPro
   await previewSourceVersion(scope,0); // Verify recovery and live state once before this run.
   const fileScope = await baselineFileTypes(scope,signal);
   const scheduler=new DependencyReviewScheduler(dependencies,reviewed);
+  const lookahead=stage===stageSourceChange ? createAnalysisLookahead({prepare:scopedProviderContext,analyze:analyzeWithProvider,signal}) : null;
+  try {
   while([...jobs.keys()].some(path=>!reviewed.has(path))) {
     const change=jobs.get(scheduler.next([...jobs.keys()].filter(path=>!reviewed.has(path))));
     const completed=[...jobs.keys()].filter(path=>reviewed.has(path)).length;
@@ -142,8 +146,24 @@ async function applyUpdate({scope,repo,observation,openObservations,signal,onPro
       const args = {scope,repo,observation:observed,change,signal,diffAssessment,deferBaselineAdvance:true,automatic:true,
         provider:!noArchitecture && (change.impacted || !change.path.endsWith('.py')) && change.kind !== 'deleted',
         reviewReason:noArchitecture ? 'Documentation assessment found no saved architecture relationships for this file.' : undefined,
-        onProgress:progress => onProgress({status:'running',...progressBase,
+        onProgress:progress => onProgress({...progress,status:'running',...progressBase,
           phase:progress.message || 'Analyzing scoped architecture'})};
+      if(lookahead){
+        args.analyze=lookahead.consume;
+        if(!lookahead.busy){
+          const pending=[...jobs.keys()].filter(path=>!reviewed.has(path));
+          const eligible=pending.filter(path=>{
+            const job=jobs.get(path);
+            return supportsScopedFile(path) && !path.endsWith('.py') &&
+              (job.impacted || (job.kind==='added' && fileScope.types.includes(architectureFileType(path))));
+          });
+          const candidate=eligible.find(path=>independentLookahead(change.path,[path,...pending.filter(other=>other!==path)],scheduler.dependencies)===path);
+          if(candidate){
+            const snapshot=await sourceSnapshotForReview(scope);
+            lookahead.start({scope,repo,observation:observed,change:jobs.get(candidate),baseRows:snapshot.current.rows});
+          }
+        }
+      }
       let proposal = await stage(args);
       if (source && change.kind !== 'deleted' && !args.provider && (proposal.unmanaged || proposal.sourceChanged)) {
         proposal = await stage({...args,provider:true,semanticChanges:proposal.changedSymbols});
@@ -162,6 +182,7 @@ async function applyUpdate({scope,repo,observation,openObservations,signal,onPro
     }
     onProgress({status:'running',phase:'Architecture updated',path:change.path,completed:[...jobs.keys()].filter(path=>reviewed.has(path)).length,total:jobs.size});
   }
+  } finally {await lookahead?.close();}
   stopped(signal);
   const db = await openCbaIndexedDB();
   let counts;
@@ -175,7 +196,11 @@ async function applyUpdate({scope,repo,observation,openObservations,signal,onPro
 }
 
 export async function runAutomaticArchitectureUpdate({stage=stageSourceChange,assessDiff=assessSourceDiff,onProgress=()=>{},...options}) {
-  const run = () => applyUpdate({...options,stage,assessDiff,onProgress});
+  const run = async () => {
+    const release=deferAutomaticBackups();
+    try {return await applyUpdate({...options,stage,assessDiff,onProgress});}
+    finally {release();}
+  };
   return withDiagnosticOperation('architecture.automatic-update',{},async () => {
     if (typeof navigator !== 'undefined' && navigator.locks?.request) {
       return navigator.locks.request('xhandle:automatic-architecture:' + options.scope,{ifAvailable:true},lock => {

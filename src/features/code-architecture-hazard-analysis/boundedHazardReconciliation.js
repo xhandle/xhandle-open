@@ -3,12 +3,12 @@ import {reviewFastHazards} from './fastHazardSemanticReview';
 import {resultsFirstPrompt} from './resultsFirstHazardPipeline';
 import {fetchLLMResponse} from '../../components/aiAnalysisSTPA';
 import {stpaMinimumAssessmentIssues,prepareStpaDraft} from './stpaCompletionPolicy';
-const parse=value=>typeof value==='string'?JSON.parse(value.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'')):value;
+import {adaptiveHazardCorrection} from './adaptiveHazardCorrection';
 const peer=({source,assessment})=>({id:source.id,phrase:source.phrase,applicable:assessment.applicable,uca:assessment.uca,causalScenario:assessment.causalScenario});
 // Every family is compared across durable page boundaries. Large families use
 // pairwise windows: all peers are visited, while at most fourteen cases reside
 // in a review request. Corrections restart the pass, including earlier siblings.
-export async function reconcileBoundedHazards({store,id,context,sourceAt,makeRow,signal,checkSettings=()=>{},onProgress=()=>{},onResidentState=()=>{},review=reviewFastHazards,
+export async function reconcileBoundedHazards({store,id,context,sourceAt,makeRow,signal,checkSettings=()=>{},onProgress=()=>{},onResidentState=()=>{},onDiagnostic=event=>console.info('[hazard-analysis-batch]',JSON.stringify(event)),review=reviewFastHazards,
  request=(prompt,options)=>fetchLLMResponse(prompt,{},[],'',{codeArchitectureWorkflow:true,workflow:'hazard-row-generation',signal,...options})}){
  const check=()=>{if(signal?.aborted)throw new DOMException('Hazard review stopped.','AbortError');checkSettings();};
  if(await store.familyMemberCount(id)!==(await store.manifest(id)).committed)throw Error('Cross-batch relationship index is incomplete.');
@@ -40,18 +40,24 @@ export async function reconcileBoundedHazards({store,id,context,sourceAt,makeRow
      for(const entry of targets.filter(entry=>entry.assessment?.applicable==='Yes'))if(!Array.isArray(findings[entry.source.id]))throw Error('Cross-batch review returned incomplete findings.');
      if(!failed.length)continue;
      if(pass===3)throw Error('Cross-batch source consistency remains unresolved. Committed work is retained; previous completed results remain authoritative.');
-     const locked=failed.map(entry=>({...entry.source,screenedApplicability:entry.assessment.applicable,screenedRationale:entry.assessment.applicabilityRationale}));
-     const feedback=Object.fromEntries(failed.map(entry=>[entry.source.id,{sourceConsistencyIssues:findings[entry.source.id],previousAssessment:entry.assessment,allowAutomaticRationaleCorrection:!entry.source.reviewedApplicability}]));
-     const corrected=parse(await request(resultsFirstPrompt('STPA',locked,reviewContext,feedback),{maxTokens:24000,beforeRequest:checkSettings}));check();
-     const changes=[];
-     for(let i=0;i<failed.length;i++){
-      const entry=failed[i],matches=Array.isArray(corrected)?corrected.filter(row=>row.id===entry.source.id):[];
-      const assessment=prepareStpaDraft(matches[0],locked[i],reviewContext);
-      if(matches.length!==1 || assessment?.applicable!==entry.assessment.applicable || stpaMinimumAssessmentIssues(assessment,locked[i]).length)throw Error('Cross-batch correction failed validation. Committed work retained.');
-      if(entry.source.reviewedApplicability)assessment.applicabilityRationale=entry.assessment.applicabilityRationale;
-      changes.push({ordinal:entry.ordinal,row:await makeRow(entry.ordinal,assessment,entry.row)});
-     }
-     run=await store.replaceGeneratedRows(id,changes,{expectedRevision:run.revision||0,signal});changed=true;decoded.clear();decodedBytes=0;targets=await entries(ordinals);
+     // Save the current pass before any correction. An interruption after a
+     // partial commit must still trigger a fresh pass over earlier siblings.
+     run=await store.reviewProgress(id,{order:'first-ordinal-v1',status:'running',pass,after:run.semanticReview?.pass===pass?run.semanticReview.after:undefined,changed},{expectedRevision:run.revision||0});
+     const locked=entry=>({...entry.source,screenedApplicability:entry.assessment.applicable,screenedRationale:entry.assessment.applicabilityRationale});
+     await adaptiveHazardCorrection({entries:failed,signal,checkSettings,onProgress,onDiagnostic,request,
+      makePrompt:batch=>resultsFirstPrompt('STPA',batch.map(locked),reviewContext,Object.fromEntries(batch.map(entry=>[entry.source.id,{sourceConsistencyIssues:findings[entry.source.id],previousAssessment:entry.assessment,allowAutomaticRationaleCorrection:!entry.source.reviewedApplicability}]))),
+      validate:(entry,row)=>{
+       const assessment=prepareStpaDraft(row,locked(entry),reviewContext);
+       if(assessment?.applicable!==entry.assessment.applicable || stpaMinimumAssessmentIssues(assessment,locked(entry)).length)return null;
+       if(entry.source.reviewedApplicability)assessment.applicabilityRationale=entry.assessment.applicabilityRationale;
+       return assessment;
+      },
+      commit:async accepted=>{
+       const changes=[];for(const {entry,value} of accepted)changes.push({ordinal:entry.ordinal,row:await makeRow(entry.ordinal,value,entry.row)});
+       run=await store.replaceGeneratedRows(id,changes,{expectedRevision:run.revision||0,signal});changed=true;decoded.clear();decodedBytes=0;
+      },
+     });
+     targets=await entries(ordinals);
     }
    }
    run=await store.reviewProgress(id,{order:'first-ordinal-v1',status:'running',pass,after:family,changed},{expectedRevision:run.revision||0});

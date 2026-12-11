@@ -33,7 +33,7 @@ import { readProjectWithRecovery } from './features/code-architecture-assurance/
 import { architectureDashboardColumns, groupArchitectureDashboard } from './features/code-architecture-assurance/architectureDashboardGroups';
 import useHazardRunRestoration from './features/code-architecture-hazard-analysis/useHazardRunRestoration';
 import {codeHazardActivityDetail} from './features/code-architecture-hazard-analysis/stpaReviewProgress';
-import useAutomaticStpaReview from './features/code-architecture-hazard-analysis/useAutomaticStpaReview';
+import useAutomaticStpaReview, {pauseAutomaticStpaReview, resumeAutomaticStpaReview} from './features/code-architecture-hazard-analysis/useAutomaticStpaReview';
 import { createHazardReviewRowIndex } from './features/code-architecture-hazard-analysis/hazardReviewRowIndex';
 import useHazardDraft from './features/code-architecture-hazard-analysis/useHazardDraft';
 import {useHazardCsvImportOwner} from './features/code-architecture-hazard-analysis/useHazardCsvImport';
@@ -14762,6 +14762,7 @@ Rules:
   }, [activeCodeArchitectureProjectId, hazardConnectionId]);
 
   const handleCancelCodeArchitectureHazardAnalysis = () => {
+    pauseAutomaticStpaReview(codeHazardScopeRef.current);
     codeHazardRunsRef.current.stop(codeHazardScopeRef.current);
     setCodeArchitectureHazardProgress((current) => ({
       ...current,
@@ -14788,6 +14789,7 @@ Rules:
     const runScope=codeHazardScopeRef.current;
     const record=codeHazardRunsRef.current.start(runScope);
     if(!record)return;
+    if(!options.automaticReview)resumeAutomaticStpaReview(runScope);
     const abortController=record.controller;
     codeArchitectureHazardAbortRef.current=abortController;
     setCodeArchitectureHazardMethod(selectedMethod);
@@ -14884,6 +14886,7 @@ Rules:
         }
       }
     } catch (error) {
+      pauseAutomaticStpaReview(runScope);
       if (codeHazardScopeRef.current === runScope && codeArchitectureHazardAbortRef.current === abortController) commitCodeArchitectureHazardRun(error?.recoveryRun || record.run || priorRunForPreprocessing);
       // IndexedDB may throw AbortError independently of user cancellation.
       const canceled = abortController.signal.aborted;
@@ -14907,9 +14910,9 @@ Rules:
     }
   };
 
-  useAutomaticStpaReview({run:codeArchitectureHazardRun,isRunning:isRunningCodeArchitectureHazard,
+  useAutomaticStpaReview({run:codeArchitectureHazardRun,isRunning:isRunningCodeArchitectureHazard,scope:codeHazardScopeRef.current,
     enabled:codeArchitectureHazardRun?.runState==='reviewing' && !projectHazardScope.blocked && !projectScenarioError && !hazardSelectionError && hazardRestoration.status==='loaded' && codeArchitectureHazardRun?.projectId===activeCodeArchitectureProjectId && (codeArchitectureHazardRun?.[PAGED_HAZARD]?.kind==='ordinal' || !isCodeArchitectureHazardAnalysisStale({run:codeArchitectureHazardRun,cbaRows:projectScopedHazardRows,operationalContexts:codeArchitectureHazardContexts,organizationContext:getProjectOrganizationCalibration(activeCodeArchitectureProjectId).context})),
-    onContinue:()=>handleRunCodeArchitectureHazardAnalysis(codeArchitectureHazardRun.hazardMethod)});
+    onContinue:()=>handleRunCodeArchitectureHazardAnalysis(codeArchitectureHazardRun.hazardMethod,{automaticReview:true})});
 
   const handleClearCodeArchitectureHazardContents = async () => {
     if (isRunningCodeArchitectureHazard || codeHazardResetBusyRef.current || !codeArchitectureHazardRunRef.current) return;
@@ -15671,6 +15674,7 @@ useEffect(() => {
 }, [codeArchitectureProjects, activeCodeArchitectureProjectId, cbaOwnedSnapshot]);
 
 const [showContinuousAssurance,setShowContinuousAssurance]=useState(false);
+const [continuousAssuranceTarget, setContinuousAssuranceTarget] = useState(null);
 const [architectureDashboardSort, setArchitectureDashboardSort] = useState({ key: 'updatedAt', direction: 'desc' });
 const codeArchitectureDashboardRows = useMemo(() => {
   return (codeArchitectureProjects || [])
@@ -17723,9 +17727,16 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
       onChange={importCodeArchitectureProjectFromFile}
     />
     {!activeCodeArchitectureProject && !activeCodeArchitectureFolder && <nav aria-label="Code architecture dashboard views" className="as-workspace-tabs">
-      {['Architecture','Continuous Assurance'].map((label,index)=><button key={label} aria-pressed={showContinuousAssurance===Boolean(index)} onClick={()=>setShowContinuousAssurance(Boolean(index))}>{label}</button>)}
+      {['Architecture','Continuous Assurance'].map((label,index)=><button key={label} aria-pressed={showContinuousAssurance===Boolean(index)} onClick={()=>{setContinuousAssuranceTarget(null);setShowContinuousAssurance(Boolean(index));}}>{label}</button>)}
     </nav>}
-    {!activeCodeArchitectureProject && !activeCodeArchitectureFolder && showContinuousAssurance && <AssuranceDashboard projects={codeArchitectureProjects} onSourceUpdated={({projectId,repo,revision}) => {
+    {!activeCodeArchitectureProject && !activeCodeArchitectureFolder && showContinuousAssurance && <AssuranceDashboard key={JSON.stringify(continuousAssuranceTarget)} projects={codeArchitectureProjects} initialProjectId={continuousAssuranceTarget?.projectId} initialRepoId={continuousAssuranceTarget?.repoId} onOpenProject={({projectId,repoId,view}) => {
+      updateCodeArchitectureProject(projectId, {activeRepoId:repoId});
+      setActiveCodeArchitectureFolderId(null);
+      setActiveCodeArchitectureProjectId(projectId);
+      setCodeArchitectureWorkspaceTab("architecture");
+      setCodeArchitectureFunctionalViewMode(view);
+      setShowContinuousAssurance(false);
+    }} onSourceUpdated={({projectId,repo,revision}) => {
       updateCodeArchitectureProject(projectId,project => ({repos:project.repos.map(source =>
         matchesAssuranceSource(source,repo) ?
           {...source,commitSha:revision.commitSha,
@@ -18089,6 +18100,12 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
                 }}
               >
                 <div ref={setCodeArchitectureViewControlsTarget} />
+                <button type="button" className="w-full px-3 py-2 text-left text-sm hover:bg-gray-50" onClick={() => {
+                  setContinuousAssuranceTarget({projectId:activeCodeArchitectureProject.id,repoId:activeCodeArchitectureProject.activeRepoId});
+                  setShowContinuousAssurance(true);
+                  setActiveCodeArchitectureProjectId(null);
+                  setActiveCodeArchitectureFolderId(null);
+                }}>Continuous assurance</button>
                 <button type="button" className="w-full px-3 py-2 text-left text-sm hover:bg-gray-50" onClick={() => {setCodeArchitectureProjectExportSelection(activeCodeArchitectureProject.id);setCodeArchitectureProjectExportMsg('');setCodeArchitectureArchiveDownload(null);setShowCodeArchitectureProjectExport(true);}}>Export project analyses</button>
                 <button type="button" className="w-full px-3 py-2 text-left text-sm hover:bg-gray-50" onClick={() => codeArchitectureProjectImportInputRef.current?.click()}>Import project file</button>
                 <button

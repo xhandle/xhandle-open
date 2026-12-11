@@ -182,7 +182,7 @@ async function click(element) {
   await act(async () => { element.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
 }
 
-async function savePositions(positions) {
+async function savePositions(positions, key = storageKey) {
   const db = await new Promise((resolve, reject) => {
     const request = indexedDB.open('xhandle', 4);
     request.onupgradeneeded = () => {
@@ -196,7 +196,7 @@ async function savePositions(positions) {
   try {
     await new Promise((resolve, reject) => {
       const transaction = db.transaction('diagram_positions', 'readwrite');
-      transaction.objectStore('diagram_positions').put({ key: storageKey, value: Object.entries(positions) });
+      transaction.objectStore('diagram_positions').put({ key, value: Object.entries(positions) });
       transaction.oncomplete = resolve;
       transaction.onerror = () => reject(transaction.error);
     });
@@ -878,3 +878,31 @@ test('large architecture opens before React Flow construction and loads only the
   expect(host.textContent).toContain('Explore your architecture');
   expect(host.textContent).not.toContain('Browse all relationships');
  });
+
+
+test.each([false, true])('scoped CSU opening arranges 28 relationships without a parent clean key (cached seeds: %s)', async cached => {
+  const allocation = { subsystem: 'Synthetic system', csci: 'Synthetic software', csc: 'Processing', csu: 'Worker' };
+  const modelRows = Array.from({ length: 28 }, (_, i) => ({
+    fromNodeId: `synthetic-${i}`, toNodeId: `synthetic-${i + 1}`,
+    fromFunction: `Function ${i}`, toFunction: `Function ${i + 1}`, controlAction: 'Call',
+    edgeId: `synthetic-edge-${i}`, fromArchitecture: allocation, toArchitecture: allocation,
+  }));
+  if (cached) await savePositions(Object.fromEntries(Array.from({ length: 29 }, (_, i) =>
+    [`synthetic-${i}`, { x: 120 + 48 * (i % 10), y: 120 + 48 * Math.floor(i / 10) }])),
+    `${storageKey}:bounded-v1:${JSON.stringify(['Synthetic system', 'Synthetic software'])}:0`);
+  await mount('detailed', undefined, { scoped: true, strict: true, rows: modelRows, expectedEdges: 0, preserveLayoutOnMount: true });
+  for (let attempt = 0; attempt < 40 && !host.querySelector('[aria-label="Open CSCI Synthetic software"]'); attempt++) {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  }
+  await click(host.querySelector('[aria-label="Open CSCI Synthetic software"]'));
+  for (let attempt = 0; attempt < 40 && paths().length !== 28; attempt++) {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  }
+  expect(paths()).toHaveLength(28);
+  const positions = Object.values(absoluteFunctionPositions());
+  expect(positions).toHaveLength(29);
+  for (let i = 0; i < positions.length; i++) for (let j = i + 1; j < positions.length; j++) {
+    const a = positions[i], b = positions[j];
+    expect(a.x + 240 <= b.x || b.x + 240 <= a.x || a.y + 96 <= b.y || b.y + 96 <= a.y).toBe(true);
+  }
+});

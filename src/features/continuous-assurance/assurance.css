@@ -65,7 +65,7 @@
   background: var(--action); color: #fff; border-radius: 8px; padding: 9px 14px; font-size: 13px; font-weight: 600;
 }
 .assurance button:disabled { cursor: default; opacity: .55; }
-.assurance button:enabled:hover, .as-workspace-tabs button:hover { filter: brightness(1.12); }
+.assurance button:not(.as-card-target):enabled:hover, .as-workspace-tabs button:hover { filter: brightness(1.12); }
 .assurance :focus-visible, .as-workspace-tabs :focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 .as-tabs { gap: 18px; display: flex; border-bottom: 1px solid var(--border); overflow-x: auto; }
 .as-tabs button { flex: none; padding: 10px 3px; color: var(--muted); font-size: 13px; font-weight: 550; border-bottom: 2px solid transparent; }
@@ -246,3 +246,79 @@
 .as-journal-audit li {display:flex;justify-content:space-between;gap:12px;padding:5px 0;font-size:12px;}
 @media(max-width:850px){.as-journal-workspace {grid-template-columns:1fr;}.as-journal-queue{border-right:0;padding-right:0;}}
 .as-journal-queue,.as-journal-review {max-height:320px;overflow:auto;}
+
+/* Keep the overview within a laptop workspace; detailed content scrolls inside
+   its tab rather than pushing navigation and update controls off the screen. */
+.assurance { display: flex; flex-direction: column; }
+.as-heading, .as-tabs { flex-shrink: 0; }
+.as-heading { padding-block: 12px; gap: 10px; }
+.as-mark { width: 38px; height: 38px; border-radius: 10px; }
+.as-title h2 { font-size: clamp(20px, 2cqw, 24px); }
+.as-tabs button { padding-block: 7px; }
+.as-body { min-height: 0; align-content: start; }
+.as-detail { overflow: auto; }
+.as-overview { gap: 10px; padding-block: 12px; }
+.as-overview .as-metrics, .as-overview .as-grid { gap: 10px; }
+.as-metric { position: relative; text-align: left; padding: 10px 14px; cursor: pointer; color: var(--text); }
+.as-metric strong { font-size: 25px; margin: 3px 0 0; }
+.as-metric-arrow { position: absolute; right: 12px; top: 12px; color: var(--link); }
+.as-metric > div { padding-right: 18px; }
+.as-metric:hover, .as-card:has(.as-card-target:hover) { border-color: var(--link); background: var(--hover); }
+.as-overview .as-card { position: relative; padding: 12px 14px; }
+.as-overview .as-card > header { padding-bottom: 8px; }
+.as-card > header h3 { flex: 1; }
+.as-card-target { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; text-align: left; }
+.as-card-target svg { color: var(--link); }
+.as-card-target::after { content: ''; position: absolute; inset: 0; border-radius: 12px; cursor: pointer; }
+.as-card:has(.as-card-target:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
+.as-card .as-form, .as-card .as-baseline button { position: relative; z-index: 1; }
+.as-overview .as-distribution { padding-block: 12px; gap: 18px; }
+.as-overview .as-ring { width: 76px; padding: 7px; }
+.as-overview .as-baseline { padding-top: 8px; }
+.as-overview .as-events { padding-top: 10px; }
+.as-overview .as-events li { padding-bottom: 7px; gap: 9px; }
+.as-overview .as-trend { padding-top: 5px; }
+.as-overview .as-trend svg { height: 22px; }
+.as-overview .as-setup { padding: 8px 0; }
+.as-overview .as-setup > svg { display: none; }
+.as-overview .as-setup h4 { margin-top: 0; font-size: 15px; }
+.as-overview .as-update-policy { padding: 9px 12px; }
+.as-overview .as-automatic-status { margin-top: 6px; padding-top: 6px; gap: 4px 12px; }
+.as-automatic-status > strong, .as-automatic-status > p { min-width: 0; overflow-wrap: anywhere; }
+.as-automatic-status > button { flex-shrink: 0; }
+.as-runner-launch { text-align: right; font-size: 12px; color: var(--link); }
+.as-runner-launch > button { padding: 3px 0; text-decoration: underline; text-underline-offset: 3px; }
+.as-runner-dialog { position: fixed; inset: 0; margin: auto; width: min(640px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); overflow: auto; padding: 20px; border: 1px solid var(--border); border-radius: 12px; color: var(--text); background: var(--card); text-align: left; }
+.as-runner-dialog::backdrop { background: #0008; }
+.as-runner-dialog > header { display: flex; justify-content: space-between; gap: 12px; align-items: center; margin-bottom: 12px; }
+.as-runner-dialog button { border: 1px solid var(--border); border-radius: 6px; padding: 5px 9px; }
+@media (max-height: 800px) and (min-width: 900px) {
+  .as-heading { padding-block: 8px; }
+  .as-overview { padding-block: 8px; gap: 8px; }
+  .as-overview .as-metric { padding-block: 7px; }
+  .as-overview .as-card { padding-block: 9px; }
+  .as-overview .as-distribution { padding-block: 8px; }
+  .as-overview .as-events li { padding-bottom: 5px; }
+}
+@media (max-height: 800px) and (min-width: 900px) {
+  @container (min-width: 850px) {
+    .as-overview .as-events li > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 8px; width: 100%; }
+    .as-overview .as-events small { font-size: 11px; white-space: nowrap; }
+    .as-overview .as-events b { font-size: 12px; }
+  }
+}
+
+/* A filter on this button would make it the containing block for the card-wide
+   overlay, shrinking the hit area on hover and causing a hover/unhover loop. */
+.assurance .as-card-target:enabled:hover { filter: none; }
+
+.as-overview .as-review-trend svg { height: 48px; }
+.as-trend-labels { display: flex; justify-content: space-between; gap: 8px; }
+
+.as-progress-details { display:flex; align-items:baseline; gap:4px 16px; flex-wrap:wrap; width:100%; font-size:12px; color:var(--muted); }
+.as-progress-details details { max-width:100%; }
+.as-progress-details summary { cursor:pointer; }
+.as-progress-details details p { margin:4px 0; overflow-wrap:anywhere; }
+
+.as-update-revisions { flex-basis:100%; order:1; color:var(--muted); font-size:11px; }
+.as-progress-details { order:1; }

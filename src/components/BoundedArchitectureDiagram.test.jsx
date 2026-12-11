@@ -22,9 +22,14 @@ test('initial large view never mounts a canvas, including persisted detailed abs
   await settle();expect(calls).toHaveLength(0);
   select('');await settle();
   expect(calls.at(-1).rows).toHaveLength(200);
+  const firstLayoutKey = calls.at(-1).cleanOnceKey;
+  expect(firstLayoutKey).toMatch(/^initial-bounded:/);
+  expect(calls.at(-1).preserveLayoutOnMount).toBe(false);
   expect(calls.at(-1).onUpdateRows).toBeUndefined();expect(calls.at(-1).reviewMode).toBe(true);
   act(() => host.querySelector('[aria-label="Next diagram page"]').click());
   expect(calls.at(-1).rows[0].traceId).toBe('row-600');
+  expect(calls.at(-1).cleanOnceKey).toMatch(/^initial-bounded:/);
+  expect(calls.at(-1).cleanOnceKey).not.toBe(firstLayoutKey);
   expect(host.textContent).toContain('Page 2 of 5');
   expect(calls.at(-1).storageKey).not.toBe('synthetic');
   act(() => host.querySelector('[aria-label="Back to CSCIs"]').click());

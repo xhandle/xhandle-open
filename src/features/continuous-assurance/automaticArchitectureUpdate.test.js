@@ -204,10 +204,10 @@ test.each(['changed','reverted','canceled','unavailable'])('reconciles a moved h
  try{
   await expect(runAutomaticArchitectureUpdate({...sample.options,signal:controller.signal,onProgress:p=>{if(p.phase==='Architecture updated')controller.abort();}})).rejects.toMatchObject({name:'AbortError'});
   const revision=await activeSourceRevision(sample.scope),saved=await readRecord(sample.db,STORE,sample.scope);
-  const recoveryController=new AbortController();
+  const recoveryController=new AbortController(),phaseEvents=[];
   const options={...sample.options,inventory,signal:recoveryController.signal,
    observation:{...sample.observation,generation:revision.sequence,targetSha:sha('c'),total:scenario==='reverted'?0:2},
-   onProgress:p=>{if(scenario==='canceled'&&p.phase==='Architecture updated')recoveryController.abort();}};
+   onProgress:p=>{phaseEvents.push(p);if(scenario==='canceled'&&p.phase==='Architecture updated')recoveryController.abort();}};
   if(scenario==='unavailable'){
    await expect(runAutomaticArchitectureUpdate(options)).rejects.toThrow('Synthetic network failure');
    expect(await readRecord(sample.db,STORE,sample.scope)).toEqual(saved);
@@ -221,6 +221,8 @@ test.each(['changed','reverted','canceled','unavailable'])('reconciles a moved h
    result=await runAutomaticArchitectureUpdate({...options,signal:undefined,onProgress:undefined,observation:{...options.observation,generation:latest.sequence}});
   }else result=await runAutomaticArchitectureUpdate(options);
   expect(result.revision.commitSha).toBe(sha('c'));
+  expect(phaseEvents).toEqual(expect.arrayContaining([expect.objectContaining({updateStage:'recovery',updateTargetSha:sha('b'),latestTargetSha:sha('c')})]));
+  if(!['canceled','reverted'].includes(scenario))expect(phaseEvents).toEqual(expect.arrayContaining([expect.objectContaining({updateStage:'latest',updateTargetSha:sha('c'),latestTargetSha:sha('c')})]));
   const calls=sample.analyze.mock.calls.map(([args])=>[args.change.path,args.observation.targetSha]);
   expect(calls.filter(([path,ref])=>path==='first.py'&&ref===sha('b'))).toHaveLength(1);
   expect(calls.filter(([path,ref])=>path==='second.py'&&ref===sha('b'))).toHaveLength(1);
@@ -396,4 +398,28 @@ test('coalesces more than three changed dependencies before reviewing their shar
   expect(result.files).toBe(6);expect(result.revision.commitSha).toBe(sha('b'));
   expect((await readRecord(sample.db,STORE,sample.scope+':metadata')).assuranceUpdate.pendingImpactCount).toBe(0);
  }finally{sample.db.close();}
+});
+
+test('default automatic stage overlaps independent added files but publishes in scheduler order',async()=>{
+  const providerModule=require('./incrementalSource');
+  const acquisition=require('../code-architecture-context/codeSourceAcquisition');
+  const sample=await fixture({rows:syntaxRows('baseline.py',code(1)),changes:[{kind:'added',path:'first.js'},{kind:'added',path:'second.js'}],files:{}});
+  let release;const gate=new Promise(resolve=>{release=resolve;});let active=0,peak=0;
+  const calls=[];
+  const provider=jest.spyOn(providerModule,'analyzeWithProvider').mockImplementation(async({change,onProgress})=>{
+    onProgress?.({message:'Chunk saved',completedChunks:2,totalChunks:5,lastSavedAt:1234,retryCount:1});
+    calls.push(change.path);active++;peak=Math.max(peak,active);if(active===2)release();await gate;active--;
+    return {rows:[{fromFile:change.path,toFile:change.path,from:'run',to:'deliver',action:'Call'}],manifestKey:'synthetic-'+change.path};
+  });
+  const read=jest.spyOn(acquisition,'readGitHubSnapshotFile').mockResolvedValue({content:'export function run(){deliver();}',textDigest:'synthetic'});
+  const published=[],events=[];
+  try{
+    await runAutomaticArchitectureUpdate({...sample.options,stage:stageSourceChange,onProgress:value=>{events.push(value);if(value.phase==='Architecture updated')published.push(value.path);}});
+    expect(events).toEqual(expect.arrayContaining([expect.objectContaining({completedChunks:2,totalChunks:5,lastSavedAt:1234,retryCount:1,completed:0,total:2})]));
+    expect(peak).toBe(2);expect(calls.sort()).toEqual(['first.js','second.js']);
+    expect(published).toEqual(['first.js','second.js']);
+    expect((await activeSourceRevision(sample.scope)).commitSha).toBe(sha('b'));
+    const rows=await readRecord(sample.db,STORE,sample.scope);
+    expect(rows.filter(row=>row.lineage?.status!=='historical').map(row=>row.fromFile).sort()).toEqual(['baseline.py','first.js','second.js']);
+  }finally{release();provider.mockRestore();read.mockRestore();sample.db.close();}
 });

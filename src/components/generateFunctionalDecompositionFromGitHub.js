@@ -23,7 +23,8 @@ import { createFunctionalRequestRuntime, createValidatedFunctionalCache } from '
 import { SHOW_TABLE_REVIEW_COLUMNS } from "./tablePresentation";
 import { ArchitectureWorkspace, ArchitectureDivider, ArchitectureTablePane, useArchitectureColumnWidths, diagramFocusView, architectureHeaderClass, architectureCellClass, architectureLinkClass } from './ArchitectureWorkspace';
 import VirtualTableBody from './VirtualTableBody';
-import { buildFunctionalModelRows, processFunctionalModel, appendFunctionalModels, functionalModelIsReady, immutableFunctionalRows, functionalInputKey, FUNCTIONAL_MODEL_VERSION } from '../features/code-architecture-context/functionalModel';
+import { buildFunctionalModelRows, processFunctionalModel, appendFunctionalModels, functionalModelIsReady, immutableFunctionalRows } from '../features/code-architecture-context/functionalModel';
+import { functionalWorkRevision } from '../features/code-architecture-context/functionalWorkRevision';
 import { writeCbaRowsToIndexedDB, readCbaRowsRevision, flushArchitectureWrites } from '../features/code-architecture-assurance/codeArchitectureStorage';
 import { writeAnalysisSourceRecord as idbPut, readAnalysisSourceRecord as idbGet, analysisStorageError } from '../features/code-architecture-context/analysisSourceStorage';
 import { prepareArchitecturePublication, recoverArchitecturePublication } from '../features/code-architecture-assurance/codeArchitectureStorage';
@@ -2109,8 +2110,7 @@ export async function requestFunctionalFileImpact(prompt,{signal}={}) {
 
 async function processResumableFunctionalModel(rows, { scope, bearer, metricsRun, ...options }) {
   const guard = analysisRunGuards.get(metricsRun) || createRunGuard(() => settingsFromAuth(buildAIAuthOpts()));
-  const inputKeys = await mapFinalizationBatches(rows, row => [functionalInputKey(row), row.traceId, row.lineage?.status], {signal:options.signal});
-  const revision = await digestText(JSON.stringify([FUNCTIONAL_MODEL_VERSION, inputKeys]));
+  const revision = await functionalWorkRevision(rows, { signal: options.signal });
   const onEvent = event => {
     if (!metricsRun) return;
     const summary = metricsRun.functionalWork ||= { cacheHits: 0, checkpoints: 0, checkpointFailures: 0, requests: 0 };
@@ -3386,6 +3386,14 @@ Rules:
             const chunkOffsets = [];
             const chunks = chunksForFunctionalAnalysis(fileBody, chunkOffsets);
             const total = chunks.length;
+            let lastSavedAt=checkpoint?.updatedAt ? Date.parse(checkpoint.updatedAt) : null;
+            const chunkStatus=(currentChunk,activity,message)=>opts?.onProgress?.({
+              phase:'decomposition',completedFiles:completedPathSet.size,totalFiles:totalFileCount,currentFile:file.path,
+              currentChunk,totalChunks:total,completedChunks:Object.keys(progress.chunks).length,
+              savedSections:Object.values(progress.sections).reduce((count,section)=>count+Object.keys(section.completed || {}).length,0),
+              retryCount:progress.retryCount || 0,retryReason:progress.retryReason || '',lastSavedAt,activity,message,
+            });
+            chunkStatus(Math.min(total,Object.keys(progress.chunks).length+1),'analyzing','Analyzing source chunks');
             opts?.onProgress?.({
               phase: "decomposition",
               completedFiles: completedPathSet.size,
@@ -3398,6 +3406,7 @@ Rules:
               throwIfAborted(signal);
               const chunkStart = chunkOffsets[i];
               if (progress.chunks[i]) { fileTableData.push(...progress.chunks[i]); continue; }
+              chunkStatus(i+1,'analyzing',`Analyzing source chunk ${i+1} of ${total}`);
               const header = makeChunkHeader(file.path, i, total);
               const chunkedContent = header + chunks[i];
 
@@ -3419,8 +3428,14 @@ Rules:
                 content: chunks[i], signal, requestHandlesDeadline: true,
                 ...(opts.repositoryContextCache ? {policy:{initialTokens:FUNCTIONAL_MAX_OUTPUT_TOKENS}} : {}),
                 state: progress.sections[i] ||= {},
-                onCheckpoint: () => persistCheckpoint(),
-                onRetry: message => opts?.onProgress?.({ phase: "decomposition", completedFiles: completedPathSet.size, totalFiles: totalFileCount, currentFile: file.path, message: `${file.path}: ${message}` }),
+                onCheckpoint: async () => {
+                  await persistCheckpoint();lastSavedAt=Date.now();
+                  chunkStatus(i+1,'analyzing','Source section saved; continuing analysis');
+                },
+                onRetry: message => {
+                  progress.retryCount=(progress.retryCount || 0)+1;progress.retryReason=message;
+                  chunkStatus(i+1,'recovering',message);
+                },
                 request: async (content, repair, section) => {
                   const { result } = await requestOpenAIProxyJsonWithMetrics({
                     prompt: functionalSectionPrompt({ instructions: prompt, evidence: sourceEvidenceContract,
@@ -3440,7 +3455,8 @@ Rules:
               fileTableData.push(...tableData);
               progress.chunks[i] = tableData;
               delete progress.sections[i];
-              await persistCheckpoint();
+              await persistCheckpoint();lastSavedAt=Date.now();
+              chunkStatus(i+1,'analyzing',`Saved source chunk ${i+1} of ${total}`);
 
               // Request starts are paced centrally, including retries.
             }

@@ -1,3 +1,4 @@
+import {adaptiveHazardCorrection} from './adaptiveHazardCorrection';
 import {createHazardEvidenceGraph} from './hazardEvidenceGraph';
 import {createHazardTaskYield} from './hazardTaskYield';
 import {isAcceptedApplicabilityDecision} from './hazardFieldContract';
@@ -230,29 +231,22 @@ export async function generateFastHazards({method,sources,context,checkpoint,rec
     correct:async(entries,reviewContext)=>{
       const correctionGroups=groupRelatedCorrections(entries);let nextCorrection=0;
       await Promise.all(Array.from({length:Math.min(3,correctionGroups.length)},async()=>{while(nextCorrection<correctionGroups.length){
-        let remaining=correctionGroups[nextCorrection++];
-        const feedback=Object.fromEntries(remaining.map(({source,assessment,issues})=>[source.id,{sourceConsistencyIssues:issues,previousAssessment:assessment,allowAutomaticRationaleCorrection:!source.reviewedApplicability}]));
-        for(let attempt=0;attempt<2;attempt++) {
-          const locked=remaining.map(({source,assessment})=>({...source,screenedApplicability:assessment.applicable,screenedRationale:assessment.applicabilityRationale}));
-          const prompt=resultsFirstPrompt(method,locked,reviewContext,feedback);
-          const raw=await tracked('generation',request,prompt,{maxTokens:budget.outputTokensFor(prompt)},remaining.length,'source conformance correction');
-          let rows;try{rows=typeof raw==='string'?JSON.parse(raw.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'')):raw;}catch{rows=[];}
-          const rejected=[];
-          for(let index=0;index<remaining.length;index++) {
-            const {source,assessment}=remaining[index],matches=Array.isArray(rows)?rows.filter(row=>row.id===source.id):[];
-            const row=matches.length===1?matches[0]:null;
-            const errors=row?validateFastAssessment(method,row,locked[index],{structuralOnly:true}):['Return one corrected assessment per exact ID.'];
-            if(!errors.length){
-              const rationale=source.reviewedApplicability?assessment.applicabilityRationale:row.applicabilityRationale;
-              const value={...row,applicabilityRationale:rationale};
-              if(!source.reviewedApplicability && screenedDecisions.has(source.id))screenedDecisions.set(source.id,{...screenedDecisions.get(source.id),rationale});
+        const entries=correctionGroups[nextCorrection++];
+        const locked=entry=>({...entry.source,screenedApplicability:entry.assessment.applicable,screenedRationale:entry.assessment.applicabilityRationale});
+        await adaptiveHazardCorrection({entries,signal,checkSettings,onProgress,onDiagnostic,maxTokens:budget.maxTokens,
+          makePrompt:batch=>resultsFirstPrompt(method,batch.map(locked),reviewContext,Object.fromEntries(batch.map(({source,assessment,issues})=>[source.id,{sourceConsistencyIssues:issues,previousAssessment:assessment,allowAutomaticRationaleCorrection:!source.reviewedApplicability}]))),
+          request:(prompt,options)=>tracked('generation',request,prompt,options,options.rows,'source conformance correction'),
+          validate:(entry,row)=>{
+            if(row.applicable!==entry.assessment.applicable || validateFastAssessment(method,row,locked(entry),{structuralOnly:true}).length)return null;
+            return {...row,applicabilityRationale:entry.source.reviewedApplicability?entry.assessment.applicabilityRationale:row.applicabilityRationale};
+          },
+          commit:async accepted=>{
+            for(const {entry:{source},value} of accepted){
+              if(!source.reviewedApplicability && screenedDecisions.has(source.id))screenedDecisions.set(source.id,{...screenedDecisions.get(source.id),rationale:value.applicabilityRationale});
               results.set(source.id,value);await saveAssessment(source,value);
             }
-            else{feedback[source.id].structuralErrors=errors;rejected.push(remaining[index]);}
-          }
-          remaining=rejected;if(!remaining.length)break;
-        }
-        if(remaining.length)throw Error(`Source conformance correction failed for ${remaining.map(entry=>entry.source.id).join(', ')}; accepted independent work retained.`);
+          },
+        });
       }}));
     }});
   return await completeWithAssumptions();

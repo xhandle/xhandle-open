@@ -79,3 +79,29 @@ test.each([false,true])('self-reference baseline supports merge, restore and ret
   }
  }finally{db.close();}
 });
+
+test('legacy cross-file duplicates recover through merge, restoration and retry without rewriting original IDs',async()=>{
+ const {restoreSourceVersion,previewSourceVersion}=require('./sourceVersions');
+ const scope='cba:synthetic:legacy-cross-file-recovery',db=await openCbaIndexedDB();
+ const original=[
+  {fromFile:'src/service.js',from:'handle',fromNodeId:'original-handler',toFile:'src/service.js',to:'save',toNodeId:'save',action:'calls',traceId:'original',classificationPolicyVersion:3},
+  {fromFile:'src/old-client.js',from:'send',fromNodeId:'old-client',toFile:'src/service.js',to:'handle',toNodeId:'legacy-duplicate',action:'calls',traceId:'legacy-call',classificationPolicyVersion:3,lineage:{status:'current',observedAtCommit:'a'.repeat(40)}},
+ ];
+ const observation={id:1,generation:0,total:1,baselineSha:'a'.repeat(40),targetSha:'b'.repeat(40)},change={kind:'added',path:'src/new-client.js'};
+ const args={scope,repo:{},observation,change,provider:true,automatic:true,deferBaselineAdvance:true,analyze:async()=>({rows:[{fromFile:change.path,from:'send',toFile:'src/service.js',to:'handle',action:'calls',classificationPolicyVersion:3}]})};
+ try{
+  await putRawRecord(db,STORE,scope,original);await protectSourceCheckpoint(scope);
+  const proposal=await stageSourceChange(args);
+  await mergeReviewedSource(scope,proposalKey(scope,observation,change),proposal.id);
+  const rows=await readRecord(db,STORE,scope);
+  expect(rows.slice(0,2)).toEqual(original);
+  expect(['original-handler','legacy-duplicate']).toContain(rows[2].toNodeId);
+  const metadata=await readRecord(db,STORE,scope+':metadata');
+  expect(metadata.assuranceUpdate.endpointIdentityAliases[0]).toMatchObject({reason:'saved-cross-file-update',nodeIds:['legacy-duplicate','original-handler']});
+  await restoreSourceVersion(scope,await previewSourceVersion(scope,0));
+  expect(await readRecord(db,STORE,scope)).toEqual(original);
+  const revision=await activeSourceRevision(scope);
+  const retry=await stageSourceChange({...args,observation:{...observation,generation:revision.sequence}});
+  expect(retry.counts.added).toBe(1);
+ }finally{db.close();}
+});

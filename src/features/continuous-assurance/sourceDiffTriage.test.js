@@ -1,5 +1,5 @@
 import {openCbaIndexedDB,XHANDLE_IDB_CBA_STORE as STORE} from '../code-architecture-assurance/codeArchitectureStorage';
-import {putRawRecord} from '../code-architecture-storage/chunkedRecord';
+import {putRawRecord,stageRecord} from '../code-architecture-storage/chunkedRecord';
 import 'fake-indexeddb/auto';
 import {assessSourceDiff,boundedSourcePatch} from './sourceDiffTriage';
 global.TextEncoder=require('util').TextEncoder;
@@ -66,3 +66,22 @@ test('review: moving PURE annotation between calls must not skip analysis',async
  expect(result.decision).toBe('analyze');
 });
 
+
+test('chunked relationship context preserves counts and historical filtering without unrelated evidence',async()=>{
+  const scope='cba:synthetic:projected-diff-'+id++;
+  const rows=Array.from({length:35},(_,i)=>({fromFile:'src/service.js',toFile:'src/target.js',from:'source'+i,to:'target',action:'calls',evidence:'detail'.repeat(15000)}));
+  rows.push({...rows[0],lineage:{status:'historical'}});
+  rows.push({...rows[0],fromFile:'src/unrelated.js',toFile:'src/other.js'});
+  const db=await openCbaIndexedDB();
+  try{await putRawRecord(db,STORE,scope,await stageRecord(db,STORE,scope,rows));}finally{db.close();}
+  const request=jest.fn(async()=>JSON.stringify(benign));
+  await assessSourceDiff({scope,repo:{},change:{path:'src/service.js',kind:'modified'},observation:{baselineSha,targetSha},
+    readFile:async({ref})=>({content:ref===baselineSha?'const value = input;':'const renamed = input;'}),request});
+  const prompt=request.mock.calls[0][0].prompt;
+  const payload=JSON.parse(prompt.slice(prompt.indexOf('\n{')));
+  expect(payload.context.references).toBe(35);
+  expect(payload.context.relationships).toHaveLength(30);
+  expect(payload.context.contextComplete).toBe(false);
+  expect(payload.context.relationships[0]).toEqual({fromFile:'src/service.js',toFile:'src/target.js',from:'source0',to:'target',action:'calls'});
+  expect(prompt).not.toContain('detail');
+});

@@ -201,3 +201,30 @@ test('a scoped automatic failure offers an in-place retry that completes without
   expect(button('Retry automatic update')).toBeUndefined();
  }finally{act(()=>root.unmount());db.close();}
 });
+
+
+test('project navigation opens its active repository instead of the first project and never substitutes an unrelated project', async () => {
+  const onOpenProject = jest.fn();
+  const projects = [
+    {id:'first', name:'First project', repos:[{id:'first-source',owner:'example',repo:'first',branch:'main'}]},
+    {id:'target', name:'Target project', repos:[{id:'other',owner:'example',repo:'other',branch:'main'}, {id:'active',owner:'example',repo:'active',branch:'main'}]},
+    {id:'empty', name:'Empty project', repos:[]},
+  ];
+  const host=document.createElement('div'), root=createRoot(host);
+  try {
+    await act(async()=>{root.render(<AssuranceDashboard projects={projects} initialProjectId="target" initialRepoId="active" onOpenProject={onOpenProject}/>);await new Promise(resolve=>setTimeout(resolve,60));});
+    expect(host.textContent).toContain('Target project · example/active');
+    expect(host.textContent).not.toContain('First project · example/first');
+    const menu = host.querySelector('[aria-label="Continuous assurance project actions"]').closest('details');
+    for (const [label, view] of [['Architecture', 'architecture'], ['Table', 'table']]) {
+      menu.setAttribute('open', '');
+      act(() => [...menu.querySelectorAll('button')].find(button => button.textContent === label).click());
+      expect(onOpenProject).toHaveBeenLastCalledWith({projectId:'target', repoId:'active', view});
+      expect(menu.hasAttribute('open')).toBe(false);
+    }
+
+    await act(async()=>{root.render(<AssuranceDashboard key="empty" projects={projects} initialProjectId="empty"/>);});
+    expect(host.textContent).toContain('Choose an architecture source');
+    expect(host.textContent).not.toContain('First project · example/first');
+  } finally {act(()=>root.unmount());}
+});

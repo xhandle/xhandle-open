@@ -4,7 +4,7 @@ import {pythonRelationshipInventory} from '../code-architecture-context/codeRela
 import {readGitHubSnapshotFile,digestText} from '../code-architecture-context/codeSourceAcquisition';
 import parseCodeAnalysisJson from '../code-architecture-context/parseCodeAnalysisJson';
 import {openCbaIndexedDB,XHANDLE_IDB_CBA_STORE as STORE} from '../code-architecture-assurance/codeArchitectureStorage';
-import {rawRecord,putRawRecord,iterateRecordArray} from '../code-architecture-storage/chunkedRecord';
+import {rawRecord,putRawRecord,iterateRecordFields} from '../code-architecture-storage/chunkedRecord';
 
 const MAX_SOURCE=4*1024*1024, MAX_PATCH=48000;
 const annotation=/@|#__|webpack|vite|sourceMappingURL|sourceURL|eslint|istanbul|\b(?:flow|jsx|ts-check|ts-ignore|encoding|coding)\b/i;
@@ -80,7 +80,7 @@ export async function assessSourceDiff({scope,repo,change,observation,signal,rea
   const db=await openCbaIndexedDB();
   try {
     const rows=await rawRecord(db,STORE,scope,{signal}),relationships=[];let references=0;
-    for await(const batch of iterateRecordArray(db,STORE,rows,{signal}))for(const row of batch){
+    for await(const batch of iterateRecordFields(db,STORE,rows,['fromFile','toFile','from','to','action','lineage'],{signal}))for(const row of batch){
       if(row.lineage?.status==='historical'||![row.fromFile,row.toFile].includes(change.path))continue;
       references++;if(relationships.length<30)relationships.push({fromFile:row.fromFile,from:row.from,toFile:row.toFile,to:row.to,action:row.action});
     }

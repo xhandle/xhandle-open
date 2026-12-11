@@ -37,7 +37,8 @@ test('clear and restore preserve chunked results, checkpoints, contexts and revi
   expect(await db.get('generationCheckpoints', checkpoint.id)).toBeUndefined();
   expect(await db.get('generationCheckpoints', 'checkpoint-b')).toBeDefined();
   expect(await readCodeHazardReset(scope)).toMatchObject({ contexts, reviewCount: 1, runCount: 1 });
-  expect((await db.getAllFromIndex(HAZARD_CHUNKS, 'runId', original.id))).toHaveLength(0);
+  expect((await db.getAllFromIndex(HAZARD_CHUNKS, 'runId', original.id)).length).toBeGreaterThan(0);
+  expect((await db.getAllFromIndex(HAZARD_RESET_ENTRIES, 'snapshotId', JSON.stringify([scope.projectId, scope.repoId]))).some(entry => entry.store === HAZARD_CHUNKS)).toBe(false);
   const restored = await restoreCodeHazardAnalysis(scope);
   expect(restored.reviewItems).toEqual(reviewItems);
   expect(restored.contextRepoId).toBe('connection-id');
@@ -113,4 +114,69 @@ test('clearing an ordinal replacement also hides older legacy results and restor
  await restoreCodeHazardAnalysis(scope);expect((await getLatestCodeArchitectureHazardRun(scope,{paged:true})).id).toBe('ordinal-reset');
  const db=await openCodeArchitectureHazardDB();expect(await db.get('hazardAnalysisRuns','old-legacy')).toBeTruthy();db.close();
  }finally{store.close();}
+});
+
+test('clear does not read or copy payload chunks and does not wait for disposable cache cleanup', async () => {
+  await saveCodeArchitectureHazardRun(run('fast', { source: 'Synthetic evidence. '.repeat(20000) }));
+  await saveCodeArchitectureHazardRun(run('elsewhere', { repoId: 'other', source: 'Other evidence. '.repeat(20000) }));
+  const cache = require('./hazardWorkingSetCache');
+  const cleanup = jest.spyOn(cache, 'deleteWorkingSets').mockImplementation(() => new Promise(() => {}));
+  const { IDBObjectStore } = require('fake-indexeddb');
+  const originalCursor = IDBObjectStore.prototype.openCursor;
+  const cursor = jest.spyOn(IDBObjectStore.prototype, 'openCursor').mockImplementation(function (...args) {
+    if (this.name === HAZARD_CHUNKS) throw Error('Clear must not hydrate payload chunks');
+    return originalCursor.apply(this, args);
+  });
+  try {
+    await clearCodeHazardAnalysis({ ...scope, expectedRunId: 'fast' });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(cleanup).toHaveBeenCalled();
+    expect(await getLatestCodeArchitectureHazardRun(scope)).toBeNull();
+    await saveCodeArchitectureHazardRun(run('next'));
+    expect((await getLatestCodeArchitectureHazardRun(scope)).id).toBe('next');
+  } finally { cursor.mockRestore(); cleanup.mockRestore(); }
+});
+
+test('replacing a recovery reference reclaims only the old archived generation', async () => {
+  await saveCodeArchitectureHazardRun(run('archive-one', { source: 'First evidence. '.repeat(20000) }));
+  await clearCodeHazardAnalysis({ ...scope, expectedRunId: 'archive-one' });
+  await saveCodeArchitectureHazardRun(run('archive-two', { source: 'Second evidence. '.repeat(20000) }));
+  await clearCodeHazardAnalysis({ ...scope, expectedRunId: 'archive-two' });
+  const db = await openCodeArchitectureHazardDB();
+  expect(await db.countFromIndex(HAZARD_CHUNKS, 'runId', 'archive-one')).toBe(0);
+  expect(await db.countFromIndex(HAZARD_CHUNKS, 'runId', 'archive-two')).toBeGreaterThan(0);
+  await restoreCodeHazardAnalysis(scope);
+  expect((await getLatestCodeArchitectureHazardRun(scope)).id).toBe('archive-two');
+  await deleteCodeArchitectureHazardRuns(scope);
+  expect(await db.count(HAZARD_CHUNKS)).toBe(0);
+  db.close();
+});
+
+test('damaged referenced payload fails restoration atomically', async () => {
+  await saveCodeArchitectureHazardRun(run('damage-after-clear', { source: 'Synthetic evidence. '.repeat(20000) }));
+  await clearCodeHazardAnalysis({ ...scope, expectedRunId: 'damage-after-clear' });
+  const db = await openCodeArchitectureHazardDB();
+  const [page] = await db.getAllFromIndex(HAZARD_CHUNKS, 'runId', 'damage-after-clear');
+  await db.put(HAZARD_CHUNKS, { ...page, digest: 'invalid' });
+  await expect(restoreCodeHazardAnalysis(scope)).rejects.toThrow('damaged chunk');
+  expect(await getLatestCodeArchitectureHazardRun(scope)).toBeNull();
+  expect(await readCodeHazardReset(scope)).toBeTruthy();
+  db.close();
+});
+
+test('editing a restored run retains the recovery generation through publication and later reclamation', async () => {
+  const original = run('restored-edit', { source: 'Original evidence. '.repeat(20000) });
+  await saveCodeArchitectureHazardRun(original);
+  const db = await openCodeArchitectureHazardDB();
+  const generation = (await db.get('hazardAnalysisRuns', original.id)).payload.generation;
+  await clearCodeHazardAnalysis({ ...scope, expectedRunId: original.id });
+  await restoreCodeHazardAnalysis(scope);
+  await saveCodeArchitectureHazardRun({ ...original, source: 'Edited evidence. '.repeat(20000) });
+  await saveCodeArchitectureHazardRun({ ...original, source: 'Edited again. '.repeat(20000) });
+  expect(await db.count(HAZARD_CHUNKS, IDBKeyRange.bound(generation + ':', generation + ':\uffff'))).toBeGreaterThan(0);
+  await clearCodeHazardAnalysis({ ...scope, expectedRunId: original.id });
+  expect(await db.count(HAZARD_CHUNKS, IDBKeyRange.bound(generation + ':', generation + ':\uffff'))).toBe(0);
+  await restoreCodeHazardAnalysis(scope);
+  expect((await getLatestCodeArchitectureHazardRun(scope)).source).toBe('Edited again. '.repeat(20000));
+  db.close();
 });

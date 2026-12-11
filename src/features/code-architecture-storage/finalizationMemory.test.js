@@ -3,7 +3,7 @@ import { serialize, deserialize } from 'v8';
 import { webcrypto } from 'crypto';
 import { TextEncoder } from 'util';
 import { openCbaIndexedDB, prepareArchitecturePublication, recoverArchitecturePublication, readLatestArchitectureCheckpoint, readCbaRowsFromIndexedDB } from '../code-architecture-assurance/codeArchitectureStorage';
-import { stageRecord, putRawRecord, rawRecord, hydrateRecord, iterateRecordArray, inspectRecord, createRecordVerificationSession } from './chunkedRecord';
+import { stageArrayBatches, iterateRecordArrayDescriptors, stageRecord, putRawRecord, rawRecord, hydrateRecord, iterateRecordArray, iterateRecordFields, inspectRecord, createRecordVerificationSession } from './chunkedRecord';
 import { enrichCodeEvidenceRows } from '../code-architecture-context/codeEvidenceEnrichment';
 import { createByteCache, mapFinalizationBatches } from '../code-architecture-context/finalizationBatches';
 import { collectFunctionalSourceFunctions } from '../code-architecture-context/functionalModel';
@@ -149,4 +149,33 @@ test('one verification session reuses checked shared chunks while later operatio
     await expect(inspectRecord(db,store,after,{prefix:scope,verifyHashes:true,verificationSession:createRecordVerificationSession()})).rejects.toThrow(/checksum/);
     await expect(inspectRecord(db,store,before,{prefix:'other',verifyHashes:true,verificationSession})).rejects.toThrow(/another record/);
   }finally{db.close();}
+});
+
+test('assurance metadata scans never hydrate unrelated evidence and remain bounded',async()=>{
+ const db=await openCbaIndexedDB();
+ try {
+  const rows=Array.from({length:300},(_,i)=>({fromFile:`file-${i}.js`,toFile:'target.js',lineage:{status:'current'},codeEvidence:{content:'large source '.repeat(10000)}}));
+  const record=await stageRecord(db,store,scope,rows);
+  const batches=[];
+  for await(const batch of iterateRecordFields(db,store,record,['fromFile','toFile','lineage']))batches.push(batch);
+  expect(batches.map(batch=>batch.length)).toEqual([128,128,44]);
+  expect(batches.flat()).toEqual(rows.map(({fromFile,toFile,lineage})=>({fromFile,toFile,lineage})));
+  const controller=new AbortController();controller.abort();
+  await expect((async()=>{for await(const batch of iterateRecordFields(db,store,record,['fromFile'],{signal:controller.signal}))void batch;})()).rejects.toMatchObject({name:'AbortError'});
+ }finally{db.close();}
+});
+
+test('incremental saves reuse untouched row references and preserve the previous version',async()=>{
+ const db=await openCbaIndexedDB();
+ try {
+  const rows=fixture(140),original=await stageRecord(db,store,scope,rows),descriptors=[];
+  for await(const descriptor of iterateRecordArrayDescriptors(db,store,original))descriptors.push(descriptor);
+  const changed={...rows[0],from:'updated operation'};
+  async function* updates(){yield [changed,...descriptors.slice(1)];}
+  const next=await stageArrayBatches(db,store,scope,updates(),{reuseDescriptors:true});
+  const saved=[];for await(const descriptor of iterateRecordArrayDescriptors(db,store,next))saved.push(descriptor);
+  expect(saved.slice(1)).toEqual(descriptors.slice(1));
+  expect(await hydrateRecord(db,store,next)).toEqual([changed,...rows.slice(1)]);
+  expect(await hydrateRecord(db,store,original)).toEqual(rows);
+ }finally{db.close();}
 });

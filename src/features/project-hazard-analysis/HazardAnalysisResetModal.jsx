@@ -52,7 +52,7 @@ export default function HazardAnalysisResetModal({ counts, busy = false, onCance
         </div>
         <div className="flex justify-end gap-2 border-t border-gray-200 px-5 py-4">
           <button type="button" onClick={onCancel} disabled={busy} className="rounded-md border border-gray-200 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50">Cancel</button>
-          <button type="button" onClick={() => method === 'HARA' ? onConfirm(scope, { clearContexts }) : onConfirm(scope)} disabled={!confirmed || busy} className="rounded-md bg-red-600 px-3 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50">{busy ? "Saving snapshot…" : "Clear analysis"}</button>
+          <button type="button" onClick={() => method === 'HARA' ? onConfirm(scope, { clearContexts }) : onConfirm(scope)} disabled={!confirmed || busy} className="rounded-md bg-red-600 px-3 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50">{busy ? "Clearing analysis…" : "Clear analysis"}</button>
         </div>
       </div>
     </div>

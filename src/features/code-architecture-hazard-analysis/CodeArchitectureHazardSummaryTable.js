@@ -1,3 +1,4 @@
+import {createColumnDragAutoScroll} from '../../components/columnDragAutoScroll';
 import TablePreparationProgress from '../code-architecture-assurance/TablePreparationProgress';
 import {registerTableSearchProvider,modelTableSearchEntries} from '../../components/quickSearchUtils';
 import { SHOW_TABLE_REVIEW_COLUMNS } from "../../components/tablePresentation";
@@ -102,6 +103,9 @@ export default function CodeArchitectureHazardSummaryTable({
   // New defaults apply once to existing tables; subsequent picker choices persist.
   const visibilityStorageKey = `${storageKey}:hidden-columns${isStpa ? ":stpa-focused-v6" : isHara ? ":hara-focused-v3" : isFha ? ":fha-focused-v2" : ""}`;
   const searchTableRef = useRef(null);
+  const scrollViewportRef = useRef(null);
+  const columnAutoScroll = useMemo(() => createColumnDragAutoScroll(() => scrollViewportRef.current), []);
+  useEffect(() => () => columnAutoScroll.stop(), [columnAutoScroll, storageKey]);
   const [selectedCellKey, setSelectedCellKey] = useState("");
   React.useEffect(() => {
     // Undefined allows standalone tables to retain their local selection behavior.
@@ -207,6 +211,14 @@ export default function CodeArchitectureHazardSummaryTable({
       localStorage.setItem(visibilityStorageKey, JSON.stringify(hiddenColumnKeys));
     } catch {}
   }, [hiddenColumnKeys, visibilityStorageKey, readOnly]);
+  const orderStorageKey = `${storageKey}:column-order`;
+  const [columnOrder, setColumnOrder] = useState({key:null, values:[]});
+  const draggedColumn = useRef(null);
+  useEffect(() => {
+    let values=[];
+    try {const saved=JSON.parse(localStorage.getItem(orderStorageKey));if(Array.isArray(saved))values=saved.filter(value=>typeof value==='string');} catch {}
+    setColumnOrder({key:orderStorageKey,values});
+  }, [orderStorageKey]);
   const hiddenColumnSet = React.useMemo(() => new Set(hiddenColumnKeys), [hiddenColumnKeys]);
   const visibleColumns = React.useMemo(() => {
     const visible = columnOptions.filter((column) => !hiddenColumnSet.has(column.key));
@@ -215,29 +227,54 @@ export default function CodeArchitectureHazardSummaryTable({
       const rank = column => { const index = defaults.indexOf(column.header); return index < 0 ? defaults.length : index; };
       return rank(a) - rank(b);
     });
+    if(columnOrder.key===orderStorageKey && columnOrder.values.length) {
+      const rank=new Map(columnOrder.values.map((name,index)=>[name,index]));
+      visible.sort((a,b)=>(rank.get(headers[a.index]) ?? rank.size)-(rank.get(headers[b.index]) ?? rank.size));
+    }
     return visible.length ? visible : columnOptions.slice(0, 1);
-  }, [columnOptions, hiddenColumnSet, isHara, isFha, isStpa]);
-  const getFilterCell = React.useCallback((item, columnIndex) => {
-    const column = visibleColumns[columnIndex];
-    return column ? item?.row?.[column.index] ?? "" : "";
-  }, [visibleColumns]);
+  }, [columnOptions, hiddenColumnSet, isHara, isFha, isStpa, columnOrder, orderStorageKey, headers]);
+  // Filter identities are source-column indices, independent of visual ordering.
+  const getFilterCell = React.useCallback((item, columnIndex) => item?.row?.[columnIndex] ?? "", []);
   const localFilterState = useColumnFilters(rowItems, getFilterCell);
-  const optionColumn=visibleColumns[localFilterState.openIndex]?.index;
+  const optionColumn=localFilterState.openIndex;
   const optionSearch=localFilterState.searches[localFilterState.openIndex] || '';
   const getPreparedOptions=remotePage?.getPreparedOptions;
   const preparedOptions=React.useMemo(()=>getPreparedOptions?.(optionColumn,optionSearch),[getPreparedOptions,optionColumn,optionSearch]);
   const optionsMatch=remotePage?.optionsRequest===undefined || (remotePage.optionsRequest?.column===optionColumn && remotePage.optionsRequest?.search===optionSearch && remotePage.optionsRequest?.sourceKey===remotePage.optionsSourceKey);
   const filterState = remotePage ? {
     ...localFilterState, filteredRows:rowItems,
-    filters:Object.fromEntries(visibleColumns.map((c,i)=>[i,remotePage.filters[c.index] || []])),
+    filters:remotePage.filters,
     activeFilterCount:Object.keys(remotePage.filters).length,
     getOptions:()=>preparedOptions?.options ?? (optionsMatch?(remotePage.options || []):[]),
     optionsLoading:!preparedOptions && optionColumn!=null && (!optionsMatch || remotePage.optionsLoading),optionsError:!preparedOptions && optionsMatch?remotePage.optionsError:null,optionsTruncated:preparedOptions?.truncated ?? (optionsMatch && remotePage.optionsTruncated),
     retryOptions:()=>remotePage.requestOptions(optionColumn,optionSearch),
-    setFilterValues:(i,values)=>remotePage.setFilter(visibleColumns[i].index,values),
-    toggleFilterValue:(i,value)=>{const key=visibleColumns[i].index,old=remotePage.filters[key] || [];remotePage.setFilter(key,old.includes(value)?old.filter(v=>v!==value):[...old,value]);},
+    setFilterValues:(i,values)=>remotePage.setFilter(i,values),
+    toggleFilterValue:(i,value)=>{const key=i,old=remotePage.filters[key] || [];remotePage.setFilter(key,old.includes(value)?old.filter(v=>v!==value):[...old,value]);},
     clearAllFilters:remotePage.clearFilters,
   } : localFilterState;
+  const columnDrag = index => ({
+    onDragStart:event=>{
+      draggedColumn.current=index;
+      event.dataTransfer.effectAllowed='move';
+      event.dataTransfer.setData('text/plain',headers[index]);
+      localFilterState.setOpenIndex(null);
+    },
+    onDragEnd:()=>{draggedColumn.current=null;columnAutoScroll.stop();},
+    onDragOver:event=>{if(draggedColumn.current!=null){event.preventDefault();event.dataTransfer.dropEffect='move';}},
+    onDrop:event=>{
+      const from=draggedColumn.current;draggedColumn.current=null;columnAutoScroll.stop();
+      if(from==null || from===index)return;
+      event.preventDefault();
+      const values=visibleColumns.map(column=>headers[column.index]);
+      const source=values.indexOf(headers[from]),target=values.indexOf(headers[index]);
+      if(source<0 || target<0)return;
+      values.splice(target,0,...values.splice(source,1));
+      // Keep hidden columns in the saved order when a visible column moves.
+      values.push(...(columnOrder.key===orderStorageKey?columnOrder.values:[]).filter(name=>!values.includes(name)));
+      setColumnOrder({key:orderStorageKey,values});
+      if(!readOnly)try{localStorage.setItem(orderStorageKey,JSON.stringify(values));}catch{}
+    },
+  });
   const requestFilterOptions=remotePage?.requestOptions,cancelFilterOptions=remotePage?.cancelOptions;
   useEffect(()=>{
     if(!preparedOptions && requestFilterOptions && optionColumn!=null){requestFilterOptions(optionColumn,optionSearch);return()=>cancelFilterOptions?.();}
@@ -609,7 +646,7 @@ export default function CodeArchitectureHazardSummaryTable({
   if (rowWindow.preparing) return suppressLoadingIndicator ? null
     : <TablePreparationProgress label="Preparing hazard table" progress={rowWindow.progress} />;
 
-  if (!continuous && (!Array.isArray(summarySheet) || summarySheet.length < 2)) {
+  if (!isRemote && (!Array.isArray(summarySheet) || summarySheet.length < 2)) {
     return (
       <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50 px-4 py-5 text-sm text-slate-500">
         No code architecture hazard summary has been generated yet.
@@ -617,7 +654,9 @@ export default function CodeArchitectureHazardSummaryTable({
     );
   }
 
-  const viewportLoading=continuous && !remotePage.rowError && continuousWindow.viewportRowIndices.some(index=>!remotePage.rowsByIndex.has(index));
+  const viewportLoading=continuous
+    ? !remotePage.rowError && continuousWindow.viewportRowIndices.some(index=>!remotePage.rowsByIndex.has(index))
+    : Boolean(remotePage?.loading);
   return (
     <div className={`${className || "max-h-80"} flex min-h-0 flex-col overflow-hidden rounded-lg border border-slate-200 bg-white`}>
       <div className="flex shrink-0 items-center justify-end gap-2 border-b border-slate-100 bg-white px-3 py-2">
@@ -635,7 +674,11 @@ export default function CodeArchitectureHazardSummaryTable({
         />
         {remotePage ? <button type="button" onClick={()=>remotePage.copy(copySourceColumns.map(c=>c.index))}>Copy matching rows</button> : <CopyTableButton label="Copy code architecture hazard analysis table" columns={copyColumns} rows={contextFilteredRowItems} />}
       </div>
-      <div className="min-h-0 flex-1 overflow-auto" data-hazard-scroll={continuous ? "true" : undefined} style={continuous ? {overflowAnchor:"none"} : undefined}>
+      <div ref={scrollViewportRef}
+        onDragOver={event=>{if(draggedColumn.current!=null){event.preventDefault();columnAutoScroll.update(event.clientX,event.clientY);}}}
+        onDragLeave={event=>{if(!event.currentTarget.contains(event.relatedTarget))columnAutoScroll.stop();}}
+        onDrop={()=>columnAutoScroll.stop()}
+        className="min-h-0 flex-1 overflow-auto" data-hazard-scroll={continuous ? "true" : undefined} style={continuous ? {overflowAnchor:"none"} : undefined}>
       <table data-hazard-total={remotePage?.total} data-hazard-cache-rows={remotePage?.cacheStats?.rows} data-hazard-cache-bytes={remotePage?.cacheStats?.bytes} aria-busy={viewportLoading || undefined} aria-rowcount={continuous ? rowWindow.totalEntries + 1 : undefined} ref={searchTableRef} aria-label="Code architecture hazard analysis" className="table-fixed text-left text-sm" style={{ width: tablePixelWidth, minWidth: tablePixelWidth }}>
         <colgroup>
           {onDeleteRow && !readOnly && <col style={{ width: actionsColumnWidth, minWidth: actionsColumnWidth }} />}
@@ -673,14 +716,15 @@ export default function CodeArchitectureHazardSummaryTable({
               <FilterableHeaderCell
                 key={`${header}-${index}`}
                 label={header || `Column ${index + 1}`}
-                index={visibleIndex}
+                index={index}
                 className="border-b border-slate-200 bg-slate-50 px-3 py-2"
                 style={{
                   width: columnWidths[key] || defaultColumnWidths[String(index)] || 180,
                   minWidth: 120,
                 }}
                 filterState={filterState}
-                onResizeStart={handleColumnResizeStart}
+                onResizeStart={(event)=>handleColumnResizeStart(event,visibleIndex)}
+                columnDrag={columnDrag(index)}
               />
             ))}
           </tr>
@@ -714,7 +758,7 @@ export default function CodeArchitectureHazardSummaryTable({
           {rowWindow.bottom>0 && <tr aria-hidden="true"><td colSpan={tableColumnCount} style={{height:rowWindow.bottom,padding:0,border:0}} /></tr>}
         </tbody>
       </table>
-      {(continuous ? remotePage.total === 0 : contextFilteredRowItems.length === 0) && (
+      {!viewportLoading && (continuous ? remotePage.total === 0 : contextFilteredRowItems.length === 0) && (
         <div className="border-t border-slate-100 px-3 py-6 text-center text-sm text-slate-500">
           No hazard rows match the active column or operational-context filters.
         </div>

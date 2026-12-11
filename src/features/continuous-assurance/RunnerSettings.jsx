@@ -15,7 +15,7 @@ export function validateRunnerReport(report,job){
   return report;
 }
 export default function RunnerSettings({job,receive}){
-  const input=useRef(null);
+  const input=useRef(null),dialog=useRef(null);
   const [message,setMessage]=useState('');
   const valid=/^[a-f0-9]{40}$/.test(job.baselineSha);
   function download(){
@@ -27,7 +27,8 @@ export default function RunnerSettings({job,receive}){
     try{await receive(validateRunnerReport(JSON.parse(await file.text()),job));setMessage('Runner observation imported.');}
     catch(e){setMessage(e.message);}
   }
-  return <details className="rounded border p-3"><summary>Unattended monitoring</summary>
+  return <div className="as-runner-launch"><button type="button" onClick={()=>dialog.current?.showModal()}>Unattended monitoring</button>
+    <dialog ref={dialog} className="as-runner-dialog"><header><h3>Unattended monitoring</h3><button type="button" aria-label="Close unattended monitoring" onClick={()=>dialog.current?.close()}>Close</button></header>
     <p className="my-2">Download the job and run it on a machine with xHandle, Git, and an authenticated clone. The runner writes reports while the app is closed.</p>
     <code className="block break-all">node scripts/assurance/monitor.cjs assurance-job.json /path/to/clone /path/to/reports</code>
     <p>Schedule: {job.frequency==='nightly'?'Local midnight':job.frequency+' hours'} · {job.timeZone}</p>
@@ -36,5 +37,5 @@ export default function RunnerSettings({job,receive}){
     <input hidden ref={input} type="file" accept=".json" onChange={importFile}/>
     {valid&&<RunnerReportFolder job={job} receive={report=>receive(validateRunnerReport(report,job))}/>}
     {message&&<p role="status">{message}</p>}
-  </details>;
+  </dialog></div>;
 }

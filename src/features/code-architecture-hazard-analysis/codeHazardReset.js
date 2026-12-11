@@ -62,41 +62,53 @@ export async function clearCodeHazardAnalysis({ projectId, repoId, expectedRunId
         throw new Error('The saved analysis changed. Reopen the clear-analysis dialog.');
       }
       const ids = new Set(metadata.map(value => value.id));
+      // The payload is already durable. Preserve its immutable generation in
+      // place and move only discovery records into the recovery snapshot.
+      const previous = await tx.objectStore(SNAPSHOTS).get(id);
       let old = await tx.objectStore(ENTRIES).index('snapshotId').openCursor(id);
-      while (old) { await old.delete(); old = await old.continue(); }
-      const snapshot = { id, ...scope, createdAt: new Date().toISOString(), contexts, contextRepoId, reviewItems, resetScope, runCount: ids.size };
-      const expectedChunks = new Map(), copiedChunks = new Map();
-      // Copy unchanged storage records, one chunk at a time. Large analyses
-      // never need to be hydrated or JSON-stringified in the renderer to clear.
-      for (const name of [RUNS, META, CHECKPOINTS, HAZARD_CHUNKS, HAZARD_STAGING]) {
-        let cursor = await tx.objectStore(name).openCursor();
-        while (cursor) {
-          const value = cursor.value;
-          let selected = name === RUNS || name === META ? ids.has(value.id)
-            : name === CHECKPOINTS ? false : ids.has(value.runId);
-          if (name === CHECKPOINTS) { try { selected = matches(JSON.parse(value.scope), scope); } catch {} }
-          if (selected) {
-            if (name === RUNS && value.payload) {
-              const descriptor = validateHazardDescriptor(value);
-              expectedChunks.set(descriptor.generation, descriptor.count);
-            }
-            if (name === HAZARD_CHUNKS && expectedChunks.has(value.generation)) {
-              if (value.digest !== hazardChunkDigest(value.tokens)) throw new Error('A saved results chunk is damaged. No analysis was cleared.');
-              copiedChunks.set(value.generation, (copiedChunks.get(value.generation) || 0) + 1);
-            }
-            await tx.objectStore(ENTRIES).put({ id: JSON.stringify([id, name, cursor.primaryKey]), snapshotId: id, store: name, key: cursor.primaryKey, value });
-            await cursor.delete();
-          }
-          cursor = await cursor.continue();
+      while (old) {
+        if (previous?.format === 'references-v1' && old.value.store === RUNS && old.value.value.payload) {
+          const generation = old.value.value.payload.generation;
+          const live = await tx.objectStore(RUNS).get(old.value.key);
+          if (live?.payload?.generation !== generation) await tx.objectStore(HAZARD_CHUNKS).delete(IDBKeyRange.bound(generation + ':', generation + ':\uffff'));
         }
+        await old.delete(); old = await old.continue();
       }
-      for (const [generation, count] of expectedChunks) if (copiedChunks.get(generation) !== count) {
-        throw new Error('The saved analysis has missing chunks. A complete recovery snapshot could not be saved.');
+      const snapshot = { id, ...scope, format: 'references-v1', createdAt: new Date().toISOString(), contexts, contextRepoId, reviewItems, resetScope, runCount: ids.size };
+      const move = async (name, key, value) => {
+        await tx.objectStore(ENTRIES).put({ id: JSON.stringify([id, name, key]), snapshotId: id, store: name, key, value });
+        await tx.objectStore(name).delete(key);
+      };
+      for (const runId of ids) {
+        const root = await tx.objectStore(RUNS).get(runId);
+        if (!root) throw new Error('The saved analysis is missing. No analysis was cleared.');
+        if (root.payload) {
+          const descriptor = validateHazardDescriptor(root);
+          const count = await tx.objectStore(HAZARD_CHUNKS).count(IDBKeyRange.bound(descriptor.generation + ':', descriptor.generation + ':\uffff'));
+          if (count !== descriptor.count) throw new Error('The saved analysis has missing chunks. A complete recovery snapshot could not be saved.');
+        }
+        await move(RUNS, runId, root);
+        await move(META, runId, metadata.find(value => value.id === runId));
+      }
+      // Skip unrelated checkpoint payloads. The scope index identifies just
+      // the repositories being cleared, regardless of total workspace size.
+      const checkpointIndex = tx.objectStore(CHECKPOINTS).index('scope');
+      let key = await checkpointIndex.openKeyCursor(null, 'nextunique');
+      const scopes = [];
+      while (key) {
+        try { if (matches(JSON.parse(key.key), scope)) scopes.push(key.key); } catch {}
+        key = await key.continue();
+      }
+      for (const checkpointScope of scopes) {
+        let cursor = await checkpointIndex.openCursor(checkpointScope);
+        while (cursor) { await move(CHECKPOINTS, cursor.primaryKey, cursor.value); cursor = await cursor.continue(); }
       }
       await tx.objectStore(SNAPSHOTS).put(snapshot);
       await tx.done;
       revokeHazardSaveAttempts(scope);
-      await deleteWorkingSets(ids).catch(() => {});
+      // Disposable caches are revision-keyed and cannot resurrect a cleared run.
+      // Do not keep the dialog or cleanup lock waiting for their reclamation.
+      setTimeout(() => { deleteWorkingSets(ids).catch(() => {}); }, 0);
       notify(scope);
       return snapshot;
     } catch (error) { try { tx.abort(); } catch {} await tx.done.catch(() => {}); throw error; }
@@ -137,6 +149,11 @@ export async function restoreCodeHazardAnalysis(scope) {
           const descriptor = validateHazardDescriptor(root);
           const count = await tx.objectStore(HAZARD_CHUNKS).count(IDBKeyRange.bound(descriptor.generation + ':', descriptor.generation + ':\uffff'));
           if (count !== descriptor.count) throw new Error('The recovery snapshot has missing chunks; no changes were restored.');
+          let page = await tx.objectStore(HAZARD_CHUNKS).openCursor(IDBKeyRange.bound(descriptor.generation + ':', descriptor.generation + ':\uffff'));
+          while (page) {
+            if (page.value.digest !== hazardChunkDigest(page.value.tokens)) throw new Error('The recovery snapshot has a damaged chunk; no changes were restored.');
+            page = await page.continue();
+          }
         }
       }
       snapshot.restoredRevisions = Object.fromEntries(restored.map(run => [run.id, run.storageRevision]));

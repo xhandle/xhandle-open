@@ -106,6 +106,11 @@ export default forwardRef(function BoundedArchitectureDiagram({Canvas, rows = EM
       </header>
       <div className="architecture-explorer__canvas">
         {scene && scene.rows.length > 0 ? <Canvas {...props} ref={canvas} key={`${selection.scope}:${scene.page}`} rows={scene.rows} height="100%"
+          // Each read-only page needs its own initial layout, even after the
+          // parent's clean request has been consumed. Recompute these generated
+          // layouts so older cached seed positions cannot keep cards overlapping.
+          cleanOnceKey={props.cleanOnceKey || `initial-bounded:${selection.scope}:${scene.page}`}
+          preserveLayoutOnMount={false}
           storageKey={`${props.storageKey || 'diagram'}:bounded-v1:${selection.scope}:${scene.page}`} reviewMode allowLayoutChanges={false} onUpdateRows={undefined} scopeSearchOwned />
           : <div role="status" className="architecture-explorer__empty">{scene ? 'No relationships in this CSCI.' : 'Opening diagram…'}</div>}
       </div>

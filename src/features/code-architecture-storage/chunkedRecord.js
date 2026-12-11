@@ -379,10 +379,27 @@ export async function writeRecord(db, store, key, value, options) {
 }
 
 // Build an array manifest from bounded batches using the same page format as stageRecord.
-export async function stageArrayBatches(db, store, key, batches, {signal} = {}) {
+export async function stageArrayBatches(db, store, key, batches, {signal, reuseDescriptors = false} = {}) {
   let roots = [];
   for await (const rows of batches) {
-    if (rows.length) roots.push((await stageRecord(db,store,key,rows,{signal})).root);
+    if (!reuseDescriptors) {
+      if (rows.length) roots.push((await stageRecord(db,store,key,rows,{signal})).root);
+      continue;
+    }
+    // Existing immutable rows retain their content-addressed references. Only
+    // changed rows are encoded; the new manifest is still published atomically.
+    for(let offset=0;offset<rows.length;offset+=PAGE) {
+      const entries=[];
+      for(const row of rows.slice(offset,offset+PAGE)) {
+        aborted(signal);
+        if(isChunkedRecord(row))entries.push({ref:row.root});
+        else if(fitsInline(row)>=0)entries.push({value:row});
+        else entries.push({ref:(await stageRecord(db,store,key,row,{signal})).root});
+      }
+      const text=JSON.stringify(['array',entries]),ref=key+PART+await digest(text);
+      await putRawRecord(db,store,ref,text);roots.push(ref);
+      await pause();
+    }
   }
   if (!roots.length) return stageRecord(db,store,key,[],{signal});
   while (roots.length > 1) {
@@ -465,4 +482,24 @@ export async function hydrateRecordSelection(db, store, values, options = {}) {
     await reader.tick();
   }
   return result;
+}
+
+// Scan metadata in bounded batches without decoding unrelated source evidence.
+export async function* iterateRecordFields(db, store, value, names, options = {}) {
+  let batch=[];
+  for await(const descriptor of iterateRecordArrayDescriptors(db,store,value,options)) {
+    batch.push(descriptor);
+    if(batch.length===128){yield await readRecordFieldsBatch(db,store,batch,names,options);batch=[];}
+  }
+  if(batch.length)yield await readRecordFieldsBatch(db,store,batch,names,options);
+}
+
+
+export async function* iterateRecordDescriptorBatches(db, store, value, options = {}) {
+  let batch=[];
+  for await(const descriptor of iterateRecordArrayDescriptors(db,store,value,options)) {
+    batch.push(descriptor);
+    if(batch.length===128){yield batch;batch=[];}
+  }
+  if(batch.length)yield batch;
 }

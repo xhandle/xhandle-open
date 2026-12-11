@@ -3,7 +3,7 @@ import {indexSavedEndpoints, endpointKey} from './savedEndpointIdentity';
 import {assessScopedFileImpact} from './scopedFileImpact';
 import {assertManualReviewOrder,assertCommitFile} from './manualReviewQueue';
 import {openCbaIndexedDB, readLatestArchitectureCheckpoint, recoverArchitecturePublication, readPublishedArchitectureState, XHANDLE_IDB_CBA_STORE as STORE} from '../code-architecture-assurance/codeArchitectureStorage';
-import {iterateRecordArray, putRawRecord, rawRecord, stageArrayBatches, stageRecord, hydrateRecord,transactionDone} from '../code-architecture-storage/chunkedRecord';
+import {iterateRecordArray, iterateRecordFields, iterateRecordDescriptorBatches, readRecordFieldsBatch, putRawRecord, rawRecord, stageArrayBatches, stageRecord, hydrateRecord,transactionDone} from '../code-architecture-storage/chunkedRecord';
 import {completeSupportedRelationships, pythonRelationshipInventory, comparisonId} from '../code-architecture-context/codeRelationshipEvidence';
 import {decompositionRowsAllowed} from '../code-architecture-context/functionalDecompositionScope';
 import {digestText,readGitHubSnapshotFile} from '../code-architecture-context/codeSourceAcquisition';
@@ -41,13 +41,12 @@ export async function fileReviewStatuses(scope,observation,rows,signal) {
 export const supportsScopedFile = path => /\.(?:mjs|cjs|js|jsx|ts|tsx|py|c|cc|cp|cpp|cxx|h|hpp|hxx|hh|ipp|inl|tpp)$/i.test(path);
 const identityOf = row => row.canonicalRelationshipId || JSON.stringify([row.fromFile,row.from,row.toFile,row.to,row.action]);
 
-export async function analyzeWithProvider({scope,repo,change,observation,signal,onProgress,baseRows}) {
-  const storageKey=scope+':assurance:analysis:'+JSON.stringify([observation.targetSha,change.path]);
+export async function scopedProviderContext({scope,repo,change,signal,baseRows}) {
   const db=await openCbaIndexedDB();
   const neighbors=new Set(),explicitAllocations=new Map();
   let approvedAssessment=null;
   try {
-    for await(const batch of iterateRecordArray(db,STORE,baseRows,{signal})){
+    for await(const batch of iterateRecordFields(db,STORE,baseRows,['fromFile','toFile','from','to','action','fromDetails','controlActionDetails','toDetails','fromArchitecture','toArchitecture','lineage'],{signal})){
       for(const row of batch){
         if(row.lineage?.status==='historical')continue;
         if([row.fromFile,row.toFile].some(path=>path && (path===change.path || path===change.previousPath))){
@@ -67,10 +66,19 @@ export async function analyzeWithProvider({scope,repo,change,observation,signal,
   const context=repo.analysisContext || {text:'',files:[]};
   const analysisContext={...context,text:[context.text,neighbors.size && 'Saved boundary relationships (verify against the pinned source):',
     ...neighbors].filter(Boolean).join('\n')};
+  return {analysisContext,explicitAllocations:[...explicitAllocations],approvedAssessment};
+}
+
+export async function analyzeWithProvider({scope,repo,change,observation,signal,onProgress,baseRows,preparedContext}) {
+  const context=repo.analysisContext || {text:'',files:[]};
+  const {analysisContext,explicitAllocations,approvedAssessment}=preparedContext || await scopedProviderContext({scope,repo,change,signal,baseRows});
+  // A different saved boundary must never reuse a publication from an older context.
+  const contextKey=await digestText(JSON.stringify({analysisContext,explicitAllocations,approvedAssessment}));
+  const storageKey=scope+':assurance:analysis:'+JSON.stringify([observation.targetSha,change.path,contextKey]);
   let assessment=null;
   if(!supportsScopedFile(change.path)){
     onProgress?.({message:'Assessing file impact before source extraction…'});
-    const assessed=await assessScopedFileImpact({repo,change,observation,signal,context:analysisContext,referenced:neighbors.size>0,approvedAssessment});
+    const assessed=await assessScopedFileImpact({repo,change,observation,signal,context:analysisContext,referenced:analysisContext.text.includes('Saved boundary relationships (verify against the pinned source):'),approvedAssessment});
     assessment=assessed.evidence;
     if(assessed.decision==='no-impact'){
       const manifestKey=storageKey+':impact-assessment';
@@ -80,13 +88,20 @@ export async function analyzeWithProvider({scope,repo,change,observation,signal,
     }
   }
   const {generateFunctionalDecompositionFromGitHub}=await import('../../components/generateFunctionalDecompositionFromGitHub');
-  const checkpoint=await readLatestArchitectureCheckpoint(storageKey);
+  let checkpoint=await readLatestArchitectureCheckpoint(storageKey);
+  if(!checkpoint){
+    const legacyKey=scope+':assurance:analysis:'+JSON.stringify([observation.targetSha,change.path]);
+    const legacy=await readLatestArchitectureCheckpoint(legacyKey);
+    // The extraction engine verifies the full input/provider fingerprint on
+    // resume. Never directly reuse an unkeyed legacy finished publication.
+    if(legacy && !legacy.publicationReady)checkpoint=legacy;
+  }
   let result;
   try{
     result=checkpoint?.publicationReady
       ? {...await recoverArchitecturePublication(storageKey,checkpoint.key,signal,{summaryOnly:true}),rows:(await readPublishedArchitectureState(storageKey,{signal})).rows}
       : await generateFunctionalDecompositionFromGitHub(()=>{},()=>{},[change.path],{
-    storageKey,analysisContext,explicitAllocations:[...explicitAllocations],repositoryContextCache:{scope,context},repoConfig:{...repo,branch:observation.targetSha},preselectedPaths:[change.path],signal,onProgress,resumeCheckpointKey:checkpoint?.key
+    storageKey,analysisContext,explicitAllocations,repositoryContextCache:{scope,context},repoConfig:{...repo,branch:observation.targetSha},preselectedPaths:[change.path],signal,onProgress,resumeCheckpointKey:checkpoint?.key
   });
   }catch(cause){
     if(cause.code!=='SOURCE_ANALYSIS_INCOMPLETE')throw cause;
@@ -188,9 +203,16 @@ export async function stageSourceChange({scope,repo,observation,change,signal,pr
     if (operations.length === 50) await flush();
   }
   async function* transform() {
-    for await (const batch of iterateRecordArray(db,STORE,baseline.current.rows,{signal})) {
+    for await (const descriptors of iterateRecordDescriptorBatches(db,STORE,baseline.current.rows,{signal})) {
+      const metadata=await readRecordFieldsBatch(db,STORE,descriptors,['rowRef','fromFile','toFile','lineage'],{signal});
+      const batch=descriptors.slice();
       for (let i=0; i<batch.length; i++) {
-        const row=batch[i];
+        let row=metadata[i];
+        const owned=paths.has(row.fromFile), referenced=paths.has(row.toFile);
+        const changesHistorical=change.impacted && owned && row.lineage?.status==='historical';
+        const changesActive=row.lineage?.status!=='historical' && !noImpact &&
+          (owned || (referenced && (change.kind==='deleted' || sourceChanged)));
+        if(changesHistorical || changesActive)row=await hydrateRecord(db,STORE,descriptors[i],{signal});
         maxRef=Math.max(maxRef, Number(row.rowRef)||0);
         if(row.fromFile && row.lineage?.impactedAtCommit===targetSha && row.lineage?.impactAssessedAtCommit!==targetSha)pendingCallers.add(row.fromFile);
         if(change.kind==='deleted' && row.fromFile && !paths.has(row.fromFile) && paths.has(row.toFile))pendingCallers.add(row.fromFile);
@@ -273,13 +295,14 @@ export async function stageSourceChange({scope,repo,observation,change,signal,pr
     await flush();
   }
   try {
+    onProgress?.({message:'Reconciling saved endpoint identities…'});
     ({nodes, aliases:endpointIdentityAliases} = await indexSavedEndpoints(
-      () => iterateRecordArray(db,STORE,baseline.current.rows,{signal}), neededEndpoints));
+      () => iterateRecordFields(db,STORE,baseline.current.rows,['fromFile','toFile','from','to','fromFunction','toFunction','fromNodeId','toNodeId','traceId','lineage','classificationPolicyVersion','relationshipEvidence'],{signal}), neededEndpoints));
   if (!noImpact && provider && change.impacted) {
     sourceChanged = semanticChanges.length > 0;
     const remaining = new Set(incoming.keys());
     const fields = ['from','to','action','fromDetails','toDetails','controlActionDetails','architecture','fromArchitecture','toArchitecture'];
-    for await (const batch of iterateRecordArray(db,STORE,baseline.current.rows,{signal})) {
+    for await (const batch of iterateRecordFields(db,STORE,baseline.current.rows,['lineage','canonicalRelationshipId','fromFile','toFile','from','to','action','fromDetails','toDetails','controlActionDetails','architecture','fromArchitecture','toArchitecture'],{signal})) {
       for (const row of batch) {
         if (row.lineage?.status === 'historical' || row.fromFile !== change.path) continue;
         const identity = identityOf(row), fresh = incoming.get(identity);
@@ -289,9 +312,10 @@ export async function stageSourceChange({scope,repo,observation,change,signal,pr
     }
     if (remaining.size) sourceChanged = true;
   }
+    onProgress?.({message:'Saving the reviewed architecture changes…'});
     let rows;
     if(noImpact && baseline.current.rows?.root){for await(const batch of transform()) { void batch; } rows=baseline.current.rows;}
-    else rows=await stageArrayBatches(db,STORE,scope,transform(),{signal});
+    else rows=await stageArrayBatches(db,STORE,scope,transform(),{signal,reuseDescriptors:true});
     if (signal?.aborted) throw new DOMException('Cancelled','AbortError');
     const metadata=baseline.current.metadata || {};
     const previous=metadata.assuranceUpdate;

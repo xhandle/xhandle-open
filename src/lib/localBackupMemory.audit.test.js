@@ -16,7 +16,7 @@ beforeEach(()=>{
  }
 });
 afterEach(()=>{for(const [target,type,fn] of listeners)target.removeEventListener(type,fn);jest.restoreAllMocks();delete document.visibilityState;delete window.showDirectoryPicker;});
-const flush=async()=>{for(let i=0;i<12;i++)await Promise.resolve();};
+const flush=async()=>{for(let i=0;i<80;i++)await Promise.resolve();};
 test('hiding dirty workspace with backups disabled/no folder performs no database reads',async()=>{
  localStorage.setItem('xhandle.backup.settings.v1',JSON.stringify({autoBackupEnabled:false}));
  await service.initializeLocalBackupRuntime();
@@ -37,10 +37,10 @@ test('manual folder backup checks destination before reading any workspace store
 });
 test('overlapping backups share one snapshot and close failed snapshot connections',async()=>{
  window.showDirectoryPicker=jest.fn();
- const handle={queryPermission:jest.fn().mockResolvedValue('granted')};
+ const handle={queryPermission:jest.fn().mockResolvedValue('granted'),getFileHandle:async()=>({createWritable:async()=>({write:async()=>{},abort:async()=>{},close:async()=>{}})})};
  let rejectRead;const read=jest.fn(()=>new Promise((resolve,reject)=>{rejectRead=reject;}));
  const close=jest.fn();
- openDB.mockImplementation(name=>Promise.resolve(name==='xHandleBackupConfig'?{get:async()=>handle,close:jest.fn()}:{objectStoreNames:{contains:()=>true},transaction:()=>({objectStore:()=>({getAll:read})}),close}));
+ openDB.mockImplementation(name=>Promise.resolve(name==='xHandleBackupConfig'?{get:async()=>handle,close:jest.fn()}:{objectStoreNames:{contains:()=>true},transaction:()=>({objectStore:()=>({getAll:read,getAllKeys:async()=>[],indexNames:[],keyPath:null})}),close}));
  const first=service.backupNow({silentIfUnavailable:true});const second=service.backupNow({silentIfUnavailable:true});
  expect(second).toBe(first);await flush();expect(read).toHaveBeenCalledTimes(1);
  await expect(service.backupNow({mode:'download'})).rejects.toThrow('already running');
@@ -55,4 +55,28 @@ test('startup does not open or parse the backup file just to show folder status'
  await service.initializeLocalBackupRuntime();
  expect(service.getLocalBackupState().folderConfigured).toBe(true);
  expect(handle.getFileHandle).not.toHaveBeenCalled();expect(close).toHaveBeenCalled();
+});
+
+test('active assurance work defers automatic backup and manual backup remains available',async()=>{
+ const {deferAutomaticBackups}=require('./localBackupEvents');
+ const release=deferAutomaticBackups();
+ await service.backupNow({source:'auto:change',silentIfUnavailable:true});
+ expect(openDB).not.toHaveBeenCalled();
+ expect(service.getLocalBackupState().pendingChanges).toBe(true);
+ release();release();
+ expect(require('./localBackupEvents').automaticBackupDeferred()).toBe(false);
+});
+test('a changing workspace aborts the streamed files instead of publishing a mixed backup',async()=>{
+ window.showDirectoryPicker=jest.fn();
+ localStorage.setItem('xhandle.backup.settings.v1',JSON.stringify({autoBackupEnabled:false}));
+ const abort=jest.fn(),close=jest.fn();let changed=false;
+ const handle={queryPermission:async()=> 'granted',getFileHandle:async()=>({createWritable:async()=>({
+  write:async()=>{if(!changed){changed=true;window.dispatchEvent(new CustomEvent('xhandle:data-changed'));}},abort,close,
+ })})};
+ openDB.mockImplementation(name=>Promise.resolve(name==='xHandleBackupConfig'?{get:async()=>handle,close:jest.fn()}:{version:1,objectStoreNames:{contains:()=>false},close:jest.fn()}));
+ await service.initializeLocalBackupRuntime();
+ let now=Date.now();jest.spyOn(Date,'now').mockImplementation(()=>now+=1000);
+ await expect(service.backupNow()).rejects.toThrow('Workspace changed during backup');
+ expect(abort).toHaveBeenCalledTimes(2);expect(close).not.toHaveBeenCalled();
+ expect(service.getLocalBackupState().pendingChanges).toBe(true);
 });

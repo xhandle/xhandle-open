@@ -137,6 +137,7 @@ export function FilterableHeaderCell({
   style,
   filterState,
   onResizeStart,
+  columnDrag,
 }) {
   const {
     filters,
@@ -159,15 +160,19 @@ export function FilterableHeaderCell({
   const options = isOpen ? getOptions(index, search) : [];
 
   return (
-    <th className={`relative ${className}`} style={style}>
+    <th className={`relative ${className}`} style={style} onDragOver={columnDrag?.onDragOver} onDrop={columnDrag?.onDrop}>
       <div ref={(el) => { filterRefs.current[index] = el; }} className="relative">
         <button
           type="button"
+          draggable={Boolean(columnDrag)}
+          onDragStart={columnDrag?.onDragStart}
+          onDragEnd={columnDrag?.onDragEnd}
           onClick={() => setOpenIndex(isOpen ? null : index)}
           className={`flex w-full items-start justify-between gap-2 rounded-md border px-2 py-1.5 text-left text-xs font-semibold ${
             selectedValues.length ? "border-blue-500 bg-white text-blue-700" : "border-slate-200 bg-white/70 text-slate-700"
           }`}
           title={`Filter ${label || `Column ${index + 1}`}`}
+          aria-description={columnDrag ? "Drag to rearrange columns" : undefined}
         >
           <span className="min-w-0 whitespace-normal break-words">{label || `Column ${index + 1}`}</span>
           <span className="inline-flex shrink-0 items-center gap-1 pt-0.5">

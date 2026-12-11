@@ -22,7 +22,7 @@ export default function OrdinalHazardPanel(props){
  const revision=run[ORDINAL_HAZARD].revision,context=props.selectedOperationalContextId || 'all';
  const key=JSON.stringify([run.id,revision,run.validatedAssessments,search,filters,sort,direction,context,attempt]);
  useEffect(()=>{
-  const controller=new AbortController();setBusy(true);setError('');setPage(null);setQuery(null);setOffset(0);
+  const controller=new AbortController();setBusy(true);setError('');setQuery(null);setOffset(0);
   let store;
   const timer=setTimeout(async()=>{try{store=await openBoundedHazardStore();const result=await store.prepareQuery(run.id,{search,filters,sort,direction,context,signal:controller.signal,onProgress:setProgress});if(!controller.signal.aborted)setQuery(result);}catch(e){if(!controller.signal.aborted)setError(e.message);}finally{store?.close();if(!controller.signal.aborted)setBusy(false);}},150);
   return()=>{controller.abort();clearTimeout(timer);};
@@ -35,7 +35,8 @@ export default function OrdinalHazardPanel(props){
  useEffect(()=>{if(props.highlightedRowIndex==null)return;setSearch('');setFilters({});setSort('');setDirection('asc');if(context!=='all')props.onSelectedOperationalContextChange?.('all');},[props.highlightedRowIndex,props.forceSummaryOpenKey]); // eslint-disable-line react-hooks/exhaustive-deps
  useEffect(()=>{if(query?.direct && props.highlightedRowIndex!=null)setOffset(Math.floor(props.highlightedRowIndex/256)*256);},[query,props.highlightedRowIndex,props.forceSummaryOpenKey]);
  const visiblePage=page?.query===query && page?.offset===offset?page:null;
- const headers=visiblePage?.headers || query?.headers || [];
+ // Keep the table schema mounted while a new filter query loads.
+ const headers=visiblePage?.headers || query?.headers || page?.headers || run.headers || [];
  const rows=useMemo(()=>visiblePage?.rows.map(row=>headers.map(header=>row.cells[header]??'')) || [],[visiblePage,headers]);
  const optionAbort=useRef(null),[optionsRequest,setOptionsRequest]=useState(null),optionsSourceKey=`${run.id}:${revision}`;
  const cancelOptions=React.useCallback(()=>{optionAbort.current?.abort();},[]);
@@ -45,9 +46,9 @@ export default function OrdinalHazardPanel(props){
  const exportCsv=async()=>{if(!query)return;setBusy(true);setError('');const finish=beginArtifactStorageWork(run.projectId,run.repoId);let store,sink;
   try{store=await openBoundedHazardStore();sink=await createCompressedDiskArchiveSink('hazard-assessments.csv.gz');await sink.write('\uFEFF'+encode(query.headers));for(let start=0;start<query.count;start+=256){const batch=await store.queryPage(query,start);for(const row of batch.rows)await sink.write(encode(query.headers.map(header=>row.cells[header]??'')));}const file=await sink.finish();const anchor=document.createElement('a');anchor.href=file.url;anchor.download=file.name;anchor.click();}catch(e){await sink?.abort().catch(()=>{});setError(e.message);}finally{store?.close();finish();setBusy(false);}
  };
- const copy=async columns=>{try{if(query.count>256)throw Error('Use streaming export for more than one page of matching rows.');await navigator.clipboard.writeText([columns.map(i=>headers[i]).join('\t'),...rows.map(row=>columns.map(i=>String(row[i]??'')).join('\t'))].join('\n'));}catch(e){setError(e.message);}};
- const remotePage={total:query?.count || 0,unfilteredTotal:run.validatedAssessments,rowIndices:visiblePage?.rowIndices || [],filters:Object.fromEntries(Object.entries(filters).map(([name,values])=>[headers.indexOf(name),values])),setFilter:(column,values)=>setFilters(old=>{const next={...old};if(values.length)next[headers[column]]=values;else delete next[headers[column]];return next;}),clearFilters:()=>{setFilters({});setSearch('');},options,optionsLoading,optionsTruncated,requestOptions,cancelOptions,optionsRequest,optionsSourceKey,copy};
- return <FunctionalDiagramWorkspace showControls={false} viewMode={props.splitView && props.diagram?'split':'table'} diagram={props.splitView?props.diagram:null} tableLabel="Code architecture hazard analysis table" onDiagramResize={()=>window.dispatchEvent(new Event('resize'))} table={
+ const copy=async columns=>{try{if(!query || !visiblePage)throw Error('Wait for the matching rows to finish loading.');if(query.count>256)throw Error('Use streaming export for more than one page of matching rows.');await navigator.clipboard.writeText([columns.map(i=>headers[i]).join('\t'),...rows.map(row=>columns.map(i=>String(row[i]??'')).join('\t'))].join('\n'));}catch(e){setError(e.message);}};
+ const remotePage={loading:!visiblePage,total:query?.count || 0,unfilteredTotal:run.validatedAssessments,rowIndices:visiblePage?.rowIndices || [],filters:Object.fromEntries(Object.entries(filters).map(([name,values])=>[headers.indexOf(name),values])),setFilter:(column,values)=>setFilters(old=>{const next={...old};if(values.length)next[headers[column]]=values;else delete next[headers[column]];return next;}),clearFilters:()=>{setFilters({});setSearch('');},options,optionsLoading,optionsTruncated,requestOptions,cancelOptions,optionsRequest,optionsSourceKey,copy};
+ return <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden"><FunctionalDiagramWorkspace showControls={false} viewMode={props.splitView && props.diagram?'split':'table'} diagram={props.splitView?props.diagram:null} tableLabel="Code architecture hazard analysis table" onDiagramResize={()=>window.dispatchEvent(new Event('resize'))} table={
  <section className="flex h-full min-h-0 min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white" aria-label="Saved paged STPA results" data-run-id={run.id}>
   <ProjectTabSideToolbar label="Code Architecture Hazard Analysis tools" collapsed={collapsed} onCollapsedChange={props.onToolbarCollapsedChange} className="h-full rounded-none border-0 border-r border-slate-200">
    <ProjectTabToolbarSection title="Analysis setup" collapsed={collapsed}>
@@ -92,12 +93,12 @@ export default function OrdinalHazardPanel(props){
   {busy && <p role="status">Loading saved rows{progress?` (${progress.completed} / ${progress.total})`:''}…</p>}
   {error && <p role="alert">{error} <button className={controlClass} onClick={()=>setAttempt(old=>old+1)}>Retry rows</button></p>}
   {visiblePage?.rows.some(row=>row.analystBasisChanged) && <p role="alert">This page includes preserved analyst values from earlier source inputs. Review their assumptions against the current source.</p>}
-  {visiblePage && showResults && <CodeArchitectureHazardSummaryTable collapseAllRequest={collapseAllRequest} summarySheet={[headers,...rows]} highlightedRowIndex={props.highlightedRowIndex} focusRequestKey={props.forceSummaryOpenKey} remotePage={remotePage} hazardMethod="STPA-Textbook" className="min-h-0 flex-1" showReview={false} onOpenArchitectureTarget={props.onOpenArchitectureTarget} functionalTraceIds={new Set(visiblePage.rows.map(row=>row.cells['Trace ID']))} onCollaboratorSelectionChange={props.onCollaboratorSelectionChange} selectedOperationalContextId={context} storageKey={`ordinal-hazard:${run.id}`} />}
+  {headers.length>0 && showResults && <CodeArchitectureHazardSummaryTable collapseAllRequest={collapseAllRequest} summarySheet={[headers,...rows]} highlightedRowIndex={props.highlightedRowIndex} focusRequestKey={props.forceSummaryOpenKey} remotePage={remotePage} hazardMethod="STPA-Textbook" className="min-h-0 flex-1" showReview={false} onOpenArchitectureTarget={props.onOpenArchitectureTarget} functionalTraceIds={new Set((visiblePage?.rows || []).map(row=>row.cells['Trace ID']))} onCollaboratorSelectionChange={props.onCollaboratorSelectionChange} selectedOperationalContextId={context} storageKey={`ordinal-hazard:${run.id}`} />}
   {!props.reviewMode && <div className="flex flex-wrap items-center gap-2 border-t p-3">
    <select className={controlClass} aria-label="Assessment to edit" value={editOrdinal} onChange={e=>{setEditOrdinal(e.target.value);setValue(visiblePage?.rows[visiblePage.rowIndices.indexOf(Number(e.target.value))]?.cells[field] || '');}}><option value="">Select assessment to edit</option>{visiblePage?.rows.map((row,index)=><option key={row.id} value={visiblePage.rowIndices[index]}>{row.id}</option>)}</select>
    <select className={controlClass} aria-label="Assessment field" value={field} onChange={e=>{setField(e.target.value);setValue(visiblePage?.rows[visiblePage.rowIndices.indexOf(Number(editOrdinal))]?.cells[e.target.value] || '');}}>{fields.map(item=><option key={item}>{item}</option>)}</select>
    {editOrdinal!=='' && <><textarea className={controlClass} aria-label="Analyst value" value={value} onChange={e=>setValue(e.target.value)}/><button className={controlClass} disabled={busy || !visiblePage} onClick={save}>Save analyst edit</button></>}
   </div>}
  </div>
- </section>}/>;
+ </section>}/></div>;
 }

@@ -31,3 +31,35 @@ test('an unconnected third identity is not absorbed by a proven pair',async()=>{
   expect(result.aliases).toEqual([]);
   expect(result.nodes.get(endpointKey(self(),'from'))).toBe(null);
 });
+
+const legacyCall = overrides => ({fromFile:'src/client.js',from:'send',fromNodeId:'caller',
+  toFile:'src/helper.js',to:'helper',toNodeId:'legacy-target',traceId:'incremental-trace',classificationPolicyVersion:3,
+  lineage:{status:'current',observedAtCommit:'a'.repeat(40)},...overrides});
+
+test('legacy cross-file targets join an established identity without rewriting saved rows', async()=>{
+  const rows=[self({to:'other',toNodeId:'other'}),legacyCall()],before=JSON.stringify(rows);
+  const result=await index(rows);
+  expect(result.nodes.get(endpointKey(self(),'from'))).not.toBeNull();
+  expect(result.aliases[0]).toMatchObject({reason:'saved-cross-file-update',nodeIds:['legacy-target','source-id']});
+  expect(JSON.stringify(rows)).toBe(before);
+  expect((await index([...rows].reverse())).aliases[0].canonicalNodeId).toBe(result.aliases[0].canonicalNodeId);
+});
+
+test('cross-file recovery composes with self-reference aliases and supports target-only endpoints',async()=>{
+  expect((await index([self(),legacyCall()])).aliases[0].nodeIds).toEqual(['legacy-target','source-id','target-id']);
+  const result=await index([legacyCall(),legacyCall({toNodeId:'another-target',traceId:'second-trace'})]);
+  expect(result.aliases[0].nodeIds).toEqual(['another-target','legacy-target']);
+});
+
+test.each([
+  {lineage:{observedAtCommit:'invalid'}}, {traceId:null}, {classificationPolicyVersion:2},
+  {fromFile:'src/helper.js'}, {relationshipEvidence:{to:'different.scope.helper'}},
+])('legacy recovery rejects missing provenance or conflicting semantic identity: %j',async overrides=>{
+  expect((await index([self({to:'other',toNodeId:'other'}),legacyCall(overrides)])).nodes.get(endpointKey(self(),'from'))).toBeNull();
+});
+
+test('legacy recovery rejects a reused ID and multiple unexplained anchors',async()=>{
+  for(const extra of [self({from:'different',fromNodeId:'legacy-target'}),self({to:'other',fromNodeId:'unexplained',toNodeId:'other'})]) {
+    expect((await index([self({to:'other',toNodeId:'other'}),legacyCall(),extra])).nodes.get(endpointKey(self(),'from'))).toBeNull();
+  }
+});

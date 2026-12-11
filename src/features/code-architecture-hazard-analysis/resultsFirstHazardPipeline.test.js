@@ -6,6 +6,18 @@ const sources=n=>Array.from({length:n},(_,i)=>({id:`HA-${i+1}`,action:'Apply tor
 const rows=p=>JSON.parse(p.split('\nRows: ')[1]);
 const compact=(method,id)=>Object.fromEntries(['id','assessedAction',...COMMON_FIELDS,...ASSESSMENT_FIELDS[method]].map(field=>[field,answer(method,id)[field]]));
 const cache=()=>{const data=new Map();return {read:async k=>data.get(JSON.stringify(k)),write:async(k,v)=>data.set(JSON.stringify(k),v)};};
+test('strict source-conformance corrections also split output-limited batches',async()=>{
+ const sizes=[];
+ const request=async prompt=>{
+  if(prompt.includes('\nAssessments: '))return JSON.parse(prompt.split('\nAssessments: ')[1]).map(({source,assessment})=>({id:source.id,issues:assessment.uca==='Corrected synthetic claim'?[]:['Correct synthetic contradiction.']}));
+  const batch=rows(prompt),correction=batch.some(row=>row.corrections?.sourceConsistencyIssues);
+  if(correction){sizes.push(batch.length);if(batch.length>1)throw Object.assign(new Error('Synthetic limit'),{name:'TruncatedResponseError'});}
+  return batch.map(({id})=>({...compact('STPA',id),...(correction?{uca:'Corrected synthetic claim'}:{})}));
+ };
+ const result=await generateFastHazards({method:'STPA',sources:sources(4),context:{sourceBehaviorEvidence:[{fact:'Synthetic source contract.'}]},checkpoint:cache(),request,onDiagnostic:()=>{},onMetrics:()=>{}});
+ expect(sizes.some(size=>size>1)).toBe(true);
+ expect(result.every(row=>row.uca==='Corrected synthetic claim')).toBe(true);
+});
 test.each(['STPA','HARA','FHA'])('%s active path accepts actual table fields without narrative review or regeneration',async method=>{
  const request=jest.fn(async p=>rows(p).map(({id})=>compact(method,id))),reviewRequest=jest.fn(),applicabilityRequest=jest.fn();
  const result=await generateFastHazards({method,sources:sources(24),context:{organizationProfile:'Customer profile'},request,reviewRequest,applicabilityRequest});
