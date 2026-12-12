@@ -42,3 +42,40 @@
 .architecture-explorer__canvas-footer span { display:flex; align-items:center; gap:6px; }
 @media (max-width:760px) { .architecture-explorer__overview { padding:18px; } .architecture-explorer__heading { align-items:flex-start; flex-wrap:wrap; margin-bottom:24px; } .architecture-explorer__toolbar { flex-wrap:wrap; } .architecture-explorer__toolbar-actions { width:100%; justify-content:space-between; } .architecture-explorer__hint { margin-left:0; } }
 @media (prefers-reduced-motion:reduce) { .architecture-explorer__card { transition:none; } }
+
+.csci-overview-views { display:flex; gap:4px; margin-bottom:16px; flex-wrap:wrap; }
+.csci-overview-views button { padding:7px 14px; border:1px solid var(--border); border-radius:7px; background:var(--card); color:var(--text); }
+.csci-overview-views button[aria-pressed="true"] { background:var(--selected); border-color:var(--focus); }
+.csci-overview-table-wrap { overflow-x:auto; }
+.csci-overview-table { width:100%; border-collapse:collapse; font-size:13px; text-align:left; }
+.csci-overview-table th,.csci-overview-table td { padding:12px; border-bottom:1px solid var(--border); vertical-align:top; }
+.csci-overview-table td:nth-child(3) { min-width:220px; max-width:480px; overflow-wrap:anywhere; }
+.csci-overview-table th button,.csci-interface-list button { color:var(--link); text-align:left; text-decoration:underline; text-underline-offset:3px; }
+.csci-overview-note { color:var(--muted); font-size:12px; margin:10px 0; }
+/* Keep the diagram and its controls inside the available panel. */
+.architecture-explorer--compact { min-height:0; }
+.architecture-explorer--compact .architecture-explorer__overview { flex:1; min-height:0; padding:8px; overflow:hidden; display:grid; grid-template-columns:auto minmax(0,1fr); grid-template-rows:auto minmax(0,1fr); gap:8px 16px; }
+.architecture-explorer--compact .csci-overview-views { margin:0; align-items:center; }
+.architecture-explorer--compact .csci-overview-views button { padding:5px 10px; font-size:12px; }
+.architecture-explorer--compact .architecture-explorer__section-heading { margin:0; justify-content:flex-end; }
+.csci-overview-graph { grid-column:1 / -1; min-width:0; min-height:0; height:100%; overflow:hidden; }
+.architecture-explorer--compact .architecture-explorer__overview-footer { grid-column:1 / -1; margin:0; padding:0; border:0; }
+.architecture-explorer--compact .architecture-explorer__overview-footer:empty { display:none; }
+.csci-overview-boundary { grid-column:1 / -1; font-size:11px; color:var(--muted); }
+.architecture-explorer--diagram .architecture-explorer__overview:has(.csci-overview-boundary) { grid-template-rows:auto auto minmax(0,1fr); }
+@media(max-width:760px) { .architecture-explorer--compact .architecture-explorer__section-heading>span { display:none; } }
+
+.architecture-explorer--table .csci-overview-table-wrap { grid-column:1 / -1; min-height:0; min-width:0; overflow:auto; overscroll-behavior:contain; }
+.architecture-explorer--table .csci-overview-table { border-collapse:separate; border-spacing:0; font-size:12px; }
+.architecture-explorer--table .csci-overview-table th,.architecture-explorer--table .csci-overview-table td { padding:8px 10px; }
+.architecture-explorer--table .csci-overview-table thead th { position:sticky; top:0; z-index:2; background:var(--panel,var(--card)); box-shadow:0 1px 0 var(--border); }
+
+.architecture-explorer--cards .architecture-explorer__cards { grid-column:1 / -1; min-height:0; overflow:auto; overscroll-behavior:contain; align-content:start; gap:10px; }
+.architecture-explorer--cards .architecture-explorer__card { padding:14px; }
+.architecture-explorer--cards .architecture-explorer__card-top { margin-bottom:10px; }
+.architecture-explorer--cards .architecture-explorer__count { margin-top:10px; }
+
+/* Abstraction controls apply to a selected CSCI, not the CSCI overview. */
+section:has(.architecture-explorer--compact) > .code-architecture-abstraction-selector { display:none; }
+section:has(.architecture-explorer--compact) > .code-architecture-abstraction-selector:has(.code-architecture-fullscreen-close) { display:flex; justify-content:flex-end; }
+section:has(.architecture-explorer--compact) > .code-architecture-abstraction-selector > :not(.code-architecture-fullscreen-close) { display:none; }

@@ -42,7 +42,7 @@ import { resolveArchitectureTarget, retryDiagramFocus } from "./codeArchitecture
 import CopyTableButton from './CopyTableButton';
 // 📁 generateFunctionalDecompositionFromGitHub.js
 
-import React, { useMemo, useRef, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import LiteSummaryDiagramReactFlowGitHub from "./LiteSummaryDiagramReactFlowGitHub";
 import FunctionalArchitectureDiagram from './FunctionalArchitectureDiagram';
@@ -3945,6 +3945,15 @@ export const FunctionalDecompositionTable = ({
   ];
 
   const storageKey = useMemo(() => `diagram:github:${repoId}:${branch}`, [repoId, branch]);
+  const csciSelectionKey = JSON.stringify([projectId, repoMeta?.sourceType || '', repoMeta?.sourceId || repoMeta?.repoId || repoId, repoMeta?.branch || branch]);
+  const [csciSelectionState, setCsciSelectionState] = useState(null);
+  const scopeSelection = csciSelectionState?.key === csciSelectionKey ? csciSelectionState.selection : {scope:null,page:0};
+  const onScopeSelectionChange = useCallback(update => {
+    setCsciSelectionState(current => {
+      const previous = current?.key === csciSelectionKey ? current.selection : {scope:null,page:0};
+      return {key:csciSelectionKey,selection:typeof update === 'function' ? update(previous) : update};
+    });
+  }, [csciSelectionKey]);
 
   // Derive display repo name from saved GitHub settings
 const repoName = useMemo(() => {
@@ -4397,7 +4406,7 @@ React.useEffect(() => {
   ) : null;
 
   const abstractionHeader = (
-      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2">
+      <div className="code-architecture-abstraction-selector flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2">
         <span className="text-xs font-semibold uppercase text-slate-500">Abstraction</span>
         {abstractionLevels.map(([level, fallbackLabel]) => {
           const label = levelLabels[level] || fallbackLabel;
@@ -4418,7 +4427,7 @@ React.useEffect(() => {
         {fullscreen && (
           <button
             type="button"
-            className="rounded-md bg-slate-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-800"
+            className="code-architecture-fullscreen-close rounded-md bg-slate-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-800"
             onClick={() => setFullscreen(false)}
           >
             Close
@@ -4539,6 +4548,8 @@ React.useEffect(() => {
             storageKey={JSON.stringify([projectId, repoMeta?.sourceType || '', repoMeta?.sourceId || repoMeta?.repoId || repoId, repoMeta?.branch || branch])}
             height={diagramHeight}
             abstractionHeader={abstractionHeader}
+            scopeSelection={scopeSelection}
+            onScopeSelectionChange={onScopeSelectionChange}
             splitPercent={splitDiagramPercent}
             onSplitPercentChange={setSplitDiagramPercent}
             projectId={projectId}
@@ -4618,6 +4629,8 @@ React.useEffect(() => {
           onRequestCreateProject={onRequestCreateProject}
           reviewMode={reviewMode}
           architectureMode={view === "architecture" || view === "split"}
+          scopeSelection={scopeSelection}
+          onScopeSelectionChange={onScopeSelectionChange}
           architectureAbstraction={architectureAbstraction}
           onNavigateAbstraction={setArchitectureAbstraction}
           colorSystemElements={colorSystemElements}

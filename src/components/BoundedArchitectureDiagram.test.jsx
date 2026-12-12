@@ -61,11 +61,11 @@ test('source changes unmount the old page until a fresh scan finishes', async ()
 test('CSCI cards stay bounded and later scopes are available without a separate search field', async () => {
   const many = rows.map((row, index) => ({...row, architecture: {csci: `Item ${index}`}}));
   act(() => root.render(<BoundedArchitectureDiagram Canvas={Canvas} rows={many} />));
-  await settle();expect(host.querySelectorAll('.architecture-explorer__card')).toHaveLength(12);
+  await settle();expect(host.querySelectorAll('.architecture-explorer__card')).toHaveLength(16);
   expect(host.querySelector('input')).toBeNull();
-  click('Next CSCIs');expect(host.querySelector('[aria-label="Open CSCI Item 12"]')).toBeTruthy();
-  click('Open CSCI Item 12');await settle();
-  expect(calls.at(-1).rows.map(row => row.traceId)).toEqual(['row-12']);
+  click('Next CSCIs');expect(host.querySelector('[aria-label="Open CSCI Item 16"]')).toBeTruthy();
+  click('Open CSCI Item 16');await settle();
+  expect(calls.at(-1).rows.map(row => row.traceId)).toEqual(['row-16']);
 });
 
 test('small architectures also start with CSCI selection and never offer an all-scope canvas', async () => {
@@ -73,4 +73,38 @@ test('small architectures also start with CSCI selection and never offer an all-
   await settle();expect(calls).toHaveLength(0);
   expect(host.textContent).not.toContain('Browse all relationships');
   select();await settle();expect(calls.at(-1).rows.map(row => row.traceId)).toEqual(['row-0']);
+});
+
+test('table lists CSCI definitions and uses the same bounded detail navigation as cards',async()=>{
+  act(()=>root.render(<BoundedArchitectureDiagram Canvas={Canvas} rows={rows}/>));await settle();
+  click('Table');expect(host.querySelector('table[aria-label="CSCI categories"]')).toBeTruthy();
+  expect(host.textContent).toContain('Needs definition');expect(calls).toHaveLength(0);
+  click('Open CSCI Item 1');await settle();expect(calls.at(-1).rows).toHaveLength(200);
+  expect(calls.at(-1).rows[0].traceId).toBe('row-1');
+  click('Back to CSCIs');expect(host.querySelector('table[aria-label="CSCI categories"]')).toBeTruthy();
+});
+
+test('table pages expose all categories without mounting hundreds of detail canvases',async()=>{
+  const many=Array.from({length:640},(_,i)=>({...rows[0],architecture:{csci:'Item '+i}}));
+  act(()=>root.render(<BoundedArchitectureDiagram Canvas={Canvas} rows={many}/>));await settle();click('Table');
+  expect(host.querySelectorAll('tbody tr')).toHaveLength(50);click('Next CSCIs');
+  expect(host.querySelector('[aria-label="Open CSCI Item 50"]')).toBeTruthy();expect(calls).toHaveLength(0);
+  click('Cards');expect(host.querySelectorAll('.architecture-explorer__card')).toHaveLength(16);
+});
+
+test('shared CSCI selection survives an abstraction canvas remount', async () => {
+  let changeAbstraction;
+  function Workspace() {
+    const [selection,setSelection]=React.useState({scope:null,page:0});
+    const [abstraction,setAbstraction]=React.useState('functional');
+    changeAbstraction=setAbstraction;
+    return <BoundedArchitectureDiagram key={abstraction} Canvas={Canvas} rows={rows} scopeSelection={selection} onScopeSelectionChange={setSelection} architectureAbstraction={abstraction}/>;
+  }
+  act(()=>root.render(<Workspace/>));await settle();select();await settle();
+  act(()=>changeAbstraction('csci'));await settle();
+  expect(host.querySelector('[data-testid="canvas"]')).toBeTruthy();
+  expect(host.querySelector('.architecture-explorer__cards')).toBeNull();
+  expect(calls.at(-1).architectureAbstraction).toBe('csci');
+  expect(calls.at(-1).rows[0].architecture.csci).toBe('Item 0');
+  click('Back to CSCIs');await settle();expect(host.querySelector('.architecture-explorer__cards')).toBeTruthy();
 });
