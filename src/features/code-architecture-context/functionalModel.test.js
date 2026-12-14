@@ -554,3 +554,21 @@ test('compact assessment preparation preserves projected Functional evidence acr
   expect(new Set(prepared.tableRows.map(row=>row.operationalContextId)).size).toBe(8);
   for(const row of prepared.tableRows)expect(row.codeEvidence.files).toEqual(expect.arrayContaining(files));
 });
+
+test('architecture exclusions preserve completed functional models through save and reload', async () => {
+  const {architectureRows} = require('./architectureSourceScope');
+  const rows = input.map((row, index) => index === 0 ? {...row, fromFile:'tests/helper.py'} : row);
+  const complete = await processFunctionalModel(rows, {request});
+  const snapshot = JSON.stringify(complete);
+  const filtered = architectureRows(complete);
+  expect(filtered).toHaveLength(2);
+  expect(functionalModelIsReady(filtered)).toBe(true);
+  expect(buildFunctionalModelRows(filtered).length).toBeGreaterThan(0);
+  expect(functionalModelIsReady(JSON.parse(JSON.stringify(filtered)))).toBe(true);
+  expect(architectureRows(filtered)).toBe(filtered);
+  expect(JSON.stringify(complete)).toBe(snapshot);
+  const stale = complete.map((row,index)=>index===1?{...row, action:'Changed operation'}:row);
+  expect(functionalModelIsReady(architectureRows(stale))).toBe(false);
+  const partial = complete.map((row,index)=>index===1?{...row,functionalAbstraction:undefined}:row);
+  expect(functionalModelIsReady(architectureRows(partial))).toBe(false);
+});

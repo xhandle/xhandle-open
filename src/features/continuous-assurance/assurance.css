@@ -322,3 +322,6 @@
 
 .as-update-revisions { flex-basis:100%; order:1; color:var(--muted); font-size:11px; }
 .as-progress-details { order:1; }
+
+.as-update-revisions dl { margin: 5px 0; }
+.as-update-revisions strong { color: inherit; font-variant-numeric: tabular-nums; }

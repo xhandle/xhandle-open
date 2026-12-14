@@ -402,27 +402,32 @@ test('a condensed draft exposes coverage counts and the complete readable source
   await click('View document and source register');
   expect(button('Document').getAttribute('aria-pressed')).toBe('true');
   expect(host.querySelector('.artifact-paper').textContent).toContain('Source register');
-  expect(host.querySelector('.artifact-paper').textContent).toContain('Operators request an observation.');
+  expect(host.querySelector('.artifact-paper').textContent).not.toContain('Operators request an observation.');
+  expect(host.querySelector('.artifact-paper details')).toBeNull();
+  await act(async () => host.querySelector('[aria-label="View sources for document"]').click());
+  await act(async () => document.querySelector('[role="dialog"] tbody button').click());
+  expect(document.querySelector('[role="dialog"]').textContent).toContain('Operators request an observation.');
 });
 
-test('choosing a code project for Architecture exposes all five abstraction levels and persists the choice', async () => {
-  localStorage.setItem('xhandle.codeArchitectureProjects', JSON.stringify([{ id: 'code', name: 'Implementation', repos: [{ id: 'repo', repoName: 'Controller' }] }]));
-  const { writeCbaRowsToIndexedDB } = await import('../../code-architecture-assurance/codeArchitectureStorage');
-  expect(await writeCbaRowsToIndexedDB('cba:code:repo', [{ fromFunction: 'Sense', toFunction: 'Brake', fromArchitecture: { subsystem: 'Control' }, toArchitecture: { subsystem: 'Actuation' } }])).toBe(true);
-  const created = jest.fn();
-  await act(async () => root.render(<ArtifactCreateDialog onClose={() => {}} onCreated={created} />));
-  await act(async () => { setField('Document type', 'architecture'); setField('Owning project', 'code-architecture:code'); setField('Destination folder', 'f'); setField('System', 'Vehicle'); });
-  expect([...host.querySelectorAll('select')].some(select => select.value === 'code-based')).toBe(true);
-  await act(async () => [...host.querySelectorAll('fieldset')].find(field => field.querySelector('legend')?.textContent === 'Source diagrams').querySelector('input[type=checkbox]').click());
-  const select = [...host.querySelectorAll('label')].find(label => label.textContent.startsWith('Abstraction level — Implementation')).querySelector('select');
-  expect([...select.options].map(option => option.textContent)).toEqual(['Subsystem', 'CSCI', 'CSC', 'CSU', 'Functional']);
-  expect(select.value).toBe('csu');
-  await act(async () => setField('Abstraction level — Implementation', 'subsystem'));
-  await act(async () => host.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
-  await until(() => created.mock.calls.length > 0);
-  const saved = await loadArtifact(created.mock.calls[0][0]);
-  expect(saved.meta.config.architectureSources[0].abstraction).toBe('subsystem');
-  expect(saved.job.sources.entries.find(source => source.snapshot).snapshot.nodes).toHaveLength(2);
+test('code sources require CSCI selection and create named software artifacts alongside architecture', async () => {
+  localStorage.setItem('xhandle.codeArchitectureProjects', JSON.stringify([{ id:'code',name:'Implementation',repos:[{id:'repo',repoName:'Controller'}]}]));
+  const {writeCbaRowsToIndexedDB} = await import('../../code-architecture-assurance/codeArchitectureStorage');
+  await writeCbaRowsToIndexedDB('cba:code:repo',[{fromFunction:'Sense',toFunction:'Brake',architecture:{subsystem:'Control',csci:'Controller Software'}}]);
+  const created=jest.fn();
+  await act(async()=>root.render(<ArtifactCreateDialog onClose={()=>{}} onCreated={created}/>));
+  await act(async()=>{setField('Document type','architecture');setField('Owning project','code-architecture:code');setField('Destination folder','f');setField('System','Vehicle');});
+  await act(async()=>[...host.querySelectorAll('fieldset')].find(field=>field.querySelector('legend')?.textContent==='Source diagrams').querySelector('input[type=checkbox]').click());
+  await act(async()=>host.querySelector('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})));
+  expect(created).not.toHaveBeenCalled();expect(host.textContent).toContain('Select at least one CSCI');
+  await until(()=>[...host.querySelectorAll('label')].some(label=>label.textContent.trim()==='Control / Controller Software'));
+  await act(async()=>[...host.querySelectorAll('label')].find(label=>label.textContent.trim()==='Control / Controller Software').querySelector('input').click());
+  await act(async()=>host.querySelector('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})));
+  await until(()=>created.mock.calls.length>0);
+  const {loadEngineeringProject}=await import('./engineeringProjectRepository');
+  const saved=await loadEngineeringProject(created.mock.calls[0][0]);
+  expect(saved.records.map(record=>record.meta.templateId)).toEqual(['architecture','software-spec']);
+  expect(saved.records[1].meta.title).toBe('Controller Software — Software Requirements');
+  expect(saved.records[1].meta.config.architectureSources[0]).toMatchObject({abstraction:'csci',csciKeys:[JSON.stringify(['Control','Controller Software'])]});
   expect(fetch).not.toHaveBeenCalled();
 });
 

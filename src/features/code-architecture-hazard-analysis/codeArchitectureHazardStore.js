@@ -137,6 +137,25 @@ export async function getCodeArchitectureHazardRuns(filters = {}) {
   return [...new Map([...visible,...ordinal].map(run=>[run.id,run])).values()].sort(newestFirst);
 }
 
+// Picker discovery must not hydrate the result bodies of every saved analysis.
+export async function getCodeArchitectureHazardRunCatalog(projectId, options = {}) {
+  if (!projectId) return [];
+  let db;
+  try {
+    db = await openCodeArchitectureHazardDB(options);
+    const saved = db ? await matchingMetadata(db, {projectId}, options)
+      : loadFallbackState().hazardAnalysisRuns.filter(run => run.projectId === projectId).map(hazardMetadata);
+    const visible = [];
+    for (const run of saved) {
+      checkRead(options.signal);
+      if (await legacyVisibleAfterOrdinalReset(run)) visible.push(run);
+    }
+    const ordinal = await listOrdinalRuns({projectId});
+    checkRead(options.signal);
+    return [...new Map([...visible, ...memoryMatches({projectId}).map(hazardMetadata), ...ordinal.map(hazardMetadata)].map(run => [run.id, run])).values()].sort(newestFirst);
+  } finally { db?.close(); }
+}
+
 const checkRead = signal => { if(signal?.aborted) throw new DOMException('Hazard loading cancelled.', 'AbortError'); };
 async function requireUpgradeableSource(db, root, options) {
   const payload = validateHazardDescriptor(root);

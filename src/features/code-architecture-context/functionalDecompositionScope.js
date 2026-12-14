@@ -1,9 +1,11 @@
+import {isExcludedArchitectureRelationship} from './architectureSourceScope';
 // Publication scope is independent of hazard eligibility. The full syntax
 // inventory remains available even when a relationship is not a diagram row.
 export const DECOMPOSITION_SCOPE_VERSION = 1;
 export const isNonProductionCallPath = path => /(^|\/)(tests?|__tests__|fixtures?|examples?|mocks?|demos?|benchmarks?)(\/|$)|(^|\/)(test_[^/]*|[^/]*_test)\.[a-z0-9]+$|\.(test|spec)\.[a-z0-9]+$/i.test(String(path || '').replace(/\\/g, '/'));
 
 export function decompositionDisposition(row, ledger = {}) {
+  if(isExcludedArchitectureRelationship(row))return 'excluded-nonproduction-call';
   const e = row.relationshipEvidence;
   if (row.integrationEvidence?.version === 1 && row.integrationEvidence.verification === 'source-citations' && e?.extractionMethod === 'source-cited-model-proposal') {
     return isNonProductionCallPath(row.fromFile) ? 'excluded-nonproduction-call' : 'review-required-integration';
@@ -28,8 +30,8 @@ export function decompositionRowsAllowed(row, ledger) {
 
 export function decompositionTableEntries(rows, showHistorical = false, focusedIndex = null) {
   return rows.map((row, sourceIndex) => ({row, sourceIndex})).filter(({row,sourceIndex}) =>
-    row.lineage?.status !== 'historical' || showHistorical ||
-    (focusedIndex !== null && focusedIndex !== undefined && focusedIndex !== '' && sourceIndex === Number(focusedIndex)));
+    !isExcludedArchitectureRelationship(row) && (row.lineage?.status !== 'historical' || showHistorical ||
+    (focusedIndex !== null && focusedIndex !== undefined && focusedIndex !== '' && sourceIndex === Number(focusedIndex))));
 }
 
 export function scopeFunctionalDecomposition(rows, ledger) {

@@ -8,7 +8,7 @@ import { randomUUID } from 'crypto';
 import { ARTIFACT_TEMPLATES, getTemplate } from './artifactModel';
 import { updateDocumentDetails, acceptProposal, createArtifact, createBaseline, checkpointJob, deleteArtifact, listArtifacts, listRevisions, loadArtifact, moveArtifactInLibrary, openArtifactDatabase, saveObjects, startProposal } from './artifactRepository';
 import { engineeringProjectTrace, planEngineeringProject } from './engineeringProjectModel';
-import { acceptEngineeringProject, moveFolderIntoEngineeringProject, moveDesignArtifact, addArtifactToEngineeringProject, beginEngineeringGeneration, createEngineeringProject, deleteEngineeringProject, finishEngineeringGeneration, exportEngineeringProject, listEngineeringProjects, loadEngineeringProject, prepareEngineeringDocument } from './engineeringProjectRepository';
+import { acceptEngineeringProject, moveFolderIntoEngineeringProject, moveDesignArtifact, addArtifactToEngineeringProject, beginEngineeringGeneration, createEngineeringProject, deleteEngineeringProject, finishEngineeringGeneration, exportEngineeringProject, listEngineeringProjects, loadEngineeringProject, prepareEngineeringDocument, prepareEngineeringDocumentWorker } from './engineeringProjectRepository';
 import { generateArtifact } from './artifactGeneration';
 import { generateEngineeringProject } from './engineeringProjectGeneration';
 import { refreshArtifactSources } from './artifactMaintenance';
@@ -42,7 +42,7 @@ test('plans selected types and repeated instances in dependency order with expli
   expect(plan.members.map(member => member.config.templateId)).toEqual(['conops', 'hazard-tracking-list', 'safety-requirements', 'system-spec', 'software-spec', 'hardware-spec', 'subsystem-spec', 'subsystem-spec', 'system-design', 'subsystem-design', 'interface-spec']);
   expect(plan.members[10].dependsOn).toHaveLength(9);
   const htl = plan.members.find(member => member.config.templateId === 'hazard-tracking-list'), safety = plan.members.find(member => member.config.templateId === 'safety-requirements'), software = plan.members.find(member => member.config.templateId === 'software-spec');
-  expect(safety.dependsOn).toEqual([htl.id]); expect(software.dependsOn).toEqual([plan.members.find(member => member.config.templateId === 'system-spec').id]);
+  expect(safety.dependsOn).toEqual([htl.id]); expect(software.dependsOn).toEqual([plan.members.find(member => member.config.templateId === 'system-spec').id, plan.members.find(member => member.config.templateId === 'conops').id]);
   expect(plan.ownerProjects).toEqual(owners);
   expect(plan.projectId).not.toBe('p');
 });
@@ -675,4 +675,43 @@ test('deleting a computed matrix leaves an active source-document generation run
   expect(after.state).toBe('generating'); expect(after.runToken).toBe(generating.runToken);
   expect(after.members.some(member => member.id === matrixId)).toBe(false);
   await finishEngineeringGeneration(generating, 'paused');
+});
+
+
+test.each([false, true])('background preparation preserves completed legacy sections (incremental=%s)', async incrementalUpdate => {
+  const id = await ready();
+  const before = await loadEngineeringProject(id);
+  const program = { ...await beginEngineeringGeneration(id, before.program.version), incrementalUpdate };
+  for (const member of program.members) {
+    const record = before.records.find(data => data.meta.id === member.id);
+    const progress = jest.fn();
+    const summary = await prepareEngineeringDocumentWorker(program, member.id, localStorage, progress);
+    expect(summary.state).toBe('ready');
+    expect(summary).not.toHaveProperty('sources');
+    expect(summary).not.toHaveProperty('sections');
+    const after = await loadArtifact(member.id);
+    expect(after.job.sections).toEqual(record.job.sections);
+    expect(after.job.sources).toEqual(record.job.sources);
+    expect(after.job.programRunToken).toBe(program.runToken);
+    expect(progress).toHaveBeenCalledWith(expect.objectContaining({ percent: 90 }));
+  }
+  const verificationProgress = jest.fn();
+  await finishEngineeringGeneration(program, 'ready', null, { storage: localStorage, onProgress: verificationProgress });
+  expect(verificationProgress.mock.calls.filter(([event]) => event.stage === 'Verifying completed document sources')).toHaveLength(program.members.length);
+  expect((await loadEngineeringProject(id)).program.state).toBe('ready');
+});
+
+test('background preparation rejects concurrent upstream checkpoint edits without overwriting saved work', async () => {
+  const id = await ready();
+  const before = await loadEngineeringProject(id);
+  const program = await beginEngineeringGeneration(id, before.program.version);
+  const member = program.members.find(item => item.dependsOn.length);
+  for (const upstream of member.dependsOn) await prepareEngineeringDocumentWorker(program, upstream, localStorage);
+  await expect(prepareEngineeringDocumentWorker(program, member.id, localStorage, async progress => {
+    if (progress.percent === 40) {
+      const data = await loadArtifact(member.dependsOn[0]);
+      await checkpointJob(data.meta.id, data.job, { error: 'Concurrent edit' });
+    }
+  })).rejects.toThrow(/upstream document changed/);
+  expect((await loadArtifact(member.id)).job).toEqual(before.records.find(record => record.meta.id === member.id).job);
 });

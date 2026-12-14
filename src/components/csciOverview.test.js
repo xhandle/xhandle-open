@@ -27,3 +27,22 @@ test('large scan retains all 640 categories and 128000 relationships with bounde
   expect(result.interfaces.every(edge=>edge.examples.length===8)).toBe(true);
   const controller=new AbortController();controller.abort();expect(await scanCsciOverview(rows,{signal:controller.signal})).toBeNull();
 });
+
+test('legacy caller allocations resolve interfaces by file and symbol without copying caller ownership', async()=>{
+ const source={subsystem:'Client',csci:'Client Software'},target={subsystem:'Service',csci:'Service Software'};
+ const result=await scanCsciOverview([
+  {from:'send',fromFile:'client.js',to:'handle',toFile:'service.js',architecture:source,action:'Send request'},
+  {from:'handle',fromFile:'service.js',to:'unknown',toFile:'external.js',architecture:target},
+  {from:'handle',fromFile:'other.js',architecture:source},
+ ]);
+ expect(result.interfaces).toHaveLength(1);
+ expect(result.interfaces[0]).toMatchObject({source:JSON.stringify(['Client','Client Software']),target:JSON.stringify(['Service','Service Software']),count:1});
+});
+test('conflicting legacy ownership does not invent an interface',async()=>{
+ const result=await scanCsciOverview([
+  {from:'send',fromFile:'client.js',to:'handle',toFile:'service.js',architecture:{subsystem:'A',csci:'Client'}},
+  {from:'handle',fromFile:'service.js',architecture:{subsystem:'B',csci:'First'}},
+  {from:'handle',fromFile:'service.js',architecture:{subsystem:'B',csci:'Second'}},
+ ]);
+ expect(result.interfaces).toHaveLength(0);
+});

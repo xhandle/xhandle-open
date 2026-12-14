@@ -1,3 +1,4 @@
+import {isExcludedArchitectureRelationship} from '../code-architecture-context/architectureSourceScope';
 import {parse} from '@babel/parser';
 import {buildCodeDiff,codeDiffContext} from './codeDiff';
 import {pythonRelationshipInventory} from '../code-architecture-context/codeRelationshipEvidence';
@@ -59,6 +60,7 @@ async function requestDiff({prompt,signal}) {
 export async function assessSourceDiff({scope,repo,change,observation,signal,readFile=readGitHubSnapshotFile,request=requestDiff}) {
   const evidence={version:1,method:'source-diff-triage-v1',path:change.path,baselineSha:observation.baselineSha,targetSha:observation.targetSha};
   const analyze=reason=>({decision:'analyze',evidence:{...evidence,decision:'analyze',reason}});
+  if(/\.css$/i.test(change.path))return analyze('Stylesheet changes use the dedicated presentation assessment.');
   if(change.kind!=='modified'||change.impacted)return analyze('New, removed, moved or dependency-impacted source needs analysis.');
   if(change.beforeMode!==change.afterMode || change.beforeEntryKind!==change.afterEntryKind ||
       [change.beforeEntryKind,change.afterEntryKind].some(kind=>kind&&kind!=='file'))return analyze('Repository entry type or execution mode changed.');
@@ -81,7 +83,7 @@ export async function assessSourceDiff({scope,repo,change,observation,signal,rea
   try {
     const rows=await rawRecord(db,STORE,scope,{signal}),relationships=[];let references=0;
     for await(const batch of iterateRecordFields(db,STORE,rows,['fromFile','toFile','from','to','action','lineage'],{signal}))for(const row of batch){
-      if(row.lineage?.status==='historical'||![row.fromFile,row.toFile].includes(change.path))continue;
+      if(row.lineage?.status==='historical'||isExcludedArchitectureRelationship(row)||![row.fromFile,row.toFile].includes(change.path))continue;
       references++;if(relationships.length<30)relationships.push({fromFile:row.fromFile,from:row.from,toFile:row.toFile,to:row.to,action:row.action});
     }
     const context={relationships,references,contextComplete:references===relationships.length,projectContext:repo.analysisContext?.text || ''};

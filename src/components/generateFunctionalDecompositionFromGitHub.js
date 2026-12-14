@@ -1,3 +1,4 @@
+import {isExcludedArchitecturePath,architectureRows as applicationRows} from '../features/code-architecture-context/architectureSourceScope';
 import {preserveExplicitAllocations} from '../features/continuous-assurance/scopedArchitectureAllocations';
 import { sharedRepositoryUnderstanding } from '../features/continuous-assurance/sharedRepositoryUnderstanding';
 import { javascriptCallEvidence } from '../features/code-architecture-context/javascriptCallEvidence';
@@ -33,6 +34,7 @@ import { scopeFunctionalDecomposition, decompositionRowsAllowed, decompositionTa
 import { FUNCTIONAL_OUTPUT_TOKENS, FUNCTIONAL_MAX_OUTPUT_TOKENS, FUNCTIONAL_FILE_PASSES, FUNCTIONAL_RECOVERY_POLICY } from '../features/code-architecture-context/functionalAnalysisPolicy';
 import { analyzeFunctionalSourceChunk, incompleteResponse, retryAfterMilliseconds, waitForAnalysisRetry, withAnalysisRequestDeadline, retryAnalysisOperation } from '../features/code-architecture-context/functionalAnalysisResponse';
 import { pythonRelationshipInventory, createPythonModuleIndex, isPlaceholderRelationship, updatePublishedProposalCounts, reconcileSourceProposals, completeSupportedRelationships, dedupeEvidenceRows, reconcileArchitectureRows } from "../features/code-architecture-context/codeRelationshipEvidence";
+import {reusableExtraction} from '../features/continuous-assurance/reuseScopedAnalysis';
 import { ANALYSIS_VERSION, createRunGuard, settingsFromAuth, runFingerprint } from "../features/code-architecture-context/codeAnalysisRun";
 import { fetchGitHubJson, resolveGitHubRevision, listGitHubSnapshot, readGitHubSnapshotFile, compareSourcePaths, digestText } from "../features/code-architecture-context/codeSourceAcquisition";
 import { isLocalCodeSource, codeSourceProvenance, codeSourceIndexKey } from "../features/code-architecture-context/codeSourceIdentity";
@@ -444,7 +446,7 @@ function scoreFunctionalAnalysisFile(file = {}) {
 
 function prioritizeFunctionalAnalysisFiles(files = [], maxFiles = 0) {
   const filtered = (files || []).filter((file) => {
-    return file?.path && !isVendorFunctionalAnalysisPath(file.path);
+    return file?.path && !isExcludedArchitecturePath(file.path) && !isVendorFunctionalAnalysisPath(file.path);
   });
   const selected = [];
   const effectiveMaxFiles = Number(maxFiles || 0);
@@ -652,7 +654,7 @@ export async function listRepoFilesViaGitHub(owner, repo, token, ref, signal, on
 }
 
 export function filterSelectableRepoFiles(allFiles) {
-  return (allFiles || []).filter((f) => f?.path && (!f.entryKind || f.entryKind === "file") && !isVendorFunctionalAnalysisPath(f.path));
+  return (allFiles || []).filter((f) => f?.path && (!f.entryKind || f.entryKind === "file") && !isExcludedArchitecturePath(f.path) && !isVendorFunctionalAnalysisPath(f.path));
 }
 
 export function findReadmeFile(allFiles = []) {
@@ -3048,7 +3050,7 @@ export const generateFunctionalDecompositionFromGitHub = async (
     const append = analysisMode === 'append';
     await flushArchitectureWrites(outputStorageKey);
     const base = append || opts.expectedBaseIdentity || resume?.baseIdentity
-      ? await readPublishedArchitectureState(outputStorageKey, { signal: opts.signal, immutableEvidence:true }) : null;
+      ? await readPublishedArchitectureState(outputStorageKey, { signal: opts.signal, immutableEvidence:true, forPublication:true }) : null;
     const expectedBaseIdentity = resume?.baseIdentity || opts.expectedBaseIdentity;
     if (expectedBaseIdentity && base.identity !== expectedBaseIdentity) throw Object.assign(new Error('The saved analysis changed. Reopen repository configuration and choose Replace or Append again.'), { code: 'SOURCE_PUBLICATION_CONFLICT' });
     const baseIdentity = base?.identity;
@@ -3090,7 +3092,8 @@ export const generateFunctionalDecompositionFromGitHub = async (
     if (!local) source = { ...source, sourceType: "github", snapshotId: commitSha, evidenceVersion: 1 };
 
     // List all repo files via GitHub Trees API (no backend state)
-    const allFiles = sourceProvider ? await sourceProvider.listFiles() : await listRepoFilesViaGitHub(owner, repo, token, ref, opts.signal, opts.onProgress);
+    const inventory = sourceProvider ? await sourceProvider.listFiles() : await listRepoFilesViaGitHub(owner, repo, token, ref, opts.signal, opts.onProgress);
+    const allFiles = inventory.filter(file => !isExcludedArchitecturePath(file.path));
     if (!allFiles.length) throw new Error("No files found in the selected source.");
     const repoPathResolver = createRepoPathResolver(allFiles);
     const pythonModuleIndex = createPythonModuleIndex(allFiles);
@@ -3136,7 +3139,7 @@ export const generateFunctionalDecompositionFromGitHub = async (
       ? selectedFiles.filter((f) => filterFiles.includes(f.path))
       : selectedFiles;
 
-    if (!finalList.length) throw new Error("No matching files after filters.");
+    if (!finalList.length) throw new Error("No matching files after filters. Test files are excluded from code-based architecture.");
     const sourceFileTypes = [...new Set([...(selectedFileTypes || finalList.map(file => architectureFileType(file.path))), ...(append ? base.run?.sourceFileTypes || (base.run?.inputManifest || []).map(file => architectureFileType(file.path)) : [])])].sort();
     if (append) {
       const planned = planArchitectureAppend(base, finalList, outputStorageKey, repoConfig);
@@ -3194,7 +3197,19 @@ export const generateFunctionalDecompositionFromGitHub = async (
     }, { concurrency: 4, signal: opts.signal });
     const inputManifestByPath = new Map(inputManifest.map(entry=>[entry.path,entry]));
     const planSignature = functionalAnalysisPlanSignature(validFiles);
-    const fingerprint = await runFingerprint({ snapshot: local ? source.snapshotId : commitSha, planSignature, inputManifest: inputManifest.map(({ blobSha, ...entry }) => entry), context: userAnalysisContext, repoContext, settings: runGuard.settings, grounding: FUNCTIONAL_GROUNDING_VERSION, ...(opts.explicitAllocations ? {explicitAllocations:opts.explicitAllocations} : {}), ...(append ? { analysisMode, baseIdentity, integrationVersion: APPEND_INTEGRATION_VERSION } : {}) });
+    const fingerprintInputs = { ...(opts.functionScope ? {functionScope:opts.functionScope} : {}), snapshot: local ? source.snapshotId : commitSha, planSignature, inputManifest: inputManifest.map(({ blobSha, ...entry }) => entry), context: userAnalysisContext, repoContext, settings: runGuard.settings, grounding: FUNCTIONAL_GROUNDING_VERSION, ...(opts.explicitAllocations ? {explicitAllocations:opts.explicitAllocations} : {}), ...(append ? { analysisMode, baseIdentity, integrationVersion: APPEND_INTEGRATION_VERSION } : {}) };
+    const fingerprint = await runFingerprint(fingerprintInputs);
+    if (opts.priorExtraction && !resume && !append && !local && validFiles.length===1) {
+      const saved = await readPublishedArchitectureState(opts.priorExtraction.key, {signal:opts.signal});
+      const reused = await reusableExtraction(saved, opts.priorExtraction, fingerprintInputs);
+      if (reused) {
+        throwIfAborted(opts.signal);
+        runGuard.check();
+        historyStatus='completed';
+        opts.onProgress?.({message:'Reusing verified file analysis…'});
+        return reused;
+      }
+    }
     let checkpointKey = `${FUNCTIONAL_DECOMPOSITION_CHECKPOINT_PREFIX}${outputStorageKey}:${fingerprint}`;
     if (resume && resume.fingerprint !== fingerprint) throw Object.assign(new Error('Analysis inputs or provider settings changed since this checkpoint. Start a new analysis from repository configuration.'), { code: 'SOURCE_RUN_CHANGED' });
     if (resume) checkpointKey = opts.resumeCheckpointKey;
@@ -3385,6 +3400,29 @@ Rules:
             fileProgress[file.path] = progress;
             const chunkOffsets = [];
             const chunks = chunksForFunctionalAnalysis(fileBody, chunkOffsets);
+            if(opts.functionScope && !progress.functionScopeFallback){
+              const scope=opts.functionScope;
+              if(scope.path!==file.path || scope.targetDigest!==textDigest)throw new Error('Incremental function scope does not match the pinned source.');
+              const scopedChunks=[],scopedOffsets=[];
+              for(const range of scope.ranges){
+                const offsets=[];
+                const parts=chunksForFunctionalAnalysis(fileBody.slice(range.start,range.end),offsets);
+                scopedChunks.push(...parts);scopedOffsets.push(...offsets.map(offset=>offset+range.start));
+              }
+              const retainedRows=scope.rows.map(row=>groundFunctionalDecompositionRow({
+                row:{...row,from:`${row.from} (line ${row.grounding.fromSymbolLine})`},
+                currentFile:file,currentFileRecord,repoPathResolver,stats:groundingStats
+              }));
+              if(retainedRows.every(Boolean)){
+                chunks.splice(0,chunks.length,...scopedChunks);chunkOffsets.splice(0,chunkOffsets.length,...scopedOffsets);
+                fileTableData.push(...retainedRows);
+                opts.onProgress?.({message:scope.reason});
+              }else{
+                // Scoped chunk indexes cannot be reused as full-file chunk indexes.
+                progress.chunks={};progress.sections={};progress.functionScopeFallback=true;
+                opts.onProgress?.({message:'Retained evidence could not be verified; analyzing the full file.'});
+              }
+            }
             const total = chunks.length;
             let lastSavedAt=checkpoint?.updatedAt ? Date.parse(checkpoint.updatedAt) : null;
             const chunkStatus=(currentChunk,activity,message)=>opts?.onProgress?.({
@@ -3609,7 +3647,9 @@ Rules:
     const comparisonFingerprint = await runFingerprint({ files: inputManifest.map(({path,contentDigest,textDigest,decoding})=>({path,contentDigest,textDigest,decoding})), ...(append ? { parentFingerprint: base.run?.fingerprint || baseIdentity } : {}), context: userAnalysisContext, readme: repoContext.readmeText || "", generationSettings: runGuard.settings, effectiveSettings: runGuard.actual });
     updatePublishedProposalCounts(relationshipLedger, architectureRows);
     await flushArchitectureWrites(outputStorageKey);
-    const previousRows = base ? base.rows : await idbGet(IDB_STORES.cba, outputStorageKey, {signal:opts.signal, immutableEvidence:true}) || [];
+    // Publication checks the full original record for concurrent writes.
+    const originalRows = base ? base.rows : await idbGet(IDB_STORES.cba, outputStorageKey, {signal:opts.signal, immutableEvidence:true}) || [];
+    const previousRows = applicationRows(originalRows);
     let classifiedArchitectureRows = ensureCodeArchitectureTraceIds(append
       ? appendArchitectureRows(previousRows, architectureRows, outputStorageKey)
       : reconcileArchitectureRows(architectureRows, previousRows, outputStorageKey));
@@ -3637,7 +3677,7 @@ Rules:
     const selectedPaths = new Set([...validFiles.map(file => file.path), ...(append ? analyzedArchitecturePaths(base) : [])]);
     const requestedPaths = new Set(finalList.map(file => file.path));
     const selectablePaths = new Set(candidates.map(file => file.path));
-    const selectionManifest = allFiles.map(file => ({ path: file.path, entryKind: file.entryKind || "file", size: file.size, disposition: selectedPaths.has(file.path) ? "analyzed" : requestedPaths.has(file.path) ? "skipped-limit" : selectablePaths.has(file.path) ? "not-selected" : "excluded-by-policy-or-entry-kind" })).sort((a,b)=>compareSourcePaths(a.path,b.path));
+    const selectionManifest = inventory.map(file => ({ path: file.path, entryKind: file.entryKind || "file", size: file.size, disposition: selectedPaths.has(file.path) ? "analyzed" : requestedPaths.has(file.path) ? "skipped-limit" : selectablePaths.has(file.path) ? "not-selected" : "excluded-by-policy-or-entry-kind" })).sort((a,b)=>compareSourcePaths(a.path,b.path));
     const coverage = { ...summarizeCodeAnalysisCoverage(publishedLedger, publishedManifest), ...(combined.legacyCoverageUnknown ? { legacyCoverageUnknown: true } : {}) };
     const runRecord = { historySessionId:historyObserver?.id, historyStartedAt:historyObserver?.startedAt, coverage, version: 1, analysisVersion: ANALYSIS_VERSION, recoveryPolicy: FUNCTIONAL_RECOVERY_POLICY, generationSettings: runGuard.settings, publishedAt: new Date().toISOString(), sourceFileTypes, selectionManifest, adapterExclusions: sourceProvider?.skipped || [], fingerprint: publicationFingerprint, comparisonFingerprint, inputManifest: publishedManifest, relationshipLedger: publishedLedger,
       integration: integrationResult ? { ...integrationResult.coverage,
@@ -3708,7 +3748,7 @@ Rules:
     for (let attempt=0; ; attempt++) {
       try {
         opts.onProgress?.({phase:'publication', message:'Saving and validating the completed architecture…'});
-        await prepareArchitecturePublication(outputStorageKey, classifiedArchitectureRows, runRecord, metadata, checkpointKey, previousRows, opts.signal);
+        await prepareArchitecturePublication(outputStorageKey, classifiedArchitectureRows, runRecord, metadata, checkpointKey, originalRows, opts.signal);
         await recoverArchitecturePublication(outputStorageKey, checkpointKey, opts.signal, {summaryOnly:true});
         metadata.storageSaved = true;
         break;

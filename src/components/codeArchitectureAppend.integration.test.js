@@ -393,3 +393,44 @@ test('the non-source impact request uses the configured provider with a JSON res
  const body=JSON.parse(global.fetch.mock.calls.at(-1)[1].body);
  expect(body).toMatchObject({response_format:{type:'json_object'},max_tokens:1024});
 });
+
+test('fresh and appended architecture exclude test files before acquisition and AI requests',async()=>{
+ const testFiles=['tests/native.c','src/ui.spec.js','src/ui.test.js','__tests__/helper.js'];
+ listGitHubSnapshot.mockResolvedValue([...files,...testFiles.map(path=>({path,sha:'test',size:45}))]);
+ const base=await seed();
+ await run(['.js'],{analysisMode:'append',expectedBaseIdentity:base.identity});
+ const saved=await readPublishedArchitectureState(scope);
+ expect(saved.run.inputManifest.map(f=>f.path).sort()).toEqual(['native.c','ui.js']);
+ expect(saved.run.selectionManifest.filter(f=>testFiles.includes(f.path)).every(f=>f.disposition==='excluded-by-policy-or-entry-kind')).toBe(true);
+ expect(readGitHubSnapshotFile.mock.calls.some(([args])=>testFiles.includes(args.path))).toBe(false);
+ expect(prompts.some(prompt=>testFiles.some(path=>prompt.includes(path)))).toBe(false);
+ await expect(run(['.js'],{preselectedPaths:['src/ui.test.js']})).rejects.toThrow(/Test files are excluded/);
+});
+
+test('legacy test endpoints are hidden from current architecture without mutating the original record',async()=>{
+ const source={fromFile:'source.js',from:'read',toFile:'target.js',to:'handle',action:'deliver'};
+ const rows=[source,{...source,fromFile:'tests/driver.js'},{...source,toFile:'target.test.js'}];
+ await writeCbaRowsToIndexedDB(scope,rows);
+ expect((await readPublishedArchitectureState(scope)).rows).toEqual([source]);
+ expect(await publication.readCbaRowsFromIndexedDB(scope)).toEqual([source]);
+ expect((await publication.readFirstCbaRowsFromIndexedDB([scope])).rows).toEqual([source]);
+ expect((await readPublishedArchitectureState(scope,{forPublication:true})).rows).toEqual(rows);
+});
+
+test('function scope extracts only changed bodies while retaining grounded unchanged relationships',async()=>{
+ const {functionIncrementalPlan}=require('../features/continuous-assurance/functionIncrementalPlan');
+ const {digestText}=require('../features/code-architecture-context/codeSourceAcquisition');
+ const before='function uiSend(v) { return v; }\nfunction uiRun(v) { return uiSend(v); }\nfunction independent(v) { return uiSend(v); }\nfunction changed(v) { return v + 1; }';
+ bodies['ui.js']=before.replace('v + 1','v + 2');
+ const rows=[{from:'uiRun',fromFile:'ui.js',fromDetails:'Execute request',action:'Call uiSend',controlActionDetails:'Send value',to:'uiSend',toFile:'ui.js',toDetails:'Send value',grounding:{fromSymbolGrounded:true,fromSymbolLine:2}},
+ {from:'independent',fromFile:'ui.js',fromDetails:'Execute independent request',action:'Call uiSend',controlActionDetails:'Send value',to:'uiSend',toFile:'ui.js',toDetails:'Send value',grounding:{fromSymbolGrounded:true,fromSymbolLine:3}}];
+ const functionScope={...functionIncrementalPlan({path:'ui.js',before,after:bodies['ui.js'],rows}),targetDigest:await digestText(bodies['ui.js'])};
+ expect(functionScope.mode).toBe('functions');
+ providerHook=prompt=>prompt.includes('File evidence (lookup only):')?{result:'| Function (From) | Function (From) Related File(s) | Function (From) Details | Control Action | Control Action Details | Function (To) | Function (To) Related File(s) | Function (To) Details |\n| --- | --- | --- | --- | --- | --- | --- | --- |'}:null;
+ const result=await run(['.js'],{functionScope});
+ expect(result.rows.map(row=>row.from)).toEqual(expect.arrayContaining(['uiRun','independent']));
+ const extraction=prompts.filter(p=>p.includes('File evidence (lookup only):'));
+ expect(extraction).toHaveLength(1);
+ const section=extraction[0].split('Source section (JSON data):')[1];
+ expect(section).toContain('function changed');expect(section).not.toContain('function independent');expect(section).not.toContain('function uiRun');
+});

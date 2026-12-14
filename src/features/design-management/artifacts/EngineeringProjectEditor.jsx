@@ -19,7 +19,7 @@ import ArchitectureSourcesDialog from './ArchitectureSourcesDialog';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ARTIFACT_CHANGED } from './artifactRepository';
 import { availableProjects, ownerKey } from './artifactSources';
-import { acceptEngineeringProject, deleteEngineeringProject, exportEngineeringProject } from './engineeringProjectRepository';
+import { addProjectArchitecture, acceptEngineeringProject, deleteEngineeringProject, exportEngineeringProject } from './engineeringProjectRepository';
 import { generateEngineeringProject } from './engineeringProjectGeneration';
 
 export default function EngineeringProjectEditor({ id, onOpenArtifact, onDeleted }) {
@@ -84,7 +84,7 @@ export default function EngineeringProjectEditor({ id, onOpenArtifact, onDeleted
     } catch (error) { if (!controller.signal.aborted) setTraceSource({ error: error.message }); }
   };
   const action = async fn => { setBusy(true); setError(''); try { await fn(); if (alive.current) await reload(); } catch (error) { if (alive.current) setError(error.message); } finally { if (alive.current) { setBusy(false); } } };
-  const generate = reset => action(() => { setReview(false); return startGenerationRun(runKey, options => generateEngineeringProject(id, { reset, ...options }), { title: `Generate project: ${data.program.title}` }); });
+  const generate = reset => action(() => { setReview(false); return startGenerationRun(runKey, options => generateEngineeringProject(id, { reset, ...options }), { title: `Generate project: ${data.program.title}`, project: { workspace: 'design', id, name: data.program.title, artifactId: id } }); });
   if (!data || data.program.id !== id) return error ? <div role="alert"><p>{error}</p><button onClick={reload}>Retry loading project</button></div>
     : <TablePreparationProgress label={`Loading systems engineering project · ${loadProgress.stage}`} progress={loadProgress.percent} />;
   const { program, records } = data;
@@ -102,12 +102,13 @@ export default function EngineeringProjectEditor({ id, onOpenArtifact, onDeleted
       {traceSource.progress ? <TablePreparationProgress label={traceSource.progress.stage} progress={traceSource.progress.percent} />
         : traceSource.error ? <p role="alert">{traceSource.error}</p> : <ArchitectureEvidence source={traceSource.source} manifest={traceSource.manifest} />}</Modal>}
     {showDetails && <DocumentDetailsDialog key={id} meta={program} onClose={() => setShowDetails(false)} />}
-    {showSources && <ArchitectureSourcesDialog meta={program} onClose={() => setShowSources(false)} onSaved={() => setReview(false)} />}
+    {showSources && <ArchitectureSourcesDialog meta={program} onClose={() => setShowSources(false)} onSaved={() => { void generate(false); }} />}
     <header className="artifact-header"><div><h2 title={program.title}>{program.title}</h2></div>
       <ArtifactActionsPopover key={id} primary label="Project actions" status={run.running ? 'Generating project…' : undefined}>
         {closeActions => <>
           <div className="design-actions-list">
             <button disabled={busy} onClick={() => { closeActions(); setShowDetails(true); }}>Edit details</button>
+            {!records.some(record => record.meta.templateId === 'architecture') && !!program.config.architectureSources?.length && <button disabled={busy} onClick={() => { closeActions(); action(() => addProjectArchitecture(id, program.version)); }}>Add Architecture artifact</button>}
             {program.state === 'ready' && <button disabled={busy} onClick={() => { closeActions(); setReview(true); setTab('Traceability'); }}>Review project proposal</button>}
             {run.running ? <button onClick={() => { closeActions(); pauseGenerationRun(runKey); }}>Pause project generation</button> : !['ready', 'accepted'].includes(program.state) && <button onClick={() => { closeActions(); generate(false); }} disabled={busy}>Generate / resume project</button>}
           </div>

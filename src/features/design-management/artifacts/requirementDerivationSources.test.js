@@ -1,4 +1,5 @@
 import 'fake-indexeddb/auto';
+import { addCatalogScenarios } from '../../scenario-catalog/scenarioCatalog';
 import { IDBFactory } from 'fake-indexeddb';
 import { serialize, deserialize } from 'v8';
 import { randomUUID, webcrypto } from 'crypto';
@@ -39,7 +40,7 @@ beforeEach(() => {
 });
 
 const functionalDiagram = { projectId: 'p', workspaceType: 'functional' };
-const codeDiagram = { projectId: 'c', workspaceType: 'code-architecture', repoId: 'repo', abstraction: 'csu' };
+const codeDiagram = { projectId: 'c', workspaceType: 'code-architecture', repoId: 'repo', abstraction: 'csci', csciKeys: [JSON.stringify(['Unassigned subsystem','Unassigned CSCI'])] };
 async function seedDiagrams() {
   localStorage.setItem('xhandle.projectData', JSON.stringify({ p: { responseRows: [{ id: 'system-exchange', fromFunction: 'Operator', controlAction: 'Motion command', toFunction: 'Controller', controlDetails: 'Reject stale motion commands.' }] } }));
   localStorage.setItem('xhandle.codeArchitectureProjects', JSON.stringify([{ id: 'c', name: 'Controller code', repos: [{ id: 'repo', repoName: 'controller' }] }]));
@@ -59,8 +60,8 @@ async function seedSafety() {
     ['PROJECT-SAFE', projectSafety, 'Yes', 'Safety — Direct'],
   ] } });
   await saveCodeArchitectureHazardRun({ id: 'code-hazard', projectId: 'c', repoId: 'repo', runState: 'complete', hazardMethod: 'STPA', generatedSheets: { Summary: [
-    ['Raw Analysis Row ID', 'Software Safety Requirement', 'Safety Significant', 'ASIL'],
-    ['CODE-SAFE', codeSafety, 'Yes', 'D'],
+    ['Raw Analysis Row ID', 'Software Safety Requirement', 'Safety Significant', 'ASIL', 'Trace ID'],
+    ['CODE-SAFE', codeSafety, 'Yes', 'D', 'code-exchange'],
   ] } });
 }
 test.each(['functional', 'code', 'mixed'])('%s carries saved hazard obligations into the correct root and safety flags through the published requirements chain', async mode => {
@@ -159,7 +160,7 @@ test('standalone code specifications derive Software from code, System from Soft
   expect(contentGuidance('software-spec', input)).toMatch(/first requirements stage for code sources/);
   expect(contentGuidance('system-spec', systemConfig)).toMatch(/Software Requirements precede System Requirements/);
 });
-test('changing from Projects diagrams to code requires a fresh dependency plan and does not rewrite accepted documents', async () => {
+test('changing from Projects diagrams to code reconciles the dependency plan without rewriting accepted documents', async () => {
   await seedDiagrams();
   const owners = [{ id: 'p', workspaceType: 'functional' }, { id: 'c', workspaceType: 'code-architecture' }];
   const id = await createEngineeringProject({ name: 'Source switch', owners, system: 'Controller', folderId: 'f', architectureSources: [functionalDiagram], artifacts: [{ templateId: 'software-spec' }, { templateId: 'hardware-spec' }] });
@@ -168,8 +169,8 @@ test('changing from Projects diagrams to code requires a fresh dependency plan a
   const before = await loadEngineeringProject(id);
   await updateArchitectureSources(id, [codeDiagram]);
   ({ program } = await loadEngineeringProject(id));
-  await expect(beginEngineeringGeneration(id, program.version)).rejects.toThrow('Generate fresh update');
-  await generateEngineeringProject(id, { reset: true, request: async args => draftRequirement(args) });
+  expect(program.sourceUpdatesPending).toBe(true);
+  await generateEngineeringProject(id, { request: async args => draftRequirement(args) });
   const after = await loadEngineeringProject(id);
   expect(after.records.map(record => record.meta.templateId)).toEqual(['software-spec', 'system-spec', 'hardware-spec']);
   for (const old of before.records) expect(after.records.find(record => record.meta.id === old.meta.id).revision).toEqual(old.revision);
@@ -251,4 +252,100 @@ test('legacy projects change the derivation plan only on a fresh generation and 
   expect(next.members[0].dependsOn).toEqual([]); expect(next.members[1].dependsOn).toEqual([system.id]);
   const read = await openArtifactDatabase();
   expect((await read.get('revisions', `${software.id}:1`)).objects).toEqual([object]); read.close();
+});
+
+test('per-CSCI software safety inputs exclude other categories and expose unallocated legacy obligations', async () => {
+ await seedDiagrams();
+ const csciKeys=['Alpha','Beta'].map(csci=>JSON.stringify(['Synthetic',csci]));
+ await writeCbaRowsToIndexedDB('cba:c:repo',csciKeys.map((key,index)=>({traceId:`scoped-${index}`,fromFunction:`Producer ${index}`,toFunction:`Consumer ${index}`,architecture:{subsystem:'Synthetic',csci:JSON.parse(key)[1]}})));
+ await saveCodeArchitectureHazardRun({id:'scoped-safety',projectId:'c',repoId:'repo',runState:'complete',generatedSheets:{Summary:[
+  ['Raw Analysis Row ID','Trace ID','Software Safety Requirement','Safety Significant'],
+  ['a','scoped-0','Alpha shall reject invalid commands.','Yes'],
+  ['b','scoped-1','Beta shall retain the alarm.','Yes'],
+  ['old','','Legacy shall inhibit motion.','Yes'],
+ ]}});
+ const id=await createEngineeringProject({name:'Scoped specifications',system:'Synthetic',folderId:'f',owners:[{id:'c',workspaceType:'code-architecture'}],architectureSources:[{...codeDiagram,csciKeys}],artifacts:[{templateId:'software-spec'}]});
+ const {records}=await loadEngineeringProject(id);
+ expect(records.map(record=>record.meta.title)).toEqual(['Alpha — Software Requirements','Beta — Software Requirements']);
+ for (const [index,record] of records.entries()) {
+  const manifest=await captureLiveSources(record.meta.config);
+  const safety=manifest.entries.filter(entry=>entry.sourceType==='hazard-derived-requirement');
+  expect(safety.filter(entry=>entry.kind==='requirement').map(entry=>entry.text)).toEqual([index===0?'Alpha shall reject invalid commands.':'Beta shall retain the alarm.']);
+  expect(safety.find(entry=>entry.kind==='gap').text).toMatch(/1 saved safety rows/);
+ }
+ await updateArchitectureSources(id,[{...codeDiagram,csciKeys}]);
+ const refreshed=await loadEngineeringProject(id);
+ expect(refreshed.records).toHaveLength(2);
+ expect(refreshed.records.map(record=>record.meta.config.architectureSources[0].csciKeys)).toEqual(csciKeys.map(key=>[key]));
+});
+
+test('CSCI safety capture never imports obligations from an unrelated owning code project',async()=>{
+ await seedDiagrams(); await seedSafety();
+ const projects=JSON.parse(localStorage.getItem('xhandle.codeArchitectureProjects'));
+ localStorage.setItem('xhandle.codeArchitectureProjects',JSON.stringify([...projects,{id:'other-code',name:'Other synthetic code',repos:[{id:'repo'}]}]));
+ await saveCodeArchitectureHazardRun({id:'other-hazard',projectId:'other-code',repoId:'repo',runState:'complete',generatedSheets:{Summary:[
+  ['Raw Analysis Row ID','Trace ID','Software Safety Requirement','Safety Significant'],
+  ['other','code-exchange','The unrelated device shall lock its gate.','Yes'],
+ ]}});
+ const entries=await captureSavedSafetyRequirementSources([{id:'c',workspaceType:'code-architecture'},{id:'other-code',workspaceType:'code-architecture'}],localStorage,{architectureSources:[codeDiagram]});
+ expect(entries.filter(entry=>entry.kind==='requirement').map(entry=>entry.text)).toEqual([codeSafety]);
+ expect(entries.every(entry=>entry.hazardReferences.every(reference=>reference.projectId==='c'))).toBe(true);
+});
+
+test('adding a CSCI creates only its new software document and retains existing scoped drafts',async()=>{
+ await seedDiagrams();
+ const keys=['Alpha','Beta'].map(csci=>JSON.stringify(['Synthetic',csci]));
+ await writeCbaRowsToIndexedDB('cba:c:repo',keys.map((key,index)=>({traceId:`trace-${index}`,fromFunction:`Input ${index}`,toFunction:`Output ${index}`,architecture:{subsystem:'Synthetic',csci:JSON.parse(key)[1]}})));
+ const id=await createEngineeringProject({name:'Scoped update',system:'Synthetic',folderId:'f',owners:[{id:'c',workspaceType:'code-architecture'}],architectureSources:[{...codeDiagram,csciKeys:[keys[0]]}],artifacts:[{templateId:'software-spec'}]});
+ const before=await loadEngineeringProject(id);
+ await updateArchitectureSources(id,[{...codeDiagram,csciKeys:keys}]);
+ const after=await loadEngineeringProject(id);
+ expect(after.records).toHaveLength(2);
+ expect(after.records[0].meta.id).toBe(before.records[0].meta.id);
+ expect(after.records.map(record=>record.meta.config.architectureSources[0].csciKeys)).toEqual(keys.map(key=>[key]));
+ await updateArchitectureSources(id,[{...codeDiagram,csciKeys:keys}]);
+ expect((await loadEngineeringProject(id)).records).toHaveLength(2);
+ await expect(updateArchitectureSources(id,[{...codeDiagram,csciKeys:[keys[0]]}])).rejects.toThrow(/Remove the deselected/);
+ expect((await loadEngineeringProject(id)).records).toHaveLength(2);
+});
+
+
+test('expanding CSCIs and scenarios refreshes operational inputs across specifications and preserves accepted revisions', async () => {
+  await seedDiagrams();
+  const keys = ['Alpha', 'Beta'].map(name => JSON.stringify(['Synthetic', name]));
+  await writeCbaRowsToIndexedDB('cba:c:repo', keys.map((key, index) => ({ traceId: `exchange-${index}`, fromFunction: `Receive ${index}`, toFunction: `Validate ${index}`, architecture: { subsystem: 'Synthetic', csci: JSON.parse(key)[1] } })));
+  const catalog = addCatalogScenarios([{ scenario: 'Receive a normal command', mode: 'Normal' }, { scenario: 'Receive an expired command', mode: 'Degraded' }]);
+  const scenarios = catalog.records.map(record => ({ scenarioId: record.id, version: 1 }));
+  const id = await createEngineeringProject({ name: 'Incremental scope', system: 'Controller', folderId: 'f', owners: [{ id: 'c', workspaceType: 'code-architecture' }], architectureSources: [{ ...codeDiagram, csciKeys: [keys[0]] }], artifacts: [{ templateId: 'conops', scenarioSources: [scenarios[0]] }, { templateId: 'system-spec' }] });
+  const request = async args => {
+    const operational = args.sources.entries.filter(source => source.sourceType === 'operational-scenario' || source.templateId === 'conops');
+    const parent = args.sources.entries.find(source => source.templateId === 'software-spec' && source.kind === 'requirement');
+    return { objects: [{ key: 'operational-response', kind: args.meta.templateId !== 'conops' && args.section.id === 's2' ? 'requirement' : 'narrative', title: 'Command handling', text: 'The controller shall reject expired commands.', sourceIds: [...operational.map(source => source.id), ...(parent ? [parent.id] : [])] }] };
+  };
+  await generateEngineeringProject(id, { request });
+  let before = await loadEngineeringProject(id);
+  const initialHashes = new Map(before.records.map(record => [record.meta.id, record.job.sources.hash]));
+  await acceptEngineeringProject(id, before.program.version, before.program.runToken);
+  before = await loadEngineeringProject(id);
+  const conopsId = before.records.find(record => record.meta.templateId === 'conops').meta.id;
+  await updateArchitectureSources(id, [{ ...codeDiagram, csciKeys: keys }], { scenarioSourcesByArtifact: { [conopsId]: scenarios } });
+  await generateEngineeringProject(id, { reset: true, request });
+  const after = await loadEngineeringProject(id);
+  expect(after.program.state).toBe('ready');
+  expect(after.records).toHaveLength(4);
+  for (const old of before.records) expect(after.records.find(record => record.meta.id === old.meta.id).revision).toEqual(old.revision);
+  const conops = after.records.find(record => record.meta.id === conopsId);
+  expect(conops.job.sources.entries.filter(source => source.sourceType === 'operational-scenario')).toHaveLength(2);
+  const software = after.records.filter(record => record.meta.templateId === 'software-spec');
+  expect(software.map(record => record.meta.config.architectureSources[0].csciKeys)).toEqual(keys.map(key => [key]));
+  for (const record of software) {
+    expect(record.meta.dependsOn).toEqual([conopsId]);
+    expect(record.job.sources.entries.some(source => source.templateId === 'conops' && source.artifactId === conopsId && source.upstreamSourceIds.length === 2)).toBe(true);
+    expect(record.job.sources.entries.some(source => source.templateId === 'software-spec')).toBe(false);
+  }
+  const system = after.records.find(record => record.meta.templateId === 'system-spec');
+  expect(new Set(system.meta.dependsOn)).toEqual(new Set([conopsId, ...software.map(record => record.meta.id)]));
+  expect(system.job.sources.entries.some(source => source.templateId === 'conops')).toBe(true);
+  expect(new Set(system.job.sources.entries.filter(source => source.templateId === 'software-spec').map(source => source.artifactId))).toEqual(new Set(software.map(record => record.meta.id)));
+  for (const old of before.records.filter(record => record.meta.templateId !== 'conops')) expect(after.records.find(record => record.meta.id === old.meta.id).job.sources.hash).not.toBe(initialHashes.get(old.meta.id));
 });

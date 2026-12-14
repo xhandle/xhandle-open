@@ -1,3 +1,4 @@
+import {architectureRows} from '../code-architecture-context/architectureSourceScope';
 import {withHazardDiagnostic} from '../code-architecture-hazard-analysis/hazardDiscoveryDiagnostics';
 import {diagnosticCheckpoint} from '../../lib/diagnosticOperations';
 import {ensureArchitectureHazardCatalog,readArchitectureHazardSelection} from '../code-architecture-hazard-analysis/architectureHazardCatalog';
@@ -76,7 +77,7 @@ export async function readCbaRowsFromIndexedDB(key, options) {
   if (!key || typeof indexedDB === 'undefined') return [];
   return withDiagnosticOperation('architecture.read',{},async()=>{
     const db = await openCbaIndexedDB();
-    try { const value = await readRecord(db, XHANDLE_IDB_CBA_STORE, key, options); return Array.isArray(value) ? value : []; }
+    try { const value = await readRecord(db, XHANDLE_IDB_CBA_STORE, key, options); return architectureRows(value); }
     finally { db.close(); }
   });
 }
@@ -98,7 +99,7 @@ async function readFirstCbaRowsNow(keys = [], { onProgress, signal, immutableEvi
       // These keys are alternative locations, not three equal parts of a load.
       // Give the actual record the full progress range, regardless of aliases.
       const rows = await hydrateRecord(db, XHANDLE_IDB_CBA_STORE, value, { signal, immutableEvidence, onProgress: percent => report(Math.min(99, percent)) });
-      if (Array.isArray(rows)) { report(100); return {key, rows, found:true}; }
+      if (Array.isArray(rows)) { report(100); return {key, rows:architectureRows(rows), found:true}; }
     }
   } finally {
     db.close();
@@ -179,7 +180,7 @@ const publicationIdentity = (rows, run, deleted) => JSON.stringify([revision(row
 
 // Capture both publication pointers in one transaction. Hydrating immutable
 // chunks afterwards cannot accidentally mix rows from one run with another.
-export async function readPublishedArchitectureState(scope, { summaryOnly = false, signal, immutableEvidence = false } = {}) {
+export async function readPublishedArchitectureState(scope, { summaryOnly = false, signal, immutableEvidence = false, forPublication = false } = {}) {
   const db = await openCbaIndexedDB({ signal });
   try {
     const tx = db.transaction(XHANDLE_IDB_CBA_STORE, 'readonly'), done = transactionDone(tx);
@@ -200,7 +201,7 @@ export async function readPublishedArchitectureState(scope, { summaryOnly = fals
     const hasAnalysis = !deleted && Boolean(runRecord || (Array.isArray(legacyRows) && legacyRows.length));
     const rows = deleted ? [] : legacyRows || await hydrateRecord(db, XHANDLE_IDB_CBA_STORE, rowRecord, { signal, immutableEvidence });
     const run = deleted ? null : await hydrateRecord(db, XHANDLE_IDB_CBA_STORE, runRecord, { signal });
-    return { identity, hasAnalysis, rows: Array.isArray(rows) ? rows : [], run: run || null, metadata: metadata || {} };
+    return { identity, hasAnalysis, rows: forPublication && Array.isArray(rows) ? rows : architectureRows(rows), run: run || null, metadata: metadata || {} };
   } finally { db.close(); }
 }
 const pendingInMemory = new Map();

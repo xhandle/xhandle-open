@@ -519,6 +519,7 @@ function LegacyEngineeringArtifactPanel({
     publishProgress(initialMessage);
     startActivity(activityId, {
       title: definition.title,
+      project: { workspace: 'code-architecture', id: projectId, name: project?.name || 'Code architecture' },
       step: 0,
       total: sourceTotal,
       message: initialMessage,

@@ -1,3 +1,4 @@
+import {cssPresentationImpact} from './cssPresentationImpact';
 import parseCodeAnalysisJson from '../code-architecture-context/parseCodeAnalysisJson';
 import {readGitHubSnapshotFile,digestText} from '../code-architecture-context/codeSourceAcquisition';
 
@@ -28,7 +29,7 @@ export function proseContinuation(path,before,after,approved,beforeDigest,entry=
 }
 
 export async function assessScopedFileImpact({repo,change,observation,context,referenced,approvedAssessment,signal,readFile=readGitHubSnapshotFile,request=requestImpact}) {
-  const review=message=>needsReview(change.path+': '+message);
+  const review=message=>Object.assign(needsReview(change.path+': '+message),{sourcePath:change.path});
   const read=async(ref,path)=>{try{return await readFile({owner:repo.owner,repo:repo.repo,ref,path,signal,maxBytes:60000,token:repo.token || localStorage.getItem('githubToken') || ''});}catch(error){if(error.code==='SOURCE_FILE_TOO_LARGE')throw review('The file exceeds the bounded assessment limit.');throw error;}};
   const before=change.kind==='added'?null:await read(observation.baselineSha,change.previousPath || change.path);
   const after=await read(observation.targetSha,change.path);
@@ -36,6 +37,13 @@ export async function assessScopedFileImpact({repo,change,observation,context,re
     (before?.content.length || 0)+after.content.length>60000 || /\0/.test(after.content+ (before?.content || '')))
     throw review('The file cannot be assessed completely as bounded text.');
   const beforeDigest=before?await digestText(before.content):null,afterDigest=await digestText(after.content);
+  if(/\.css$/i.test(change.path)){
+    const assessment=cssPresentationImpact({change,before:before?.content ?? null,after:after.content,referenced});
+    if(!assessment.safe)throw review(assessment.reason);
+    return {decision:'no-impact',evidence:{classification:'presentation',impact:'none',method:'css-presentation-v1',
+      reason:assessment.reason,rules:assessment.rules,declarations:assessment.declarations,path:change.path,
+      baselineSha:observation.baselineSha,targetSha:observation.targetSha,beforeDigest,afterDigest}};
+  }
   if(!referenced&&before&&proseContinuation(change.path,before.content,after.content,approvedAssessment,beforeDigest,change)){
     return {decision:'no-impact',evidence:{classification:'plain_text',impact:'none',method:'approved-prose-continuation-v1',
       reason:'Prose-only edit to a previously approved non-executable note; no saved architecture relationships reference this file.',

@@ -1,3 +1,4 @@
+import { readCodeCsciRows, filterCsciRows } from './codeCsciSources';
 import { loadProjectHazardAnalysisRecordState } from '../../project-hazard-analysis/projectHazardAnalysisStorage';
 import { createHazardRowNormalizer } from '../../project-hazard-analysis/classificationResolutionStatus';
 import { getLatestCodeArchitectureHazardRun } from '../../code-architecture-hazard-analysis/codeArchitectureHazardStore';
@@ -82,14 +83,33 @@ async function functionalSources(owner, storage) {
 
 // Optional inputs for normal requirements specifications. Missing analysis is
 // allowed; an existing unreadable analysis must not be silently omitted.
-export async function captureSavedSafetyRequirementSources(owners, storage = localStorage, {signal,onProgress} = {}) {
+export async function captureSavedSafetyRequirementSources(owners, storage = localStorage, {signal,onProgress,architectureSources = []} = {}) {
   const entries=[];
+  const scoped = [];
+  for (const source of architectureSources.filter(source => source.workspaceType === 'code-architecture' && source.csciKeys)) {
+    const {rows,repo} = await readCodeCsciRows(source,storage);
+    const selected = filterCsciRows(rows,source);
+    const traces = list => new Set(list.flatMap(row => [row.traceId, row.id, row.functionalModel?.traceId, ...(row.functionalModel?.sourceTraceIds || [])]).filter(Boolean).map(String));
+    scoped.push({source,aliases:[source.repoId,repo.repoId,repo.repoName].filter(Boolean).map(String),all:traces(rows),selected:traces(selected)});
+  }
   for(const owner of owners) {
     if (signal?.aborted) throw new DOMException('Safety source capture cancelled.', 'AbortError');
+    const ownerScopes = scoped.filter(item => String(item.source.projectId) === String(owner.id) && item.source.workspaceType === owner.workspaceType);
+    if (scoped.length && owner.workspaceType === 'code-architecture' && !ownerScopes.length) continue;
     const analyses=owner.workspaceType==='functional' ? await functionalSources(owner,storage) : await codeSources(owner,storage,{signal,skipIncomplete:true});
     for(const analysis of analyses) {
+      const scope = ownerScopes.find(item => item.aliases.includes(String(analysis.repoId)));
+      if (ownerScopes.length && !scope) continue;
+      let unresolved = 0;
       const add=(headers,rows,records=false,offset=0)=>rows.forEach((raw,index)=>{
         const cells=records?raw:Object.fromEntries(headers.map((header,column)=>[header,raw[column]]));
+        if (scope) {
+          const trace = clean(cells['Trace ID'] || cells['Functional Trace ID'] || cells['Functional Row ID'] || cells.functionalTraceId || cells.sourceTraceId);
+          if (!scope.selected.has(trace)) {
+            if (!scope.all.has(trace) && projectHazardRequirements(cells,{workspaceType:owner.workspaceType,projectId:String(owner.id)}).length) unresolved++;
+            return;
+          }
+        }
         const sourceRowId=clean(cells['Raw Analysis Row ID']||cells['Analysis Row ID']||cells.id)||`legacy-${offset+index}-${semanticHash(cells)}`;
         entries.push(...projectHazardRequirements(cells,{projectId:String(owner.id),workspaceType:owner.workspaceType,analysisId:analysis.analysisId,
           analysisRevision:analysis.revision||null,repoId:analysis.repoId||null,method:analysis.method,sourceRowId}));
@@ -101,6 +121,7 @@ export async function captureSavedSafetyRequirementSources(owners, storage = loc
         }
       } else if(analysis.run?.summaryRows) add([],analysis.run.summaryRows,true);
       else {const summary=analysis.run?.generatedSheets?.Summary;if(summary?.length>1)add(summary[0],summary.slice(1));}
+      if (unresolved) entries.push({id:`safety-scope-gap:${semanticHash([owner.id,analysis.analysisId,scope.source.csciKeys])}`,sourceType:'hazard-derived-requirement',kind:'gap',title:'Safety allocation needs review',text:`${unresolved} saved safety rows could not be allocated to the selected CSCI using their recorded architecture trace. Review their allocation before treating this specification as complete.`,attributes:{'Safety Significant':'Needs review'},ownerProjects:[owner],hazardReferences:[{analysisId:analysis.analysisId,repoId:analysis.repoId}],status:'Needs review'});
     }
   }
   return mergeHazardRequirementSources(entries);

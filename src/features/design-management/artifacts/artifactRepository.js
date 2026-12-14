@@ -48,7 +48,7 @@ export async function readArtifactStorage(fn) { const db = await openArtifactDat
 export async function writeArtifactStorage(stores, fn, { notify = true } = {}) {
   const db = await openArtifactDatabase();
   const tx = db.transaction(stores, 'readwrite');
-  try { const value = await fn(tx); await tx.done; if (notify) notifyArtifactChange(); else window.dispatchEvent(new Event(BACKUP_DATA_CHANGED_EVENT)); return value; }
+  try { const value = await fn(tx); await tx.done; if (notify) notifyArtifactChange(); else if (typeof window !== 'undefined') window.dispatchEvent(new Event(BACKUP_DATA_CHANGED_EVENT)); return value; }
   catch (error) { try { tx.abort(); } catch {} await tx.done.catch(() => {}); throw error; }
   finally { db.close(); }
 }

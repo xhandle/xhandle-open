@@ -126,3 +126,55 @@ test('source row progress keeps an active hazard read alive while a stalled read
   jest.advanceTimersByTime(100);
   await expect(stalled).rejects.toThrow('Reading saved hazard analysis timed out');
 });
+
+
+const scenarioKey = 'xhandle:scenario-catalog:v1';
+const scenarioConfig = { ...config, templateId: 'conops', scenarioSources: [{ scenarioId: 'selected', version: 1 }] };
+const scenarioCatalog = () => ({ version: 1, revision: 7, records: [
+  { id: 'selected', versions: [{ version: 1, scenario: 'Synthetic route', mode: 'Autonomous' }] },
+  { id: 'unselected', versions: [{ version: 1, scenario: 'Synthetic inspection', mode: 'Manual' }] }
+] });
+test('scenario freshness compares the selected snapshot, not the full catalog', async () => {
+  const catalog = scenarioCatalog();
+  localStorage.setItem(scenarioKey, JSON.stringify(catalog));
+  const promise = captureLiveSourceHash(scenarioConfig);
+  const sent = JSON.parse(workers[0].postMessage.mock.calls[0][0].payload.storage[scenarioKey]);
+  expect(sent.records.map(record => record.id)).toEqual(['selected']);
+  expect(sent.revision).toBe(0);
+  catalog.revision++;
+  catalog.records[1].versions[0].scenario = 'Updated unselected inspection';
+  localStorage.setItem(scenarioKey, JSON.stringify(catalog));
+  done(workers[0], 'scenario-checksum');
+  await expect(promise).resolves.toBe('scenario-checksum');
+});
+test('scenario freshness still rejects changes to the selected version', async () => {
+  const catalog = scenarioCatalog();
+  localStorage.setItem(scenarioKey, JSON.stringify(catalog));
+  const promise = captureLiveSourceHash(scenarioConfig);
+  catalog.records[0].versions[0].scenario = 'Changed selected route';
+  localStorage.setItem(scenarioKey, JSON.stringify(catalog));
+  done(workers[0], 'old-checksum');
+  await expect(promise).rejects.toThrow('Source inputs changed during the source check');
+});
+test('freshness rejects source keys added while the worker is running', async () => {
+  const selected = { ...config, architectureSources: [{ projectId: 'p', workspaceType: 'functional' }] };
+  const promise = captureLiveSourceHash(selected);
+  localStorage.setItem('diagram:positions:p:comments:v1', 'new source comment');
+  done(workers[0], 'old-checksum');
+  await expect(promise).rejects.toThrow('Source inputs changed during the source check');
+});
+
+test('legacy verification may outlive the timeout while progressing, but still stops when stalled', async () => {
+  jest.useFakeTimers();
+  const progress = jest.fn();
+  const promise = requestArtifactWorker('project-prepare-document', {}, { onProgress: progress });
+  for (let i = 1; i <= 3; i++) {
+    jest.advanceTimersByTime(119000);
+    workers[0].onmessage({ data: { progress: { stage: 'Verifying saved source content', checkedCharacters: i * 8388608 } } });
+    expect(workers[0].terminate).not.toHaveBeenCalled();
+  }
+  expect(progress).toHaveBeenCalledTimes(3);
+  jest.advanceTimersByTime(120000);
+  await expect(promise).rejects.toThrow('timed out');
+  expect(workers[0].terminate).toHaveBeenCalledTimes(1);
+});

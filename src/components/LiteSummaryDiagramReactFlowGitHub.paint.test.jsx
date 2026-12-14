@@ -875,7 +875,9 @@ test('large architecture opens before React Flow construction and loads only the
  test('small saved diagrams also open at the CSCI overview', async () => {
   await mount('detailed', undefined, {scoped: true, expectedEdges: 0});
   expect(host.querySelector('.react-flow')).toBeNull();
-  expect(host.textContent).toContain('Explore your architecture');
+  expect(host.textContent).toContain('Software configuration items');
+  expect(host.querySelector('[aria-label="Open CSCI Application"]')).not.toBeNull();
+  expect([...host.querySelectorAll('button')].map(button => button.textContent)).toEqual(expect.arrayContaining(['Cards', 'Table', 'Diagram']));
   expect(host.textContent).not.toContain('Browse all relationships');
  });
 

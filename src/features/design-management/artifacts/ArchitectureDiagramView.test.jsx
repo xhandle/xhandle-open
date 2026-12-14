@@ -132,7 +132,9 @@ test('architecture Document is prose, Diagram is a separate view, and citations 
   expect(artifactRequirementRows).not.toHaveBeenCalled();
   const diagramButton = host.querySelector('[title="Diagram view"]');
   expect(diagramButton.getAttribute('aria-pressed')).toBe('false');
-  await click('Command');
+  await act(async () => host.querySelector('[aria-label="View sources for document"]').click());
+  const sourceRow = [...document.querySelectorAll('[role="dialog"] tbody tr')].find(row => row.textContent.startsWith('Command'));
+  await act(async () => [...sourceRow.querySelectorAll('button')].find(button => button.textContent === 'Diagram').click());
   await until(() => NativeCodeArchitectureDiagram.mock.calls.length > 0);
   expect(host.querySelector('.artifact-paper')).toBeNull();
   expect(host.querySelector('[data-architecture="true"]')).not.toBeNull();

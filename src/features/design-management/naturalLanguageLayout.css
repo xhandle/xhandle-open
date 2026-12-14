@@ -1,6 +1,8 @@
 /* Bound scrolling to the work surface; never grow the application page. */
 .natural-language-design { display:flex; flex-direction:column; flex:1; min-height:0; min-width:0; overflow:hidden; }
 .design-toolbar { flex:none; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px 12px; padding:6px 10px; border-bottom:1px solid var(--border); background:var(--card); }
+/* The collapsed dock floats over the top-right corner instead of reserving workspace width. */
+:root[data-xhandle-collaborator-dock="collapsed"] .design-toolbar { padding-right:74px; }
 .design-toolbar-actions { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
 .design-toolbar button { white-space:nowrap; }
 .natural-language-design .design-split-workspace { flex:1; min-height:0; min-width:0; overflow:hidden; }

@@ -74,3 +74,11 @@ test('finished-empty picker is logged, while closing a pending picker cancels th
  act(()=>button('Cancel').click());act(()=>jest.advanceTimersByTime(60000));
  expect(recordDiagnostic.mock.calls.some(([event])=>event.error?.[0]?.code==='HAZARD_PICKER_STILL_LOADING')).toBe(false);
 });
+test('cards and table show linked methods and distinguish partial results',()=>{
+ render({savedHazards:{runs:[{id:'a',hazardMethod:'STPA-Textbook',runState:'incomplete',analysisScope:{mode:'selected',csciKeys:['c0']}},{id:'b',hazardMethod:'HARA',runState:'complete',analysisScope:{mode:'selected',csciKeys:['c0']}}]}});
+ act(()=>button('Choose CSCIs').click());
+ expect(document.querySelector('[aria-label="Saved analyses for Component 0"]').textContent).toBe('STPA · Partial · HARA · Complete');
+ act(()=>button('Table').click());
+ expect(document.querySelector('tbody tr').textContent).toContain('STPA · Partial · HARA · Complete');
+ expect(document.querySelectorAll('tbody tr')[1].textContent).toContain('No saved analysis linked');
+});

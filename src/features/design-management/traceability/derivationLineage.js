@@ -36,7 +36,7 @@ const functionalAlias = source => `functional:${JSON.stringify([source.workspace
 // Keep identity and the recorded functional exchange; never copy code snapshots
 // or original hazard inventories into every row of the matrix.
 export function lineageCitation(source) {
-  const fields = ['id', 'sourceType', 'artifactId', 'objectId', 'recordId', 'revision', 'contentHash', 'diagramId', 'diagramHash', 'elementId', 'elementType', 'workspaceType', 'projectId', 'repoId', 'functionalTraceId', 'sourceTraceId', 'title', 'text'];
+  const fields = ['id', 'sourceType', 'artifactId', 'objectId', 'recordId', 'revision', 'contentHash', 'contentHashAlgorithm', 'diagramId', 'diagramHash', 'elementId', 'elementType', 'workspaceType', 'projectId', 'repoId', 'functionalTraceId', 'sourceTraceId', 'title', 'text'];
   const value = Object.fromEntries(fields.filter(key => source[key] != null).map(key => [key, source[key]]));
   if (source.element) value.element = { id: source.element.id, from: source.element.from, to: source.element.to, label: source.element.label, details: source.element.details };
   return value;
@@ -80,8 +80,9 @@ export async function buildDerivationLineage(inputNodes, links = [], { signal, o
       if (['artifact-object', 'hazard-tracking-record'].includes(citation.sourceType)) warn(child.id, 'A cited upstream object is missing from the selected sources.');
       continue;
     }
-    const comparable = citation.sourceType === 'artifact-object' && citation.contentHash && parent.sourceContentHash;
-    const stale = comparable ? citation.contentHash !== parent.sourceContentHash : citation.revision != null && parent.revision !== citation.revision;
+    const parentHash = citation.contentHashAlgorithm === 'tree-v2' ? parent.sourceContentHashV2 : parent.sourceContentHash;
+    const comparable = citation.sourceType === 'artifact-object' && citation.contentHash && parentHash;
+    const stale = comparable ? citation.contentHash !== parentHash : citation.revision != null && parent.revision !== citation.revision;
     connect(child, parent, stale ? 'Historical source reference: review against the current source revision.' : '');
   }
   for (const link of links) {

@@ -13,7 +13,7 @@ export function matchesRequirementSource(meta, config) {
 // Cite the exact requirement object and revision. Its source artifact retains
 // the full decomposition and original evidence; do not copy those graphs into
 // every software/hardware drafting request.
-export function requirementSourceEntries(meta, objects, revision) {
+export function requirementSourceEntries(meta, objects, revision, evidenceHash = semanticHash, contentHashAlgorithm = null) {
   const selected = objects.filter(object => !object.deleted && (object.kind === 'requirement' || object.kind === 'gap'));
   if (!selected.some(object => object.kind === 'requirement' && artifactObjectText(object).trim())) {
     throw new Error(`Generate the ${getTemplate(meta.templateId).name} with requirement statements before deriving this specification.`);
@@ -21,7 +21,7 @@ export function requirementSourceEntries(meta, objects, revision) {
   return selected.map(object => ({
     id: `artifact-object:${meta.id}:${object.id}`, sourceType: 'artifact-object', templateId: meta.templateId,
     artifactId: meta.id, artifactTitle: meta.title, objectId: object.id, revision,
-    contentHash: semanticHash(object), title: object.title || '', text: artifactObjectText(object),
+    contentHash: evidenceHash(object), ...(contentHashAlgorithm ? { contentHashAlgorithm } : {}), title: object.title || '', text: artifactObjectText(object),
     kind: object.kind, status: object.status || null, evidenceIssue: object.evidenceIssue || null,
     attributes: object.attributes || {}, upstreamSourceIds: object.sourceIds || [],
     ownerProjects: meta.config.ownerProjects || [{ id: meta.config.projectId, workspaceType: meta.config.workspaceType }],

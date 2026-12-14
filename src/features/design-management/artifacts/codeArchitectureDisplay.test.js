@@ -1,3 +1,4 @@
+import { presentationKey } from './architecturePresentation';
 import { codeArchitectureDisplay } from './codeArchitectureDisplay';
 import { abstractCodeArchitecture } from './codeArchitectureAbstraction';
 import { architecturePages, architecturePageForElement } from './architecturePages';
@@ -95,4 +96,28 @@ test('functional hierarchy evidence accompanies its children in every view and c
     }
   }
   expect(seen).toEqual(new Set(saved.snapshot.nodes.filter(node => node.group).map(node => node.id)));
+});
+
+
+test('scoped CSCI views exclude outside nodes and interfaces without changing evidence', () => {
+  const raw = { nodes: [
+    { id: 'a', label: 'Producer', displayArchitecture: { subsystem: 'One', csci: 'Shared' }, architectures: [] },
+    { id: 'b', label: 'Consumer', displayArchitecture: { subsystem: 'Two', csci: 'Shared' }, architectures: [] },
+    { id: 'c', label: 'Neighbor', displayArchitecture: { subsystem: 'Three', csci: 'Other' }, architectures: [] }
+  ], edges: [{ id: 'ab', from: 'a', to: 'b', label: 'Command' }, { id: 'bc', from: 'b', to: 'c', label: 'Boundary' }] };
+  const saved = { id: 'scoped', workspaceType: 'code-architecture', abstraction: 'csci', csciKeys: [JSON.stringify(['One', 'Shared']), JSON.stringify(['Two', 'Shared'])], snapshot: abstractCodeArchitecture(raw, 'csci') };
+  const before = JSON.stringify(saved);
+  const pages = architecturePages(saved);
+  expect(pages).toHaveLength(1);
+  expect(presentationKey('artifact', pages[0])).not.toBe(presentationKey('artifact', saved));
+  expect(pages[0].snapshot.nodes.map(node => node.displayArchitecture.subsystem).sort()).toEqual(['One', 'Two']);
+  expect(pages[0].snapshot.edges).toHaveLength(1);
+  expect(pages[0].snapshot.nodes.filter(node => node.scopeRole === 'boundary')).toHaveLength(0);
+  expect(pages[0].csciKeys).toEqual(saved.csciKeys);
+  expect(codeArchitectureDisplay(pages[0]).abstraction).toBe('csci');
+  const single = architecturePages({ ...saved, csciKeys: [saved.csciKeys[0]] })[0];
+  expect(single.snapshot.nodes).toHaveLength(1);
+  expect(single.snapshot.edges).toHaveLength(0);
+  expect(codeArchitectureDisplay(single).rows).toEqual([expect.objectContaining({ fromFunction: 'Shared', toFunction: '' })]);
+  expect(JSON.stringify(saved)).toBe(before);
 });

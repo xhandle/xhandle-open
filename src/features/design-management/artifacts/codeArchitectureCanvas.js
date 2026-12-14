@@ -90,17 +90,24 @@ export function codeArchitectureCanvas(diagram) {
   const legacySizes = Object.fromEntries(projected.filter(node => !diagram.presentation?.geometry?.[node.id]?.width)
     .map(node => [ids.get(node.id), { width: node.width || node.style?.width, height: node.height || node.style?.height }]));
   const nodeSources = new Map(), sourceNodes = new Map(), nodeLabels = {}, sizes = {};
-  const nodes = view.map(node => {
+  const boundaryIds = new Set(diagram.snapshot.nodes.filter(node => node.scopeRole === 'boundary').map(node => node.id));
+  let nodes = view.map(node => {
     const id = ids.get(node.id), group = !leaf(node);
     const source = display.nodeSources.get(node.id) || node.id;
     nodeSources.set(id, source);
     sourceNodes.set(source, id);
-    nodeLabels[id] = node.data.label;
+    const boundary = boundaryIds.has(source);
+    const label = boundary ? `Boundary: ${node.data.label}` : node.data.label;
+    nodeLabels[id] = label;
     const width = node.width || node.style?.width, height = node.height || node.style?.height;
     if (!group && width && height) sizes[id] = { width, height };
-    return { id, label: node.data.label, details: node.data.description || '', group, groupType: node.data.groupKind,
-      parentId: ids.get(node.parentNode), position: node.position, width, height };
+    return { id, label, details: boundary ? 'Connected CSCI outside the selected scope.' : diagram.snapshot.nodes.find(item => item.id === source)?.details || node.data.description || '', group, groupType: node.data.groupKind,
+      parentId: boundary ? null : ids.get(node.parentNode), position: boundary ? { x: node.position.x + (view.find(parent => parent.id === node.parentNode)?.position.x || 0), y: node.position.y + (view.find(parent => parent.id === node.parentNode)?.position.y || 0) } : node.position, width: boundary ? 240 : width, height: boundary ? 32 : height };
   });
+  for (const node of nodes) if (boundaryIds.has(nodeSources.get(node.id))) sizes[node.id] = { width: 240, height: 32 };
+  // Empty context containers must not appear as additional selected CSCIs.
+  let previousSize;
+  do { previousSize = nodes.length; const parents = new Set(nodes.map(node => node.parentId)); nodes = nodes.filter(node => !node.group || parents.has(node.id)); } while (nodes.length !== previousSize);
   // Snapshot edges at coarse levels contain the original relationships. Expand
   // those into rows at the SAME projected endpoints; aggregation is presentation.
   const rows = [], edges = [], included = new Set(), routeKeys = new Map(), edgeTargets = new Map();
@@ -122,8 +129,8 @@ export function codeArchitectureCanvas(diagram) {
     const oldFrom = from.replace(/^n:code:/, ''), oldTo = to.replace(/^n:code:/, '');
     routeKeys.set(`e:cba-aggregate:directional:${oldFrom}->${oldTo}`, `pair:${pair}`);
     routeKeys.set(`e:cba-aggregate:bidirectional:${[oldFrom, oldTo].sort().join('<->')}`, `bipair:${[from, to].sort().join('<->')}`);
-    for (const relationship of edge.relationships?.length ? edge.relationships : [edge]) {
-      const row = { fromFunction: from.slice(2), toFunction: to.slice(2), controlAction: relationship.label || edge.label || '',
+    for (const relationship of diagram.displayScope === 'selected-cscis-only' || edge.summaryLabel ? [edge] : edge.relationships?.length ? edge.relationships : [edge]) {
+      const row = { fromFunction: from.slice(2), toFunction: to.slice(2), controlAction: edge.summaryLabel || (diagram.displayScope === 'selected-cscis-only' ? 'Interface · description pending' : relationship.label || edge.label || ''),
         controlDetails: relationship.details || '', rowRef: relationship.id };
       const target = `e:${from}->${to}-${rows.length}`;
       edgeTargets.set(relationship.nativeId || relationship.row?.edgeId || relationship.id, target);
@@ -131,6 +138,7 @@ export function codeArchitectureCanvas(diagram) {
       rows.push(row); included.add(from); included.add(to);
       edges.push({ id: relationship.id, from, to, label: row.controlAction, row });
       nodeSources.set(relationship.id, diagram.displayOwners?.[edge.id] || edge.id);
+      if (relationship === edge) for (const member of edge.relationships || []) nodeSources.set(member.id, diagram.displayOwners?.[edge.id] || edge.id);
     }
   }
   for (const node of nodes) if (!node.group && !included.has(node.id)) rows.push({ fromFunction: node.id.slice(2), toFunction: '', controlAction: '' });
@@ -152,6 +160,6 @@ export function codeArchitectureCanvas(diagram) {
       targetId: ids.get(comment.targetId) || edgeTargets.get(comment.targetId) || comment.targetId }))),
   };
   const adapted = { ...diagram, presentation: retainSavedHierarchy(diagram.presentation, nodes, groups, sizes, legacySizes),
-    snapshot: { nodes, edges, native: { rows, storage, nodeLabels, preserveGeometry: true } } };
+    snapshot: { nodes, edges, native: { rows, storage, nodeLabels, boundaryNodeIds: nodes.filter(node => boundaryIds.has(nodeSources.get(node.id))).map(node => node.id), preserveGeometry: true } } };
   return { diagram: adapted, nodeSources, sourceNodes };
 }

@@ -1,3 +1,4 @@
+import ActiveProjectsModal, { activeProjectEntries } from "./ActiveProjectsModal";
 import React, { createContext, useContext, useMemo, useState, useCallback, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown, Loader2 } from "lucide-react";
@@ -43,6 +44,7 @@ export function ActivityProvider({ children }) {
         step: payload.step ?? 0,
         total: payload.total ?? 0,
         message: payload.message || "",
+        project: payload.project || null,
         createdAt: Date.now()
       });
       return next;
@@ -105,11 +107,15 @@ function ProgressBar({ step, total, indeterminate, label }) {
   );
 }
 
-export function ActivitiesButton() {
+export function ActivitiesButton({ onOpenProject } = {}) {
   const { activities } = useActivityCenter();
   const visibleActivities = visibleActivityEntries(activities);
   const running = visibleActivities.some(([, activity]) => activity.status === "running");
   const [open, setOpen] = useState(false);
+  const [showProjects, setShowProjects] = useState(false);
+  const closeProjects = useCallback(() => setShowProjects(false), []);
+  const projects = activeProjectEntries(activities);
+  const openProject = project => { if (!onOpenProject) return; setOpen(false); setShowProjects(false); onOpenProject(project); };
   const [dropdownPosition, setDropdownPosition] = useState({ top: 0, right: 8 });
   const buttonRef = useRef(null);
   const dropdownRef = useRef(null);
@@ -153,10 +159,11 @@ export function ActivitiesButton() {
       ref={dropdownRef}
       id="activities-dropdown"
       className="fixed z-[2147483000] w-96 max-w-[90vw] rounded-xl border bg-white p-2 shadow-xl"
-      style={dropdownPosition}
+      style={{ ...dropdownPosition, maxHeight: "min(70vh, 560px)", overflowY: "auto" }}
       role="status"
       aria-live="polite"
     >
+      <div className="flex justify-end border-b pb-1 mb-1"><button type="button" className="text-xs rounded px-2 py-1 hover:bg-neutral-100" onClick={() => { setOpen(false); setShowProjects(true); }}>Active projects · {projects.length}</button></div>
       {visibleActivities.length === 0 ? (
         <div className="p-3 text-sm text-neutral-500">No active activities.</div>
       ) : (
@@ -170,7 +177,7 @@ export function ActivitiesButton() {
               <div key={id} className="p-3 rounded-lg hover:bg-neutral-50">
                 <div className="flex items-center gap-2">
                   {a.status === "running" && <Loader2 className="w-4 h-4 animate-spin text-neutral-500" />}
-                  <div className="font-medium text-sm min-w-0 break-words [overflow-wrap:anywhere]">{a.title}</div>
+                  <div className="font-medium text-sm min-w-0 break-words [overflow-wrap:anywhere]">{a.project && onOpenProject ? <button type="button" className="text-left hover:underline" onClick={() => openProject(a.project)}>{a.project.name} · {a.title}</button> : a.title}</div>
                   <div className="ml-auto text-xs text-neutral-500 capitalize">
                     {a.statusLabel || a.status}{pct != null ? ` · ${pct}%` : ""}
                   </div>
@@ -218,6 +225,7 @@ export function ActivitiesButton() {
       </button>
 
       {dropdown}
+      {showProjects && <ActiveProjectsModal projects={projects} onClose={closeProjects} onOpen={openProject} />}
     </div>
   );
 }

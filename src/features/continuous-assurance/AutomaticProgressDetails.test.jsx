@@ -27,12 +27,14 @@ test('chunk graph starts at resumed count rather than fabricating zero-based his
  }finally{act(()=>root.unmount());}
 });
 
-test('recovery counts and revisions are distinct from the latest drift target',()=>{
- const progress={status:'running',updateStage:'recovery',completed:30,total:143,updateTargetSha:'a'.repeat(40),latestTargetSha:'b'.repeat(40)};
- expect(automaticProgressHeading(progress)).toBe('Recovering previous update: 30 / 143 files');
- expect(automaticProgressHeading({...progress,updateStage:'latest'})).toBe('Updating latest checked revision: 30 / 143 files');
+test('shows a single net plan and separates additional callers from changes',()=>{
+ const progress={status:'running',completed:2,total:5,plan:{baselineSha:'a'.repeat(40),previousTarget:'b'.repeat(40),
+  targetSha:'c'.repeat(40),added:1,modified:1,renamed:1,deleted:1,additional:1,resumed:2,reused:0}};
+ expect(automaticProgressHeading(progress)).toBe('Net architecture update · 2 / 5 files');
  const host=document.createElement('div'),root=createRoot(host);
  try{act(()=>root.render(<UpdateRevisionDetails progress={progress}/>));
- expect(host.textContent).toContain('Recovery target aaaaaaaa');expect(host.textContent).toContain('Latest checked revision bbbbbbbb follows after recovery');
+ expect(host.textContent).toContain('Baseline aaaaaaaa → target cccccccc');
+ expect(host.textContent).toContain('Superseded bbbbbbbb retained in History');
+ expect(host.textContent).toContain('Additional callers1');
  }finally{act(()=>root.unmount());}
 });

@@ -1,7 +1,8 @@
 import 'fake-indexeddb/auto';
 import React,{act} from 'react';
 import {createRoot} from 'react-dom/client';
-import AssuranceDashboard from './AssuranceDashboard';
+import Dashboard from './AssuranceDashboard';
+import {ActivityProvider,ActivitiesButton} from '../../components/activity/ActivityCenter';
 import {assessRepository} from './repositoryAssessment';
 
 jest.mock('../../components/generateFunctionalDecompositionFromGitHub',()=>({
@@ -15,6 +16,10 @@ global.IS_REACT_ACT_ENVIRONMENT=true;
 global.TextEncoder=require('util').TextEncoder;
 Object.defineProperty(global,'crypto',{value:require('crypto').webcrypto,configurable:true});
 global.structuredClone=value=>require("v8").deserialize(require("v8").serialize(value));
+function AssuranceDashboard(props){
+  return <ActivityProvider><ActivitiesButton onOpenProject={props.onOpenProject}/><Dashboard {...props}/></ActivityProvider>;
+}
+
 test('explicit enablement records a check, pages its changes and restores history on reopen',async()=>{
   const props={projects:[{id:'p',name:'Example',repos:[{id:'s',owner:'example',repo:'source',branch:'main',commitSha:'a'.repeat(40)}]}]};
   assessRepository.mockResolvedValue({targetSha:'b'.repeat(40),baselineSha:'a'.repeat(40),outstanding:Array.from({length:75},(_,i)=>({kind:'modified',path:'path-'+i})),sinceLastCheck:null});
@@ -227,4 +232,85 @@ test('project navigation opens its active repository instead of the first projec
     expect(host.textContent).toContain('Choose an architecture source');
     expect(host.textContent).not.toContain('First project · example/first');
   } finally {act(()=>root.unmount());}
+});
+
+test('Activities follows scoped progress, opens the monitored project and records a stop',async()=>{
+  const project={id:'activity',name:'Example',repos:[{id:'source',owner:'example',repo:'control',branch:'main',commitSha:'a'.repeat(40)}]};
+  const onOpenProject=jest.fn();
+  assessRepository.mockResolvedValue({targetSha:'b'.repeat(40),baselineSha:'a'.repeat(40),outstanding:[]});
+  const run=jest.spyOn(require('./automaticArchitectureUpdate'),'runAutomaticArchitectureUpdate')
+    .mockImplementationOnce(({onProgress,signal})=>new Promise(resolve=>{
+      onProgress({status:'running',phase:'Preparing scoped analysis'});
+      onProgress({status:'running',phase:'Analyzing changed source',path:'src/control.js',completed:2,total:5,totalChunks:3,completedChunks:1});
+      signal.addEventListener('abort',()=>resolve());
+    }));
+  const host=document.createElement('div'),root=createRoot(host);
+  const click=name=>act(()=>[...host.querySelectorAll('button')].find(item=>item.textContent===name).click());
+  const dropdown=()=>document.querySelector('#activities-dropdown');
+  try{
+    act(()=>root.render(<AssuranceDashboard projects={[project]} onOpenProject={onOpenProject}/>));
+    await act(async()=>{await new Promise(resolve=>setTimeout(resolve,60));});
+    act(()=>host.querySelector('[aria-label="Automatic architecture updates"]').click());
+    click('Activities');
+    click('Check for changes');
+    expect(dropdown().textContent).toContain('Checking repository changes');
+    for(let i=0;i<50 && !run.mock.calls.length;i++)await act(async()=>{await new Promise(resolve=>setTimeout(resolve,10));});
+    expect(dropdown().textContent).toContain('src/control.js');
+    expect(dropdown().textContent).toContain('2 / 5 files · 1 / 3 chunks saved');
+    expect(dropdown().querySelector('[role=progressbar]').getAttribute('aria-valuenow')).toBe('40');
+    act(()=>[...dropdown().querySelectorAll('button')].find(item=>item.textContent==='Example · Continuous Assurance').click());
+    expect(onOpenProject).toHaveBeenCalledWith(expect.objectContaining({workspace:'continuous-assurance',id:'activity',repoId:'source'}));
+    click('Activities');
+    click('Stop automatic update');
+    for(let i=0;i<50 && !dropdown().textContent.includes('canceled');i++)await act(async()=>{await new Promise(resolve=>setTimeout(resolve,10));});
+    expect(dropdown().textContent).toContain('canceled');
+    expect(dropdown().querySelector('[role=progressbar]')).toBeNull();
+  }finally{act(()=>root.unmount());run.mockRestore();}
+});
+
+test('a running check survives leaving the workspace and viewing another source, then finishes in the background',async()=>{
+  const project={id:'background',name:'Example',repos:[{id:'source',owner:'example',repo:'control',branch:'main',commitSha:'a'.repeat(40)}]};
+  const other={id:'alternative',name:'Other',repos:[{id:'other',owner:'example',repo:'other',branch:'main'}]};
+  const projects=[project,other],onSourceUpdated=jest.fn();
+  const revision={sequence:1,commitSha:'b'.repeat(40)};
+  assessRepository.mockResolvedValue({targetSha:revision.commitSha,baselineSha:project.repos[0].commitSha,outstanding:[]});
+  let finish;
+  const run=jest.spyOn(require('./automaticArchitectureUpdate'),'runAutomaticArchitectureUpdate')
+    .mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
+  const host=document.createElement('div'),root=createRoot(host);
+  const render=(visible,target=project)=>act(()=>root.render(<AssuranceDashboard projects={projects} visible={visible}
+    initialProjectId={target.id} initialRepoId={target.repos[0].id} initialBranch={target===project?'release':'main'}
+    onSourceUpdated={onSourceUpdated}/>));
+  const click=name=>act(()=>[...host.querySelectorAll('button')].find(item=>item.textContent===name).click());
+  const waitFor=async predicate=>{
+    for(let i=0;i<100 && !predicate();i++)await act(async()=>{await new Promise(resolve=>setTimeout(resolve,10));});
+    expect(Boolean(predicate())).toBe(true);
+  };
+  try{
+    render(true);
+    await waitFor(()=>host.textContent.includes('Check for changes'));
+    act(()=>host.querySelector('[aria-label="Automatic architecture updates"]').click());
+    click('Check for changes');
+    await waitFor(()=>finish);
+    const {signal,onProgress}=run.mock.calls[0][0];
+    render(false);
+    expect(host.querySelector('.assurance')).toBeNull();
+    expect(signal.aborted).toBe(false);
+    act(()=>onProgress({status:'running',phase:'Analyzing changed source',path:'src/control.js',completed:3,total:5,plan:{baselineSha:project.repos[0].commitSha,targetSha:revision.commitSha}}));
+    click('Activities');
+    expect(document.querySelector('#activities-dropdown').textContent).toContain('3 / 5 files');
+    render(true,other);
+    expect(host.textContent).toContain('Other · example/other');
+    expect(host.textContent).not.toContain('src/control.js');
+    render(true);
+    expect(host.textContent).toContain('3 / 5 files');
+    expect(host.textContent).toContain('src/control.js');
+    expect(signal.aborted).toBe(false);
+    expect(run).toHaveBeenCalledTimes(1);
+    render(false);
+    await act(async()=>finish({revision,files:5}));
+    await waitFor(()=>onSourceUpdated.mock.calls.length);
+    expect(onSourceUpdated).toHaveBeenCalledWith(expect.objectContaining({projectId:project.id,repo:expect.objectContaining({branch:'release'}),revision}));
+    expect(document.querySelector('#activities-dropdown').textContent).toContain('Architecture baseline updated');
+  }finally{act(()=>root.unmount());run.mockRestore();}
 });

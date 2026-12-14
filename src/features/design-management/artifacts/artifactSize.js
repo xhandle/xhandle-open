@@ -13,9 +13,14 @@ export function evidenceBudget() {
   function reference(value) {
     if (!value || typeof value !== 'object') return value;
     if (seen.has(value)) return seen.get(value);
+    // Immutable architecture payloads are stored source data, not narrative
+    // evidence. Budget their citation metadata here; storage and request batching
+    // govern the complete snapshot separately. Never change the saved object.
+    const architecture = value.sourceType === 'architecture-diagram' || value.sourceType === 'architecture-element';
+    const entries = Object.entries(value).filter(([key]) => !architecture || !['snapshot', 'element'].includes(key));
     const node = Array.isArray(value)
       ? ['array', value.map(reference)]
-      : ['object', Object.entries(value).map(([key, child]) => [key, reference(child)])];
+      : ['object', entries.map(([key, child]) => [key, reference(child)])];
     const serialized = JSON.stringify(node);
     if (!unique.has(serialized)) {
       unique.set(serialized, unique.size);

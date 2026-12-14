@@ -24,15 +24,21 @@ export default function AutomaticProgressDetails({progress}){
 }
 
 export function automaticProgressHeading(progress){
-  if(progress?.status==='running' && ['recovery','latest'].includes(progress.updateStage)){
-    const label=progress.updateStage==='recovery'?'Recovering previous update':'Updating latest checked revision';
-    return Number.isFinite(progress.total)?`${label}: ${progress.completed || 0} / ${progress.total} files`:label;
+  if(progress?.status==='running' && progress.plan && Number.isFinite(progress.total)){
+    return `Net architecture update · ${progress.completed || 0} / ${progress.total} files`;
   }
   return progress?.phase || 'Automatic update';
 }
+
 export function UpdateRevisionDetails({progress}){
-  if(progress?.status!=='running' || !progress.updateTargetSha)return null;
-  return <small className="as-update-revisions">{progress.updateStage==='recovery'
-    ? `Recovery target ${progress.updateTargetSha.slice(0,8)} · Latest checked revision ${progress.latestTargetSha?.slice(0,8)} follows after recovery`
-    : `Target ${progress.updateTargetSha.slice(0,8)} · Recovery complete`}</small>;
+  const plan=progress?.plan;
+  if(!plan)return null;
+  return <div className="as-update-revisions">
+    <strong>Baseline {plan.baselineSha.slice(0,8)} → target {plan.targetSha.slice(0,8)}</strong>
+    {plan.previousTarget && <span> · Superseded {plan.previousTarget.slice(0,8)} retained in History</span>}
+    <dl>{[['added','New in Git'],['modified','Modified in Git'],['deleted','Deleted in Git'],['renamed','Renamed in Git'],['excludedTests','Tests excluded'],['excludedNonProduction','Development / generated files excluded'],['additional','Additional callers'],
+      ['resumed','Previously reviewed'],['reused','Reused analyses']].map(([key,label])=>
+      <div key={key}><dt>{label}</dt><dd>{plan[key] ?? 0}</dd></div>)}</dl>
+    {progress.impactReason && <span>Dependency review triggered by {progress.impactReason}</span>}
+  </div>;
 }

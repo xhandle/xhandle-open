@@ -95,3 +95,11 @@ it('retains source-cited integration proposals for Python without admitting ordi
  expect(decompositionRowsAllowed({...proposal,integrationEvidence:undefined},ledger)).toBe(false);
  expect(decompositionRowsAllowed({...proposal,fromFile:'tests/source.py'},ledger)).toBe(false);
 });
+
+it('filters test origins and destinations even for legacy rows or explicit historical focus',()=>{
+ const source={fromFile:'src/controller.js',toFile:'src/client.js'};
+ const rows=[source,{...source,toFile:'src/client.spec.js'},{...source,fromFile:'src/__tests__/helpers.ts'},
+  {...source,relationshipEvidence:{fromFile:'tests/example.py'}},{...source,grounding:{currentFile:'src/UnitTest.java'}}];
+ expect(scopeFunctionalDecomposition(rows,{})).toEqual([source]);
+ expect(decompositionTableEntries(rows,true,1)).toEqual([{row:source,sourceIndex:0}]);
+});

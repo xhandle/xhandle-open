@@ -30,3 +30,20 @@ test('review graph shows actual completed review events rather than repository t
   expect(host.textContent).not.toContain('Outstanding files over time');
  }finally{act(()=>root.unmount());}
 });
+
+ test('drift headline uses the matching update scope, not the repository comparison',()=>{
+ const host=document.createElement('div'),root=createRoot(host);
+ const latest={total:247,counts:{added:100,modified:147},baselineSha:'a'.repeat(40),targetSha:'b'.repeat(40)};
+ const props={latest,history:[],sha:latest.baselineSha,setSha:()=>{},openTab:()=>{}};
+ try {
+  act(()=>root.render(<DriftOverview {...props} updateProgress={{total:160,completed:30,plan:latest}}/>));
+  expect(host.querySelectorAll('.as-metric')[1].textContent).toContain('Files to account for160');
+  expect(host.querySelector('.as-ring b').textContent).toBe('160');
+  expect(host.textContent).toContain('30 accounted for · 130 remaining');
+  expect(host.textContent).toContain('Repository comparison · 247 changed files');
+  act(()=>root.render(<DriftOverview {...props} updateProgress={{total:160,plan:{...latest,targetSha:'c'.repeat(40)}}}/>));
+  expect(host.querySelectorAll('.as-metric')[1].textContent).toContain('Scope not yet determined');
+  act(()=>root.render(<DriftOverview {...props} latest={{...latest,total:0}}/>));
+  expect(host.querySelectorAll('.as-metric')[1].textContent).toContain('Files to account for0');
+ } finally {act(()=>root.unmount());}
+});

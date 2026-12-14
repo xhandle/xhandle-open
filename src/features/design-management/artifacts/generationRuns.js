@@ -32,7 +32,7 @@ export function startGenerationRun(key, work, metadata = {}) {
     emit(key, { ...generationRunState(key), running: false, status: error.name === 'AbortError' ? 'paused' : 'error', details: { ...generationRunState(key).details, stage: error.name === 'AbortError' ? 'paused' : 'error' }, progress: '', error: error.name === 'AbortError' ? 'Paused. Completed work is saved.' : error.message });
     throw error;
   }).finally(() => { if (runs.get(key) === run) runs.delete(key); });
-  runs.set(key, run); emit(key, { runId: ++sequence, title: metadata.title || 'Engineering artifact generation', startedAt: Date.now(), running: true, status: 'running', progress: 'Starting generation…', details: { stage: 'preparing' }, error: '' });
+  runs.set(key, run); emit(key, { runId: ++sequence, title: metadata.title || 'Engineering artifact generation', project: metadata.project || null, startedAt: Date.now(), running: true, status: 'running', progress: 'Starting generation…', details: { stage: 'preparing' }, error: '' });
   // Work continues without an editor subscriber; avoid an unhandled rejection if
   // its caller disappears. The returned promise still rejects for active callers.
   run.promise.catch(() => {});

@@ -1,3 +1,4 @@
+import { createProjectEvidenceHash } from '../artifacts/projectEvidenceHash';
 import { readArtifactStorage, writeArtifactStorage } from '../artifacts/artifactRepository';
 import { newId, semanticHash, mergeProposal } from '../artifacts/artifactModel';
 import { consolidatedHazardSources } from '../artifacts/hazardTrackingSources';
@@ -121,6 +122,7 @@ const sourceIdentity = meta => ({ id: meta.id, revision: meta.revision, draft: m
 export async function collectScope(config, profile, { signal, legacy, models } = {}) {
   const nodes = new Map(), availability = Object.fromEntries(profile.roles.map(role => [role.id, { ready: false, messages: [] }])), sourceManifest = [], provenance = [], native = [];
   const rolesByArtifact = new Map();
+  const evidenceHash = createProjectEvidenceHash();
   for (const role of profile.roles) for (const id of config.bindings[role.id] || []) {
     if (!rolesByArtifact.has(id)) rolesByArtifact.set(id, []); rolesByArtifact.get(id).push(role);
   }
@@ -132,7 +134,7 @@ export async function collectScope(config, profile, { signal, legacy, models } =
       title: object.title || object.name || object.label || object.id, text: object.text || object.description || object.attributes?.Description || '',
       kind, requirementDerivation: requirementDerivationMode(meta.config), roles: assigned.map(role => role.id), hash: engineeringIdentity(object), revision, draft,
       unresolved: kind === 'gap' || !!object.evidenceIssue || ['stale', 'unavailable'].includes(meta.freshness), artifactTitle: meta.title, navigateId: object.navigateId || objectId,
-      templateId: meta.templateId, citations: object.citations || (object.sourceEvidence || []).filter(Boolean).map(lineageCitation), sourceAliases: object.sourceAliases || [], sourceContentHash: semanticHash(object) };
+      templateId: meta.templateId, citations: object.citations || (object.sourceEvidence || []).filter(Boolean).map(lineageCitation), sourceAliases: object.sourceAliases || [], sourceContentHash: semanticHash(object), sourceContentHashV2: evidenceHash(object) };
     nodes.set(id, node); assigned.forEach(role => { if (!draft && !node.unresolved) availability[role.id].ready = true; });
     for (const link of object.links || []) if (Object.hasOwn(nativeTypes, link.type)) native.push({ from: id, targetObjectId: link.toId, targetArtifactId: link.artifactId, type: nativeTypes[link.type], rationale: link.rationale || 'Existing typed source relationship; review before confirming engineering coverage.' });
   };
@@ -172,7 +174,7 @@ export async function collectScope(config, profile, { signal, legacy, models } =
         for (const object of objects) {
           const original = object.kind === 'architecture-element' ? { ...object, kind: 'design' } : object;
           add(meta, { ...original, citations: (object.sourceEvidence?.length ? object.sourceEvidence : (object.sourceIds || []).map(id => sources.get(id))).filter(Boolean).map(lineageCitation) }, revision?.number || 0, draft, roles);
-          const captured = nodes.get(referenceKey(meta.id, object.id)); if (captured) captured.sourceContentHash = semanticHash(object);
+          const captured = nodes.get(referenceKey(meta.id, object.id)); if (captured) { captured.sourceContentHash = semanticHash(object); captured.sourceContentHashV2 = evidenceHash(object); }
           // Citations remain inspectable provenance and never qualify as engineering relationships.
           if (object.sourceIds?.length) provenance.push({ artifactId: id, objectId: object.id, count: object.sourceIds.length });
         }

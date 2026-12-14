@@ -1,3 +1,4 @@
+import { codeDisplayDiagram } from './codeArchitectureDisplay';
 import { codeArchitectureCanvas } from './codeArchitectureCanvas';
 import { nativeArchitectureState } from './nativeArchitectureSnapshot';
 
@@ -99,4 +100,22 @@ test('repairs flattened legacy placements without overwriting explicit moves or 
   expect(state.storage.getItem(state.key + ':edge-aggregation:v1')).toBe('{"aggregateAll":false}');
   expect(JSON.stringify(source)).toBe(before);
   expect(codeArchitectureCanvas({ ...source, presentation: repaired.presentation }).diagram.presentation).toEqual(repaired.presentation);
+});
+
+
+test('selected CSCI canvas excludes outside endpoints and keeps mutual interfaces aggregated', () => {
+  const saved = { ...fixture('csci'), csciKeys: [JSON.stringify(['Planning', 'Software'])] };
+  const before = JSON.stringify(saved);
+  const single = codeArchitectureCanvas(codeDisplayDiagram(saved)).diagram;
+  expect(single.snapshot.nodes.filter(node => !node.group)).toHaveLength(1);
+  expect(single.snapshot.nodes.filter(node => node.group)).toHaveLength(1);
+  expect(single.snapshot.edges).toHaveLength(0);
+  expect(single.snapshot.nodes.some(node => node.label.startsWith('Boundary:'))).toBe(false);
+  const both = { ...saved, csciKeys: [...saved.csciKeys, JSON.stringify(['Control', 'Software'])] };
+  const { diagram, sourceNodes, nodeSources } = codeArchitectureCanvas(codeDisplayDiagram(both));
+  expect(diagram.snapshot.nodes.filter(node => !node.group)).toHaveLength(2);
+  expect(diagram.snapshot.edges.map(edge => edge.label)).toEqual(['Interface · description pending']);
+  expect(diagram.snapshot.edges.every(edge => edge.from === sourceNodes.get('a') && edge.to === sourceNodes.get('b'))).toBe(true);
+  expect(nodeSources.get('start')).toBe('bundle');
+  expect(JSON.stringify(saved)).toBe(before);
 });

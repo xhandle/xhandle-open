@@ -29,3 +29,14 @@ test('large hierarchies validate and export iteratively while still rejecting cy
   objects[0].parentId = objects[objects.length - 1].id;
   expect(() => validateArtifactObjects({ id: 'a' }, objects)).toThrow('cycle');
 });
+
+test('immutable architecture payloads do not consume narrative evidence budgets at any dependency depth', () => {
+  const source = { id: 'diagram', sourceType: 'architecture-diagram', contentHash: 'snapshot-v1', snapshot: { raw: 'x'.repeat(DOCUMENT_EVIDENCE_LIMIT + 1) } };
+  const sources = [{ id: 'upstream', architectureEvidence: [source] }];
+  expect(sourceManifestSize({ entries: sources })).toBeLessThan(1000);
+  const objects = [{ ...object, sourceEvidence: sources }];
+  expect(() => validateArtifactObjects({ id: 'a' }, objects)).not.toThrow();
+  expect(objects[0].sourceEvidence[0].architectureEvidence[0]).toBe(source);
+  expect(source.snapshot.raw.length).toBe(DOCUMENT_EVIDENCE_LIMIT + 1);
+  expect(sourceManifestSize({ entries: [{...source, text: 'x'.repeat(DOCUMENT_EVIDENCE_LIMIT)}] })).toBeGreaterThan(DOCUMENT_EVIDENCE_LIMIT);
+});

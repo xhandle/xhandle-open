@@ -7,6 +7,7 @@ import { randomUUID } from 'crypto';
 import { CREATABLE_ARTIFACT_TEMPLATES as ARTIFACT_TEMPLATES, getTemplate } from './artifactModel';
 import EngineeringProjectDialog from './EngineeringProjectDialog';
 import EngineeringProjectEditor from './EngineeringProjectEditor';
+import { generationRunState } from './generationRuns';
 import { ArtifactEditor } from './ArtifactWorkspace';
 import { createEngineeringProject, loadEngineeringProject } from './engineeringProjectRepository';
 import { captureLiveSources } from './artifactSources';
@@ -65,13 +66,14 @@ test('the simplified document choices support select-all, clear and multiple arc
   await act(async () => typeCheckbox(getTemplate('architecture')).click());
   await click('Add another architecture — Architecture');
   expect([...host.querySelectorAll('label')].filter(node => node.firstChild?.textContent === 'Architecture type')).toHaveLength(2);
-  await click('Remove instance 2'); expect(host.textContent).toContain('1 documents selected');
+  await click('Remove instance 2'); expect(host.textContent).toContain('1 documents');
   await click('Clear selection');
-  await act(async () => { typeCheckbox(ARTIFACT_TEMPLATES[0]).click(); field('Project name', 'Mission engineering'); field('System', 'Mission'); field('Destination folder', 'f'); });
+  await act(async () => { typeCheckbox(ARTIFACT_TEMPLATES[0]).click(); field('Project name', 'Mission engineering'); field('System name (optional)', 'Mission'); field('Destination folder', 'f'); });
   await act(async () => host.querySelector('.artifact-source-picker input').click());
   await act(async () => sourceDiagramCheckbox().click());
   for (const removed of ['Architecture scope', 'Diagram level', 'Source notes', 'Source modules and their owners', 'Shared project context']) expect(host.textContent).not.toContain(removed);
   const savedSource = localStorage.getItem('xhandle.projectData');
+  await act(async () => [...host.querySelectorAll('nav button')].find(button => button.textContent.includes('Review')).click());
   await act(async () => host.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
   await until(() => created.mock.calls.length === 1);
   const { program } = await loadEngineeringProject(created.mock.calls[0][0]);
@@ -100,13 +102,16 @@ test('the project generator creates both new requirements specification types fr
   await act(async () => {
     typeCheckbox(ARTIFACT_TEMPLATES.find(template => template.id === 'software-spec')).click();
     typeCheckbox(ARTIFACT_TEMPLATES.find(template => template.id === 'hardware-spec')).click();
-    field('Project name', 'Allocated specifications'); field('System', 'Mission');
+    field('Project name', 'Allocated specifications');
     host.querySelector('.artifact-source-picker input').click();
   });
   await act(async () => sourceDiagramCheckbox().click());
+  await act(async () => [...host.querySelectorAll('nav button')].find(button => button.textContent.includes('Review')).click());
   await act(async () => host.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
   await until(() => created.mock.calls.length === 1);
-  expect((await loadEngineeringProject(created.mock.calls[0][0])).records.map(record => record.meta.templateId)).toEqual(['system-spec', 'software-spec', 'hardware-spec']);
+  const saved=await loadEngineeringProject(created.mock.calls[0][0]);
+  expect(saved.records.map(record => record.meta.templateId)).toEqual(['system-spec', 'software-spec', 'hardware-spec']);
+  expect(saved.records.every(record => record.meta.config.system === 'Allocated specifications')).toBe(true);
   expect(fetch).not.toHaveBeenCalled();
 });
 test('project generation reviews and accepts the complete set, then opens original requirements views with incoming links', async () => {
@@ -142,8 +147,9 @@ test('creates a destination folder in the modal, selects it, and uses it for eve
   expect(destination).toMatchObject({ parentId: 'f', modules: [] }); expect(folders).toHaveLength(2);
   const selector = [...host.querySelectorAll('label')].find(node => node.firstChild?.textContent === 'Destination folder').querySelector('select');
   expect(selector.value).toBe(destination.id); expect(changed).toHaveBeenCalled(); window.removeEventListener('xhandle:requirements-data-changed', changed);
-  await act(async () => { field('Project name', 'Mission engineering'); field('System', 'Mission'); host.querySelector('.artifact-source-picker input').click(); });
+  await act(async () => { field('Project name', 'Mission engineering'); field('System name (optional)', 'Mission'); host.querySelector('.artifact-source-picker input').click(); });
   await act(async () => sourceDiagramCheckbox().click());
+  await act(async () => [...host.querySelectorAll('nav button')].find(button => button.textContent.includes('Review')).click());
   await act(async () => host.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
   await until(() => created.mock.calls.length === 1);
   const { program, records } = await loadEngineeringProject(created.mock.calls[0][0]);
@@ -221,7 +227,7 @@ test('project management actions share one overflow menu and exports and delete 
     await openActions();
     const panel = document.querySelector('.artifact-actions-popover');
     for (const label of ['Edit details', 'Source diagrams', 'Export project and traceability', 'Download project backup (JSON)', 'Delete project', 'Generate fresh update', 'Create traceability matrix']) expect(panel.contains(button(label))).toBe(true);
-    await click('Source diagrams'); await until(() => !!host.querySelector('[aria-label="Manage source diagrams"]')); await click('Cancel');
+    await click('Source diagrams'); await until(() => !!document.querySelector('[aria-label="Manage source diagrams"]')); await click('Cancel');
     await click('Project traceability profile'); await until(() => !!host.querySelector('[aria-label="Project traceability profile"]')); await click('Cancel');
     await click('Create traceability matrix'); expect(createMatrix).toHaveBeenCalledTimes(1); expect(createMatrix.mock.calls[0][0].detail.id).toBe(id);
     await click('Export project and traceability'); await until(() => downloads.length === 1);
@@ -232,7 +238,133 @@ test('project management actions share one overflow menu and exports and delete 
     await expect(loadEngineeringProject(id)).rejects.toThrow('no longer exists');
     expect(JSON.parse(localStorage.getItem('xhandle.projects')).some(project => project.id === 'p')).toBe(true);
   } finally {
+    // Export URLs are revoked after a delay; let cleanup finish before restoring
+    // browser mocks so callbacks cannot escape into the next test.
+    await act(async () => new Promise(resolve => setTimeout(resolve, 1100)));
     window.removeEventListener('xhandle:create-traceability-matrix', createMatrix);
     URL.createObjectURL = previousCreate; URL.revokeObjectURL = previousRevoke;
   }
+});
+
+
+test('guided setup preserves entries between steps and returns to missing required fields', async () => {
+  const created=jest.fn();
+  await act(async()=>root.render(<EngineeringProjectDialog activeFolderId="f" onClose={()=>{}} onCreated={created}/>));
+  expect(host.querySelector('[data-setup-step="0"]').hidden).toBe(false);
+  expect(host.querySelector('[data-setup-step="1"]').hidden).toBe(true);
+  await act(async()=>host.querySelector('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})));
+  expect(host.querySelector('[role=alert]').textContent).toContain('required fields');
+  expect(created).not.toHaveBeenCalled();
+  await act(async()=>{field('Project name','Synthetic setup');field('System name (optional)','Synthetic system');});
+  await act(async()=>host.querySelector('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})));
+  expect(host.querySelector('[data-setup-step="1"]').hidden).toBe(false);
+  await click('Back');
+  expect([...host.querySelectorAll('input')].some(input=>input.value==='Synthetic setup')).toBe(true);
+  await act(async()=>[...host.querySelectorAll('nav button')].find(button=>button.textContent.includes('Review')).click());
+  expect(host.querySelector('[data-setup-step="3"]').hidden).toBe(false);
+  await act(async()=>host.querySelector('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})));
+  expect(host.querySelector('[data-setup-step="1"]').hidden).toBe(false);
+  expect(host.querySelector('[role=alert]').textContent).toContain('owning project');
+  expect(created).not.toHaveBeenCalled();
+});
+
+test('source project table distinguishes source areas and keeps selections while filtering', async()=>{
+ localStorage.setItem('xhandle.codeArchitectureProjects',JSON.stringify([{id:'code',name:'Synthetic repository project',repos:[]}]));
+ await act(async()=>root.render(<EngineeringProjectDialog activeFolderId="f" onClose={()=>{}} onCreated={()=>{}}/>));
+ const table=host.querySelector('table[aria-label="Source projects"]');
+ expect(table.textContent).toContain('Code-Based Architecture');
+ expect(table.textContent).toContain('Projects');
+ await act(async()=>table.querySelector('input[type=checkbox]').click());
+ await act(async()=>field('Source area','code-architecture'));
+ expect(table.querySelectorAll('tbody tr')).toHaveLength(1);
+ expect(table.textContent).toContain('Synthetic repository project');
+ await act(async()=>field('Source area','functional'));
+ expect(table.querySelectorAll('tbody tr')).toHaveLength(2);
+ expect(table.querySelector('input[type=checkbox]').checked).toBe(true);
+});
+
+test('compact setup exposes source configuration and returns to the specific invalid document', async()=>{
+ await act(async()=>root.render(<EngineeringProjectDialog activeFolderId="f" onClose={()=>{}} onCreated={()=>{}}/>));
+ await act(async()=>{field('Project name','Synthetic setup');host.querySelector('.artifact-source-picker input').click();});
+ const nav=label=>act(async()=>[...host.querySelectorAll('.setup-steps button')].find(button=>button.textContent.includes(label)).click());
+ await nav('Sources');
+ await act(async()=>host.querySelector('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})));
+ expect(host.querySelector('[aria-label="Source configuration"] button[aria-pressed=true]').textContent).toContain('Repositories');
+ await nav('Documents');
+ await act(async()=>host.querySelector('button[aria-label="Configure ConOps"]').click());
+ expect(host.querySelector('[data-document-type="conops"]').hidden).toBe(false);
+ expect(host.querySelector('[data-document-type="system-spec"]').hidden).toBe(true);
+ await act(async()=>field('Document title',''));
+ await nav('Review');
+ await act(async()=>host.querySelector('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})));
+ expect(host.querySelector('[data-setup-step="2"]').hidden).toBe(false);
+ expect(host.querySelector('[data-document-type="conops"]').hidden).toBe(false);
+});
+
+
+test('architecture type follows code-only sources until explicitly configured', async () => {
+  localStorage.setItem('xhandle.codeArchitectureProjects', JSON.stringify([{ id: 'code', name: 'Synthetic code', repos: [{ id: 'repo' }] }]));
+  const { writeCbaRowsToIndexedDB } = await import('../../code-architecture-assurance/codeArchitectureStorage');
+  await writeCbaRowsToIndexedDB('cba:code:repo', [{ traceId: 'edge', from: 'Producer', to: 'Consumer', architecture: { subsystem: 'Subsystem A', csci: 'Component A' } }]);
+  await act(async () => root.render(<EngineeringProjectDialog activeFolderId="f" onClose={() => {}} onCreated={() => {}} />));
+  await act(async () => typeCheckbox(getTemplate('architecture')).click());
+  const kind = () => [...host.querySelectorAll('label')].find(node => node.firstChild?.textContent === 'Architecture type').querySelector('select');
+  expect(kind().value).toBe('system');
+  await act(async () => host.querySelector('[aria-label="Include Synthetic code from Code-Based Architecture"]').click());
+  await act(async () => sourceDiagramCheckbox().click());
+  expect(kind().value).toBe('code-based');
+  await click('Add another architecture — Architecture');
+  expect([...host.querySelectorAll('label')].filter(node => node.firstChild?.textContent === 'Architecture type').map(node => node.querySelector('select').value)).toEqual(['code-based', 'code-based']);
+  await act(async () => field('Architecture type', 'logical'));
+  expect(kind().value).toBe('logical');
+});
+
+
+test('existing projects can add their architecture without replacing documents', async () => {
+  const id = await createEngineeringProject({ name: 'Synthetic program', system: 'Synthetic system', folderId: 'f',
+    owners: [{ id: 'p', workspaceType: 'functional' }], architectureSources: [{ projectId: 'p', workspaceType: 'functional' }], artifacts: [{ templateId: 'conops' }] });
+  await act(async () => root.render(<EngineeringProjectEditor id={id} onOpenArtifact={() => {}} />));
+  await until(() => host.textContent.includes('Synthetic program'));
+  await click('Add Architecture artifact');
+  await until(() => host.textContent.includes('System Architecture'));
+  const { records } = await loadEngineeringProject(id);
+  expect(records.map(record => record.meta.templateId).sort()).toEqual(['architecture', 'conops']);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+
+test('saving project scenarios automatically generates updated artifacts and selections reopen', async () => {
+  const reference = { scenarioId: 'synthetic-scenario', version: 1 };
+  localStorage.setItem('xhandle:scenario-catalog:v1', JSON.stringify({ version: 1, revision: 1, records: [
+    { id: reference.scenarioId, versions: [{ version: 1, scenario: 'Synthetic route execution', mode: 'Autonomous' }] }
+  ] }));
+  const source = { projectId: 'p', workspaceType: 'functional' };
+  const id = await createEngineeringProject({ name: 'Synthetic program', system: 'Synthetic system', folderId: 'f',
+    owners: [{ id: 'p', workspaceType: 'functional' }], architectureSources: [source], artifacts: [
+      { templateId: 'conops', title: 'Primary concept' }, { templateId: 'conops', title: 'Alternate concept' }, { templateId: 'architecture', architectureKind: 'system' }
+    ] });
+  await act(async () => root.render(<EngineeringProjectEditor id={id} onOpenArtifact={() => {}} />));
+  await until(() => host.textContent.includes('Synthetic program'));
+  await click('Source diagrams');
+  await until(() => !!document.querySelector('[aria-label="Scenarios for Primary concept"]'));
+  await act(async () => document.querySelector('[aria-label="Scenarios for Primary concept"] input[type="checkbox"]').click());
+  await click('Save and update artifacts');
+  await until(() => !document.querySelector('[aria-label="Manage source diagrams"]'));
+  const { program, records } = await loadEngineeringProject(id);
+  const primary = records.find(record => record.meta.title === 'Primary concept');
+  expect(primary.meta.config.scenarioSources).toEqual([reference]);
+  expect(program.members.find(member => member.id === primary.meta.id).config.scenarioSources).toEqual([reference]);
+  expect(records.find(record => record.meta.title === 'Alternate concept').meta.config.scenarioSources).toEqual([]);
+  expect(records.find(record => record.meta.templateId === 'architecture').meta.config.scenarioSources).toBeUndefined();
+  expect(primary.meta.config.architectureSources).toEqual([source]);
+  expect((await captureLiveSources(primary.meta.config)).entries.some(entry => entry.sourceType === 'operational-scenario')).toBe(true);
+  await until(() => generationRunState(`project:${id}`).status === 'success');
+  const completed = await loadEngineeringProject(id);
+  expect(completed.program.state).toBe('ready');
+  expect(completed.records.every(record => record.job?.state === 'ready')).toBe(true);
+  expect(completed.records.every(record => record.meta.revision === 0)).toBe(true);
+  await click('Source diagrams');
+  await until(() => !!document.querySelector('[aria-label="Scenarios for Primary concept"]'));
+  expect(document.querySelector('[aria-label="Scenarios for Primary concept"] input[type="checkbox"]').checked).toBe(true);
+  expect(fetch).toHaveBeenCalled();
 });

@@ -60,12 +60,17 @@ export function ReviewProgressTrend({points=[],running=false,chunks=false,total}
   </div>;
 }
 
-export default function DriftOverview({ latest, history, checkpoint, generation, sha, setSha, busy, check, openTab, reviewProgress=[], reviewRunning=false, chunkProgress=null }) {
+export default function DriftOverview({ latest, history, checkpoint, generation, sha, setSha, busy, check, openTab, reviewProgress=[], reviewRunning=false, chunkProgress=null, updateProgress=null }) {
   const inputId = useId();
   const [editing, setEditing] = useState(false);
   const known = latest?.total != null;
   const valid = /^[a-f0-9]{40}$/i.test(sha.trim());
   const coverage = latest?.coverage;
+  const matchingPlan = updateProgress?.plan?.baselineSha === latest?.baselineSha && updateProgress?.plan?.targetSha === latest?.targetSha;
+  const scopedTotal = latest?.total === 0 ? 0 : matchingPlan && Number.isSafeInteger(updateProgress?.total) && updateProgress.total >= 0 ? updateProgress.total : null;
+  const accounted = scopedTotal == null ? 0 : Math.min(scopedTotal, Math.max(0, updateProgress?.completed || 0));
+  const scopeNote = scopedTotal == null ? 'Scope not yet determined' : `${number(accounted)} accounted for · ${number(scopedTotal - accounted)} remaining`;
+
   function compare(event) {
     event.preventDefault();
     if (busy || !valid) return;
@@ -75,19 +80,20 @@ export default function DriftOverview({ latest, history, checkpoint, generation,
     <div className="as-metrics">
       <Metric icon={Layers} label="Source version" value={`v${generation}`} onClick={()=>openTab('History')}
         note={checkpoint ? `${number(checkpoint.rowCount)} checkpoint relationships` : 'Original architecture'}/>
-      <Metric icon={Files} label="Outstanding files" value={number(latest?.total)} onClick={()=>openTab('Changes')}
-        note={coverage ? `${number(coverage.verifiedFiles)} of ${number(coverage.savedFiles)} saved files checked` : known ? `Baseline → ${latest.targetSha?.slice(0,8) || 'latest check'}` : 'Awaiting comparison'}/>
+      <Metric icon={Files} label="Files to account for" value={number(scopedTotal)} onClick={()=>openTab('Changes')}
+        note={scopeNote}/>
       <Metric icon={Activity} label="New changes" value={number(latest?.newCount)} onClick={()=>openTab('Changes')} note="Since the previous check"/>
     </div>
     <div className="as-grid">
       <section className="as-card">
-        <header><GitCompareArrows size={17}/><h3><button type="button" className="as-card-target" onClick={()=>openTab('Changes')}>Repository drift · latest check <ArrowUpRight size={14} aria-hidden="true"/></button></h3>
+        <header><GitCompareArrows size={17}/><h3><button type="button" className="as-card-target" onClick={()=>openTab('Changes')}>Drift resolution <ArrowUpRight size={14} aria-hidden="true"/></button></h3>
         </header>
-        {known ? <DriftDistribution observation={latest}/> : <div className="as-setup">
+        {scopedTotal != null ? <div className="as-distribution"><div className="as-ring"><b>{number(scopedTotal)}</b></div><dl><div><dt>Accounted for</dt><dd>{number(accounted)}</dd></div><div><dt>Remaining</dt><dd>{number(scopedTotal - accounted)}</dd></div></dl></div> : known ? <div className="as-setup"><h4>Determining update scope</h4><p>The file count will appear when the update plan is ready.</p></div> : <div className="as-setup">
           <GitCommitHorizontal size={28}/>
           <h4>{valid ? 'Compare your architecture baseline' : 'Set the architecture baseline'}</h4>
           <p>Use the commit from the original analysis to see which files have changed.</p>
         </div>}
+        {known && <details><summary>Repository comparison · {number(latest.total)} changed files</summary><DriftDistribution observation={latest}/>{coverage && <small>{number(coverage.verifiedFiles)} of {number(coverage.savedFiles)} saved files checked</small>}</details>}
         {(!known || editing) ? <form className="as-form" onSubmit={compare}>
           <label htmlFor={inputId}>Original analysis commit</label>
           <div><input id={inputId} placeholder="40-character commit SHA" autoComplete="off" spellCheck={false}

@@ -1,3 +1,4 @@
+import {useActivityCenter} from '../../components/activity/ActivityCenter';
 import AutomaticProgressDetails,{mergeAutomaticProgress,automaticProgressHeading,UpdateRevisionDetails} from './AutomaticProgressDetails';
 import ActionsMenu from '../../components/ActionsMenu';
 import RepositoryChangeHistory from './RepositoryHistoryPanel';
@@ -60,7 +61,8 @@ function ObservationHistory({source,reports}) {
   </section>;
 }
 
-function SourceMonitor({project, repo, sourcePicker, onSourceUpdated, onOpenProject}) {
+function SourceMonitor({visible,project, repo, sourcePicker, onSourceUpdated, onOpenProject}) {
+  const {startActivity,updateActivity,finishActivity}=useActivityCenter();
   const source = JSON.stringify([project.id, repo.id, repo.branch]);
   const storageScope=codeArchitectureRowsKey(project.id,repo.id);
   const [checkpoint,setCheckpoint]=useState(null);
@@ -149,6 +151,14 @@ function SourceMonitor({project, repo, sourcePicker, onSourceUpdated, onOpenProj
   async function check(baseline=sha.trim(),version=generation,applyAutomatic=updateMode==='automatic') {
     if(controller.current)return;
     const abort=new AbortController();
+    const activityId='continuous-assurance:'+crypto.randomUUID();
+    const sourceLabel=repo.owner+'/'+repo.repo+' · '+repo.branch;
+    startActivity(activityId,{
+      title:'Continuous Assurance',
+      project:{workspace:'continuous-assurance',id:project.id,name:project.name || repo.repo,repoId:repo.id,branch:repo.branch},
+      message:sourceLabel+' · Checking repository changes',
+    });
+    let failure,progressState={};
     controller.current=abort;
     let report, completedRevision, savedGeneration = version;
     setBusy(true);setError('');setFileReview(null);
@@ -165,7 +175,15 @@ function SourceMonitor({project, repo, sourcePicker, onSourceUpdated, onOpenProj
         setReviewProgress([{at:Date.now(),reviews:0}]);
         const result = await runAutomaticArchitectureUpdate({scope:storageScope,repo,observation:observed,
           openObservations:database,signal:abort.signal,onProgress:progress=>{
-            setAutomaticState(previous=>mergeAutomaticProgress(previous,progress));
+            if(abort.signal.aborted)return;
+            progressState=mergeAutomaticProgress(progressState,progress);
+            setAutomaticState(progressState);
+            const {completed=0,total=0,path,phase,totalChunks,completedChunks=0}=progressState;
+            updateActivity(activityId,{
+              step:completed,total,
+              message:[sourceLabel,phase,path].filter(Boolean).join(' · '),
+              progressLabel:[total && `${completed} / ${total} files`,totalChunks && `${completedChunks} / ${totalChunks} chunks saved`].filter(Boolean).join(' · '),
+            });
             if(Number.isFinite(progress.completedChunks))setChunkProgress(previous=>{
               const points=previous?.path===progress.path?previous.points:[];
               if(points.at(-1)?.reviews===progress.completedChunks)return previous;
@@ -184,12 +202,13 @@ function SourceMonitor({project, repo, sourcePicker, onSourceUpdated, onOpenProj
         savedGeneration = result.revision.sequence;
         setAutomaticState({status:'complete',...result});
         completedRevision = result.revision;
-      } else if (applyAutomatic) setAutomaticState({status:'complete',files:0});
+      }
 
     } catch(e){
       if(!abort.signal.aborted) {
+        failure=e;
         setError(e.message);
-        if (applyAutomatic) setAutomaticState({status:e.code==='ARCHITECTURE_IMPACT_REVIEW_REQUIRED'?'review-required':'error',error:e.message,path:e.sourcePath});
+        if (applyAutomatic) setAutomaticState({...progressState,status:e.code==='ARCHITECTURE_IMPACT_REVIEW_REQUIRED'?'review-required':'error',error:e.message,path:e.sourcePath,deferredFiles:e.deferredFiles,completed:e.completed??progressState.completed,total:e.total??progressState.total});
       }
     } finally {
       if (applyAutomatic && report) {
@@ -202,10 +221,15 @@ function SourceMonitor({project, repo, sourcePicker, onSourceUpdated, onOpenProj
             await recordObservation({...report,baselineSha:live.commitSha || baseline,
               outstanding:synchronized ? [] : report.outstanding},undefined,live.sequence);
           }
-        } catch (error) {setError(error.message);}
+        } catch (error) {failure ||= error;setError(error.message);}
       }
+      const outcome=abort.signal.aborted?'canceled':failure?'error':'success';
+      const message=abort.signal.aborted?'Check stopped':failure?.code==='ARCHITECTURE_IMPACT_REVIEW_REQUIRED'?
+        'File impact needs review':failure?'Check failed. Open Continuous Assurance for details.':
+        completedRevision?'Architecture baseline updated':'Repository check complete';
+      finishActivity(activityId,outcome,message);
       controller.current=null;setBusy(false);
-      if (abort.signal.aborted) setAutomaticState({status:'stopped',phase:'Automatic update stopped. Completed file updates are saved in History.'});
+      if (abort.signal.aborted) setAutomaticState({...progressState,status:'stopped',phase:'Automatic update stopped. Completed file updates are saved in History.'});
       else if (completedRevision) onSourceUpdated?.({projectId:project.id,repo,revision:completedRevision});
     }
   }
@@ -227,7 +251,7 @@ function SourceMonitor({project, repo, sourcePicker, onSourceUpdated, onOpenProj
     return now.getTime()+Number(schedule.frequency)*3600000;
   };
   useEffect(()=>{
-    if (!schedule.enabled || schedule.frequency === 'manual') {
+    if (!visible || !schedule.enabled || schedule.frequency === 'manual') {
       setNextCheck(null);
       return;
     }
@@ -244,7 +268,7 @@ function SourceMonitor({project, repo, sourcePicker, onSourceUpdated, onOpenProj
     };
     const timer=setInterval(tick,30000);
     return ()=>clearInterval(timer);
-  },[schedule]); // eslint-disable-line react-hooks/exhaustive-deps
+  },[schedule,visible]); // eslint-disable-line react-hooks/exhaustive-deps
   function configure(next){
     try{localStorage.setItem(preferenceKey,JSON.stringify(next));setSchedule(next);}
     catch(e){setError(e.message);return;}
@@ -260,6 +284,7 @@ function SourceMonitor({project, repo, sourcePicker, onSourceUpdated, onOpenProj
     setTab('Analysis');
     if (!checkpoint) await protect();
   }
+  if(!visible)return null;
   const changeTable = <ChangeTable scope={storageScope} observation={latest} openDatabase={database}
     rows={rows} page={page} setPage={setPage} onReview={reviewFile} busy={busy}/>;
   const tabs=[['Overview',LayoutDashboard],['Changes',Files],['Analysis',ScanLine],['Summary',Files],['History',History]];
@@ -283,7 +308,7 @@ function SourceMonitor({project, repo, sourcePicker, onSourceUpdated, onOpenProj
     {error&&<p className="as-alert" role="alert">{error}</p>}
     <div className={'as-body '+(tab==='Overview'?'as-overview':'as-detail')}>
     {tab==='Overview'&&<>
-      <DriftOverview generation={generation} latest={latest} history={history} checkpoint={checkpoint} reviewProgress={reviewProgress} chunkProgress={chunkProgress?.path===automaticState?.path?chunkProgress:null} reviewRunning={automaticState?.status==='running'} sha={sha} busy={busy} setSha={setSha} check={()=>check()} openTab={setTab}/>
+      <DriftOverview updateProgress={automaticState} generation={generation} latest={latest} history={history} checkpoint={checkpoint} reviewProgress={reviewProgress} chunkProgress={chunkProgress?.path===automaticState?.path?chunkProgress:null} reviewRunning={automaticState?.status==='running'} sha={sha} busy={busy} setSha={setSha} check={()=>check()} openTab={setTab}/>
     </>}
     {(tab==='Overview' || automaticState?.status==='running' || automaticState?.status==='checking') && <section className="as-update-policy">
       <div className="as-automation-controls">
@@ -301,12 +326,15 @@ function SourceMonitor({project, repo, sourcePicker, onSourceUpdated, onOpenProj
         </div>
       </div>
       <p className="as-automation-help">{schedule.enabled && schedule.frequency!=='manual' && nextCheck ?
-        'Next check · '+new Date(nextCheck).toLocaleString()+' · ' : ''}Checks run while this view is open.{updateMode==='automatic'?' Automatic updates use configured AI when needed.':''}</p>
+        'Next check · '+new Date(nextCheck).toLocaleString()+' · ' : ''}Scheduled checks start while this view is open. Active checks continue when you navigate away.{updateMode==='automatic'?' Automatic updates use configured AI when needed.':''}</p>
       {automaticState && <div className="as-automatic-status" role="status">
-        <strong>{automaticState.status==='complete' ? automaticState.files ? 'Architecture baseline updated' : 'No outstanding source changes' :
-          automaticState.status==='review-required' ? 'File impact needs review' : automaticState.status==='error' ? 'Automatic update needs attention' : automaticProgressHeading(automaticState)}</strong>
+        <strong>{automaticState.status==='complete' ? automaticState.files ? 'Architecture baseline updated' : (automaticState.plan?.excludedTests || automaticState.plan?.excludedNonProduction) ? 'Only excluded files changed · baseline updated' : 'No outstanding source changes' :
+          automaticState.status==='review-required' ? automaticState.deferredFiles?.length ? 'Independent work finished · unresolved files need review' : 'File impact needs review' : automaticState.status==='error' ? 'Automatic update needs attention' : automaticProgressHeading(automaticState)}</strong>
         {automaticState.status==='review-required'&&<button disabled={busy} onClick={()=>setTab('Changes')}>Review file impact</button>}
         {automaticState.path && automaticState.status!=='review-required' && <p>{automaticState.path} · {automaticState.updateStage?automaticState.phase:`${automaticState.completed || 0} / ${automaticState.total || '…'} files`}</p>}
+        {automaticState.deferredFiles?.length>0 && <details><summary>{automaticState.deferredFiles.length} unresolved files</summary>
+          <ul>{automaticState.deferredFiles.map(file=><li key={file.path}><strong>{file.path}</strong> — {file.reason}</li>)}</ul>
+        </details>}
         <UpdateRevisionDetails progress={automaticState}/>
         <AutomaticProgressDetails progress={automaticState}/>
         {automaticState.impactedFiles>0 && <p>{automaticState.impactedFiles} connected source files assessed for architecture impact.</p>}
@@ -344,18 +372,43 @@ function SourceMonitor({project, repo, sourcePicker, onSourceUpdated, onOpenProj
     {tab==='History'&&<ObservationHistory source={source} reports={history}/>}
     </div></section>;
 }
-export default function AssuranceDashboard({projects,onSourceUpdated,initialProjectId,initialRepoId,onOpenProject}) {
-  const entries = assuranceSources(projects);
-  const [selection, setSelection] = useState(null);
-  const connection = entries.find(item => item.key === selection?.key && !item.reason);
-  const selected = connection ? {...connection, repo:{...connection.repo, branch:selection.repo.branch}} :
-    entries.find(item => item.project.id === initialProjectId && item.repo?.id === initialRepoId && !item.reason && item.repo.branch) ||
-    entries.find(item => (!initialProjectId || item.project.id === initialProjectId) && !item.reason && item.repo.branch);
-  const sourcePicker = <AssuranceSourcePicker projects={projects} selected={selected} onSelect={setSelection}/>;
-  if (!selected) return <section className="assurance"><header className="as-heading">
+function monitorKey({key,repo}) {
+  return JSON.stringify([key,repo.owner,repo.repo,repo.branch]);
+}
+
+export default function AssuranceDashboard({projects,onSourceUpdated,initialProjectId,initialRepoId,initialBranch,onOpenProject,visible=true,onSelectSource}) {
+  const {activities}=useActivityCenter();
+  const [selection,setSelection]=useState(null);
+  const running=[...activities.values()].filter(item=>item.status==='running' && item.project?.workspace==='continuous-assurance');
+  if(!visible && !running.length)return null;
+  const entries=assuranceSources(projects).filter(item=>!item.reason);
+  function resolve(projectId,repoId,branch){
+    const entry=entries.find(item=>item.project.id===projectId && item.repo.id===repoId);
+    if(!entry || !(branch || entry.repo.branch))return null;
+    return branch ? {...entry,repo:{...entry.repo,branch}} : entry;
+  }
+  const selected=visible && (resolve(selection?.projectId ?? initialProjectId,selection?.repoId ?? initialRepoId,selection?.branch ?? initialBranch) ||
+    entries.find(item=>(!initialProjectId || item.project.id===initialProjectId) && item.repo.branch));
+  const select=item=>(onSelectSource || setSelection)({projectId:item.project.id,repoId:item.repo.id,branch:item.repo.branch});
+  const sourcePicker=<AssuranceSourcePicker projects={projects} selected={selected} onSelect={select}/>;
+
+  // Keep the same keyed run owner across workspace, project and branch navigation.
+  // Hidden monitors render no controls and cannot start new scheduled checks.
+  const monitors=new Map();
+  for(const {project} of running){
+    const entry=resolve(project.id,project.repoId,project.branch);
+    if(entry)monitors.set(monitorKey(entry),entry);
+  }
+  const currentKey=selected && monitorKey(selected);
+  if(selected)monitors.set(currentKey,selected);
+  return <>
+    {[...monitors].map(([key,item])=><SourceMonitor key={key} visible={key===currentKey}
+      project={item.project} repo={item.repo} sourcePicker={sourcePicker}
+      onSourceUpdated={onSourceUpdated} onOpenProject={onOpenProject}/>)}
+    {visible && !selected && <section className="assurance"><header className="as-heading">
     <div className="as-mark"><ShieldCheck size={26}/></div><div className="as-title"><h2>Continuous Assurance</h2></div>
   </header><div className="as-body"><section className="as-card as-setup"><FolderGit2 size={26}/>
     <h4>Choose an architecture source</h4><p>Explore saved code-based projects and choose a repository revision to monitor.</p>{sourcePicker}
-  </section></div></section>;
-  return <SourceMonitor key={JSON.stringify([selected.key,selected.repo.owner,selected.repo.repo,selected.repo.branch])} project={selected.project} repo={selected.repo} sourcePicker={sourcePicker} onSourceUpdated={onSourceUpdated} onOpenProject={onOpenProject}/>;
+  </section></div></section>}
+  </>;
 }

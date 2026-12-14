@@ -4,6 +4,19 @@ const limitLabel = value => String(value || '').slice(0, 240);
 // CSU uses the same function-inside-unit presentation as the source workspace.
 // Expand only the display graph; immutable aggregate evidence stays unchanged.
 export function codeDisplayDiagram(diagram) {
+  if (diagram.abstraction === 'csci' && diagram.csciKeys?.length && !diagram.displayScope) {
+    const selected = new Set(diagram.csciKeys);
+    const selectedNodes = diagram.snapshot.nodes.filter(node => {
+      const path = node.displayArchitecture;
+      return path && selected.has(JSON.stringify([String(path.subsystem || '').trim(), String(path.csci || '').trim()]));
+    });
+    const selectedIds = new Set(selectedNodes.map(node => node.id));
+    const edges = diagram.snapshot.edges.filter(edge => selectedIds.has(edge.from) && selectedIds.has(edge.to));
+    // The artifact shows only selected components and their mutual interfaces.
+    // Keep the complete saved source evidence unchanged.
+    return { ...diagram, displayScope: 'selected-cscis-only', snapshot: { ...diagram.snapshot, nodes: selectedNodes, edges } };
+  }
+
   if (diagram.abstraction !== 'csu' || !diagram.snapshot.nodes.some(node => node.members?.length)) return diagram;
   const nodes = new Map(), edges = new Map(), owners = {};
   for (const node of diagram.snapshot.nodes) {

@@ -847,25 +847,25 @@ const BidirectionalNode = React.memo(({ id, data, selected }) => {
       style={{
         width: data.customSize?.width || THEME.node.w,
         height: data.customSize?.height,
-        minHeight: THEME.node.h,
-        padding: THEME.node.pad,
-        border,
+        minHeight: data.boundaryEndpoint ? 0 : THEME.node.h,
+        padding: data.boundaryEndpoint ? 0 : THEME.node.pad,
+        border: data.boundaryEndpoint ? 'none' : border,
         borderRadius: THEME.radius,
-        backgroundColor: "var(--card)",
-        backgroundImage: `linear-gradient(${tint}, ${tint})`,
-        boxShadow: selected
+        backgroundColor: data.boundaryEndpoint ? 'transparent' : "var(--card)",
+        backgroundImage: data.boundaryEndpoint ? 'none' : `linear-gradient(${tint}, ${tint})`,
+        boxShadow: data.boundaryEndpoint ? 'none' : selected
           ? `0 0 0 5px ${rgba(brandColor, 0.18)}, ${THEME.node.shadow}`
           : THEME.node.shadow,
         position: 'relative',
         transition: 'box-shadow 150ms ease, border-color 150ms ease, transform 120ms ease',
       }}
-      className="x-node"
+      className={data.boundaryEndpoint ? "x-boundary-endpoint" : "x-node"}
       onMouseEnter={() => setPortsActive(true)}
       onMouseLeave={() => setPortsActive(false)}
       onFocusCapture={() => setPortsActive(true)}
       onBlurCapture={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setPortsActive(false); }}
     >
-      {data.resizable && <NodeResizer isVisible={selected} minWidth={120} minHeight={60} onResizeStart={() => data.onStartElementResize?.()} onResize={(_, size) => data.onResizeElement?.(size)} />}
+      {!data.boundaryEndpoint && data.resizable && <NodeResizer isVisible={selected} minWidth={120} minHeight={60} onResizeStart={() => data.onStartElementResize?.()} onResize={(_, size) => data.onResizeElement?.(size)} />}
       <CommentBadge count={data.commentCount} onClick={data.onOpenComments} />
       {/* TOP (5) */}
       {TOP_BOTTOM_PCTS.map((p, i) => (
@@ -908,7 +908,7 @@ const BidirectionalNode = React.memo(({ id, data, selected }) => {
           textAlign: 'center',
           lineHeight: 1.2,
           wordBreak: 'break-word',
-          minHeight: THEME.node.h - THEME.node.pad * 2,
+          minHeight: data.boundaryEndpoint ? 0 : THEME.node.h - THEME.node.pad * 2,
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
@@ -2162,12 +2162,16 @@ function diagramPersistence(storage) {
   };
 }
 const DiagramBody = forwardRef(function DiagramBody(
-    { rows = [], nodeLabels = null, onUpdateRows: updateRows, storageKey = 'diagram:positions:v1', cleanOnceKey = null, onCleanApplied, fitAfterClean = true, autoCategories = null, hazardSummary = null, hazardRowSourceIndexes = [], riskRegister = [], onOpenHazardRow, onOpenFunctionalRow, onOpenSafetyIssue, onCanvasSelectionChange, storage = window.localStorage, readOnly = false, layoutOnly = false, preserveSnapshotGeometry = false, exclusiveEdgeAggregation = false, onInspectElement },
+    { rows = [], nodeLabels = null, boundaryNodeIds = null, onUpdateRows: updateRows, storageKey = 'diagram:positions:v1', cleanOnceKey = null, onCleanApplied, fitAfterClean = true, autoCategories = null, hazardSummary = null, hazardRowSourceIndexes = [], riskRegister = [], onOpenHazardRow, onOpenFunctionalRow, onOpenSafetyIssue, onCanvasSelectionChange, storage = window.localStorage, readOnly = false, layoutOnly = false, preserveSnapshotGeometry = false, exclusiveEdgeAggregation = false, onInspectElement },
     ref
 ) {
   const onUpdateRows = readOnly || layoutOnly ? undefined : updateRows;
   const { loadPositions, loadGroupBoxes, loadDeletedAutoGroupIds, loadUngroupedAutoNodeIds, loadManualNodes, loadEdgeAggregationState, loadEdgeRoutingState, savePositions, saveAutoCategoryMeta, saveDeletedAutoGroupIds, saveUngroupedAutoNodeIds, saveManualNodes, saveEdgeAggregationState, saveEdgeRoutingState, saveGroupBoxes, loadDiagramComments, saveDiagramComments } = useMemo(() => diagramPersistence(storage), [storage]);
-  const nodeTypes = useMemo(() => ({ bidirectional: BidirectionalNode, groupBox: GroupBoxNode, note: NoteNode }), []);
+  const nodeTypes = useMemo(() => {
+    const boundary = new Set(boundaryNodeIds || []);
+    const ScopedNode = props => <BidirectionalNode {...props} data={{ ...props.data, boundaryEndpoint: boundary.has(props.id) }} />;
+    return { bidirectional: boundary.size ? ScopedNode : BidirectionalNode, groupBox: GroupBoxNode, note: NoteNode };
+  }, [boundaryNodeIds]);
 
   const [elementSizes, setElementSizes] = useState(() => { try { return JSON.parse(storage.getItem(storageKey + ':element-sizes:v1') || '{}'); } catch { return {}; } });
   const elementSizesRef = useRef(elementSizes);

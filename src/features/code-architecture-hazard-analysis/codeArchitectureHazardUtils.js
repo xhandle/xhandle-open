@@ -1,3 +1,4 @@
+import {isExcludedArchitectureRelationship} from '../code-architecture-context/architectureSourceScope';
 import {createArchitectureNodeAllocator} from '../code-architecture-context/architectureNodeIdentity';
 import {createHazardAssessmentPlan,assertEagerHazardCapacity} from './hazardAssessmentPlan';
 import { WORKING_SET } from './hazardWorkingSet';
@@ -554,6 +555,7 @@ function rowSourcePaths(row = {}) {
 }
 
 function shouldIncludeArchitectureRowForHazardAnalysis(row = {}) {
+  if(isExcludedArchitectureRelationship(row))return false;
   const directFiles = uniqueList([row?.fromFile, row?.toFile]);
   if (directFiles.some(isMarkdownSourcePath)) return false;
 

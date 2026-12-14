@@ -29,3 +29,12 @@ test('hashes a large evidence snapshot without a whole-snapshot byte array', () 
   expect(canonical.length).toBeGreaterThan(4000000);
   expect(semanticHash(value)).toBe(createHash('sha256').update(canonical).digest('hex'));
 });
+
+test('large legacy hashes report completed work without changing their canonical identity', () => {
+  const value = { text: 'Repeated evidence. '.repeat(1000000) }, progress = [];
+  const expected = createHash('sha256').update(stableJSON(value)).digest('hex');
+  expect(semanticHash(value, { onProgress: update => progress.push(update.characters) })).toBe(expected);
+  expect(progress.length).toBeGreaterThan(1);
+  expect(progress.every((count, i) => count > (progress[i - 1] || 0))).toBe(true);
+  expect(progress.at(-1)).toBeLessThanOrEqual(stableJSON(value).length);
+});

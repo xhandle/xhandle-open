@@ -21,7 +21,7 @@ export function newHazardStorageRevision() {
 }
 export function hazardMetadata(run) {
   const {id,projectId,repoId,architectureSnapshotHash,hazardMethod,updatedAt,createdAt}=run;
-  return {id,projectId,repoId,architectureSnapshotHash,hazardMethod,updatedAt,createdAt,analysisScope:run.analysisScope || null,scenarioContexts:run.analysisOperationalContexts || run.operationalContexts || [],scenarioReferences:scenarioReferencesForContexts(run.analysisOperationalContexts || run.operationalContexts || [])};
+  return {id,projectId,repoId,architectureSnapshotHash,hazardMethod,updatedAt,createdAt,runState:run.runState || null,analysisScope:run.analysisScope || null,scenarioContexts:run.analysisOperationalContexts || run.operationalContexts || [],scenarioReferences:scenarioReferencesForContexts(run.analysisOperationalContexts || run.operationalContexts || [])};
 }
 export function upgradeHazardSchema(db,old,next,tx) {
   for(const [name,schema] of Object.entries(HAZARD_SCHEMA)){

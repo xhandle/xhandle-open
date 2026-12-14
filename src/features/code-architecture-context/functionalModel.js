@@ -86,6 +86,18 @@ export function functionalModelIsReady(rows = []) {
   return result;
 }
 
+// A view may exclude source rows without invalidating the completed model.
+// Validate the original cohort first; never bless stale or partial evidence.
+export function filterFunctionalModelRows(rows, predicate) {
+  const filtered = rows.filter(predicate);
+  if (filtered.length === rows.length) return rows;
+  if (!functionalModelIsReady(rows)) return filtered;
+  const modelKey = digest(current(filtered).map(({ row }) => functionalInputKey(row)).sort().join('|'));
+  return filtered.map(row => row.lineage?.status === 'historical' ? row : {
+    ...row, functionalAbstraction: { ...row.functionalAbstraction, modelKey },
+  });
+}
+
 // Combine independently validated cohorts. Exact source endpoints connect new
 // dependencies to established responsibilities without renaming old functions.
 // Ambiguous/stale models must go through normal combined-model processing.

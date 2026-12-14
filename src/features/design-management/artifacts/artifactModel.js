@@ -41,9 +41,9 @@ export function stableJSON(value) {
 // snapshot can exceed the browser's allocation limit even though its individual
 // rows fit comfortably. Stream the SAME canonical JSON bytes in bounded updates;
 // existing source hashes and saved checkpoint identities must not change.
-export function semanticHash(value) {
+export function semanticHash(value, { onProgress } = {}) {
   const hash = sha256(), chunkSize = 16384;
-  let pending = '';
+  let pending = '', processed = 0, reported = 0;
   const write = text => {
     if (text === undefined) return;
     for (let offset = 0; offset < text.length;) {
@@ -55,6 +55,8 @@ export function semanticHash(value) {
         const last = pending.charCodeAt(pending.length - 1);
         const end = last >= 0xD800 && last <= 0xDBFF ? pending.length - 1 : pending.length;
         hash.update(pending.slice(0, end)); pending = pending.slice(end);
+        processed += end;
+        if (onProgress && processed - reported >= 8 * 1024 * 1024) { reported = processed; onProgress({ characters: processed }); }
       }
     }
   };

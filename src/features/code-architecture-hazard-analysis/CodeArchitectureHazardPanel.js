@@ -103,6 +103,7 @@ export function PreparedCodeArchitectureHazardPanel({
   collaboratorSelection,
   importInputRef,
   reviewMode = false,
+  sourceFreshnessUnknown = false,
   organizationContext,
   streamingCsvImport = false,
 }) {
@@ -203,12 +204,12 @@ export function PreparedCodeArchitectureHazardPanel({
   );
   const summaryCount = tablePage?.unfilteredTotal ?? Math.max(0, (Array.isArray(summarySheet) ? summarySheet.length : 1) - 1);
   const reviewPending=latestRun?.runState==='reviewing';
-  const statusMessage = reviewPending ? 'Automatic Claude Code review is pending. Final results will appear after review.' : isStale ? "Architecture, operational context or organization guidance changed since this run. Re-run before generating new remediation findings." : tablePage ? `${summaryCount} saved rows. Scroll to explore the complete table.` : latestRun?.runState === 'incomplete' ? 'Incomplete analysis; validated rows are available for inspection. Continue to finish.' : latestRun
+  const statusMessage = sourceFreshnessUnknown ? 'Saved scope results. Freshness against the current architecture has not been checked.' : reviewPending ? 'Automatic Claude Code review is pending. Final results will appear after review.' : isStale ? "Architecture, operational context or organization guidance changed since this run. Re-run before generating new remediation findings." : tablePage ? `${summaryCount} saved rows. Scroll to explore the complete table.` : latestRun?.runState === 'incomplete' ? 'Incomplete analysis; validated rows are available for inspection. Continue to finish.' : latestRun
     ? isStale
       ? "Architecture, operational context or organization guidance changed since this run. Re-run before generating new remediation findings."
       : `Latest ${latestRun.hazardMethod || "hazard"} run has ${summaryCount} summary row${summaryCount === 1 ? "" : "s"}.`
     : "Run hazard analysis first for grounded remediation recommendations.";
-  const statusTone = latestRun && latestRun.runState !== 'incomplete' && !reviewPending && !isStale ? "success" : "default";
+  const statusTone = !sourceFreshnessUnknown && latestRun && latestRun.runState !== 'incomplete' && !reviewPending && !isStale ? "success" : "default";
 
   useEffect(() => {
     if (forceSummaryOpenKey) setShowSummary(true);

@@ -1,3 +1,4 @@
+import { addProjectArchitecture, beginEngineeringGeneration } from './engineeringProjectRepository';
 import * as codeStorage from '../../code-architecture-assurance/codeArchitectureStorage';
 import { processFunctionalModel } from '../../code-architecture-context/testSupport/functionalHierarchyFixture';
 import { updateArchitectureSources } from './architectureSourceUpdates';
@@ -267,7 +268,7 @@ test('abstraction selection persists through acceptance, changes create a fresh 
   await generateArtifact(id, { request }); const data = await loadArtifact(id);
   await acceptProposal(id, 0, data.job.token);
   const accepted = (await loadArtifact(id)).revision;
-  await updateArchitectureSources(id, [codeSelection('csu')]);
+  await updateArchitectureSources(id, [{...codeSelection('csu'),csciKeys:[JSON.stringify(['Motion','App']),JSON.stringify(['Actuation','App'])]}]);
   let updated = await loadArtifact(id);
   expect(updated.meta.config.architectureSources[0].abstraction).toBe('csu');
   expect(updated.revision).toEqual(accepted);
@@ -347,3 +348,97 @@ test('architecture snapshots above the narrative evidence budget remain complete
   expect(saved.meta.revision).toBe(1);
   expect(request).not.toHaveBeenCalled();
 }, 60000);
+
+
+test('adding a code architecture preserves the selected CSCI and existing project documents', async () => {
+  await writeCbaRowsToIndexedDB('cba:p:repo', allocatedRows);
+  const source = { ...codeSelection('csci'), csciKeys: [JSON.stringify(['Motion', 'App'])] };
+  const id = await createEngineeringProject({ name: 'Synthetic engineering', system: 'Synthetic system', folderId: 'f',
+    owners: [{ id: 'p', workspaceType: 'code-architecture' }], architectureSources: [source], artifacts: [{ templateId: 'conops' }, { templateId: 'system-spec' }] });
+  const before = await loadEngineeringProject(id);
+  const artifactId = await addProjectArchitecture(id, before.program.version);
+  const after = await loadEngineeringProject(id);
+  expect(after.program.members).toHaveLength(before.program.members.length + 1);
+  expect(after.records.filter(record => record.meta.id !== artifactId)).toEqual(before.records);
+  const added = after.records.find(record => record.meta.id === artifactId);
+  expect(added.meta.config).toMatchObject({ templateId: 'architecture', architectureKind: 'code-based', architectureSources: [source] });
+  expect(added.meta.programId).toBe(id);
+  const captured = await captureLiveSources(added.meta.config);
+  expect(captured.entries.some(entry => entry.sourceType === 'architecture-diagram')).toBe(true);
+  await expect(addProjectArchitecture(id, before.program.version)).rejects.toThrow('project changed');
+  expect((await loadEngineeringProject(id)).records).toHaveLength(after.records.length);
+  const running = await beginEngineeringGeneration(id, after.program.version);
+  expect(running.members[0].id).toBe(artifactId);
+});
+
+test('CSCI summaries checkpoint individually and resume without repeating completed summaries', async () => {
+  await writeCbaRowsToIndexedDB('cba:p:repo', allocatedRows);
+  const scoped = { ...codeConfigFor('csci'), architectureSources: [{ ...codeSelection('csci'), csciKeys: [JSON.stringify(['Motion', 'App']), JSON.stringify(['Actuation', 'App'])] }] };
+  const id = await createArtifact(scoped);
+  const initial = await loadArtifact(id);
+  const originalHash = initial.job.sources.hash;
+  const controller = new AbortController();
+  const first = jest.fn(async ({ sources }) => {
+    if (first.mock.calls.length === 2) { controller.abort(); throw new DOMException('Paused', 'AbortError'); }
+    return { objects: [{ key: 'summary', kind: 'narrative', title: 'Motion software', text: 'Interprets observations and prepares commands.', sourceIds: [sources.entries[0].id] }] };
+  });
+  await generateArtifact(id, { request: first, signal: controller.signal }).catch(() => {});
+  const partial = await loadArtifact(id);
+  expect(Object.keys(partial.job.architectureSummaries)).toHaveLength(1);
+  const remaining = jest.fn(async ({ sources }) => ({ objects: [{ key: 'summary', kind: 'gap', title: 'Unknown interface meaning', text: 'The saved command does not establish its payload contract.', sourceIds: [sources.entries[0].id] }] }));
+  await generateArtifact(id, { request: remaining });
+  const result = await loadArtifact(id);
+  expect(remaining).toHaveBeenCalledTimes(2);
+  expect(result.job.state).toBe('ready');
+  expect(result.job.sources.hash).toBe(originalHash);
+  const summaries = result.job.sections.s1.filter(o => o.architectureSummary);
+  expect(summaries).toHaveLength(3);
+  expect(summaries.some(o => o.summaryStatus === 'unresolved')).toBe(true);
+  expect(summaries.every(o => o.sourceEvidence.length === 1)).toBe(true);
+});
+
+test('updating narrative sources retains code snapshots above the old evidence limit', async () => {
+  const allocation = { subsystem: 'Synthetic', csci: 'Controller', csc: 'Core', csu: 'Unit' };
+  const original = { id: 'large-source', fromFunction: 'Observe', toFunction: 'Report', fromArchitecture: allocation, toArchitecture: allocation, controlAction: 'Report observation', savedEvidence: 'z'.repeat(32000100) };
+  await writeCbaRowsToIndexedDB('cba:p:repo', [original]);
+  const source = { ...codeSelection('csci'), csciKeys: [JSON.stringify(['Synthetic', 'Controller'])] };
+  const id = await createArtifact({ ...codeConfigFor('csci'), templateId: 'conops', architectureSources: [source] });
+  const before = await loadArtifact(id);
+  await updateArchitectureSources(id, [source]);
+  const after = await loadArtifact(id);
+  expect(after.job.sources.hash).toBe(before.job.sources.hash);
+  expect(after.job.token).not.toBe(before.job.token);
+  expect(JSON.stringify(after.job.sources)).toContain(original.savedEvidence);
+}, 60000);
+
+test('project source saves retain unaccepted drafts and unchanged updates make no drafting requests', async () => {
+  const id = await createEngineeringProject({ name: 'Synthetic incremental program', system: 'Vehicle', folderId: 'f', owners: [owner], sources: [], architectureSources: [selected], artifacts: [{ templateId: 'system-spec', title: 'Specification' }] });
+  await generateEngineeringProject(id, { request: async args => response(args) });
+  const before = await loadEngineeringProject(id);
+  const read = jest.spyOn(codeStorage, 'readFirstCbaRowsFromIndexedDB');
+  await updateArchitectureSources(id, [selected]);
+  expect(read).not.toHaveBeenCalled();
+  const saved = await loadEngineeringProject(id);
+  expect(saved.records[0].job).toEqual(before.records[0].job);
+  expect(saved.program.sourceUpdatesPending).toBe(true);
+  const request = jest.fn(async args => response(args));
+  await generateEngineeringProject(id, { request });
+  const result = await loadEngineeringProject(id);
+  expect(request).not.toHaveBeenCalled();
+  expect(result.records[0].job.sections).toEqual(before.records[0].job.sections);
+  expect(result.program.state).toBe('ready');
+});
+
+test('CSCI artifact projection retains interfaces resolved from legacy endpoint ownership', () => {
+  const a = {subsystem:'Subsystem A',csci:'Producer Software'};
+  const b = {subsystem:'Subsystem B',csci:'Consumer Software'};
+  const legacy = [
+    {traceId:'exchange',fromFunction:'send',fromFile:'a.js',toFunction:'receive',toFile:'b.js',architecture:a,controlAction:'Publish sample'},
+    {traceId:'internal',fromFunction:'receive',fromFile:'b.js',toFunction:'store',toFile:'b.js',architecture:b,controlAction:'Store sample'},
+  ];
+  const selection = {projectId:'p',repoId:'repo',workspaceType:'code-architecture',abstraction:'csci',csciKeys:[a,b].map(path=>JSON.stringify([path.subsystem,path.csci]))};
+  const diagram = architectureDiagram(selection,legacy)[0];
+  const nodes = new Map(diagram.snapshot.nodes.map(node=>[node.id,node.label]));
+  expect(diagram.snapshot.edges.some(edge=>nodes.get(edge.from)==='Producer Software' && nodes.get(edge.to)==='Consumer Software')).toBe(true);
+  expect(legacy[0].toArchitecture).toBeUndefined();
+});

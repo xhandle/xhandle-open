@@ -1,3 +1,4 @@
+import {isExcludedArchitecturePath,architectureRows} from './architectureSourceScope';
 import { reconcileArchitectureRows } from './codeRelationshipEvidence';
 
 const fail = (message, code = 'SOURCE_APPEND_UNAVAILABLE') => Object.assign(new Error(message), { code });
@@ -12,7 +13,7 @@ export function analyzedArchitecturePaths(base) {
     // Complete manifests are authoritative even after an analyst edits a label
     // or displayed file path. Use row origins only for older saved formats.
     ...(manifest.length || ledgerPaths.length ? [] : base.rows.filter(row => row.lineage?.status !== 'historical').map(origin)),
-  ].filter(Boolean));
+  ].filter(path=>path && !isExcludedArchitecturePath(path)));
 }
 
 export function assertArchitectureAppendDestination(base, scope, config) {
@@ -28,7 +29,7 @@ export function planArchitectureAppend(base, selected, scope, config) {
   assertArchitectureAppendDestination(base, scope, config);
   const paths = analyzedArchitecturePaths(base);
   if (!paths.size) throw fail('This saved analysis has no verifiable file manifest. Choose Replace analysis to rerun the selected files.');
-  const files = selected.filter(file => !paths.has(file.path));
+  const files = selected.filter(file => !isExcludedArchitecturePath(file.path) && !paths.has(file.path));
   if (!files.length) throw fail('All selected files have already been analyzed. Select additional file types to append, or choose Replace analysis to rerun them.', 'SOURCE_APPEND_NO_NEW_FILES');
   return { files, previousPaths: paths };
 }
@@ -65,6 +66,8 @@ export async function verifyArchitectureAppendSource(base, previousPaths, { sour
 }
 
 export function appendArchitectureRows(previous, incoming, scope) {
+  previous=architectureRows(previous);
+  incoming=architectureRows(incoming);
   // Reuse the established evidence/node identity rules for new rows, but keep
   // every earlier row's original status instead of retiring unselected files.
   const oldIds = new Set(previous.map(row => row.traceId).filter(Boolean));
@@ -106,8 +109,8 @@ export function mergeArchitectureManifests(base, inputManifest, ledger, source) 
   const merged = new Map(previousManifest.map(file => [file.path, { ...file, source: file.source || base.run.source }]));
   for (const file of inputManifest) merged.set(file.path, { ...file, source });
   return {
-    inputManifest: [...merged.values()].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
-    relationshipLedger: Object.fromEntries(Object.entries({ ...(base.run?.relationshipLedger || {}), ...ledger }).map(([path,file]) => [path,{...file}])),
+    inputManifest: [...merged.values()].filter(file=>!isExcludedArchitecturePath(file.path)).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
+    relationshipLedger: Object.fromEntries(Object.entries({ ...(base.run?.relationshipLedger || {}), ...ledger }).filter(([path])=>!isExcludedArchitecturePath(path)).map(([path,file]) => [path,{...file}])),
     legacyCoverageUnknown: !base.run?.inputManifest || Boolean(base.run?.legacyCoverageUnknown),
   };
 }

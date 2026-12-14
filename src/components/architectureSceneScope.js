@@ -2,11 +2,41 @@
 export const ARCHITECTURE_PAGE_ROWS = 200;
 const text = value => String(value || '').trim();
 
-export function architectureRowScopes(row) {
+// Legacy rows allocate the caller only. Resolve a callee from its own saved
+// identity instead of silently assigning it to the caller's CSCI.
+export function architectureEndpointResolver(rows) {
+  const owners = new Map();
+  const identity = (row, side) => JSON.stringify([text(row[`${side}File`]).replace(/\\/g, '/'), text(row[side] || row[`${side}Function`])]);
+  const add = (row, side, allocation, priority) => {
+    if (!allocation || (!text(allocation.csci) && !text(allocation.subsystem))) return;
+    const key = identity(row, side), prior = owners.get(key);
+    if (prior && prior.priority > priority) return;
+    const entry = prior?.priority === priority ? prior : {priority, values: new Map()};
+    entry.values.set(JSON.stringify([text(allocation.subsystem), text(allocation.csci)]), allocation);
+    owners.set(key, entry);
+  };
+  for (const row of rows) {
+    if (row.lineage?.status === 'historical') continue;
+    add(row, 'from', row.architecture, 1);
+    add(row, 'from', row.fromArchitecture, 2);
+    add(row, 'to', row.toArchitecture, 2);
+  }
+  return (row, side) => {
+    if (row[`${side}Architecture`]) return row[`${side}Architecture`];
+    const entry = text(row[`${side}File`]) ? owners.get(identity(row, side)) : null;
+    if (entry?.values.size === 1) return entry.values.values().next().value;
+    if (side === 'from') return row.architecture || {};
+    // Retain legacy scope membership when ownership is unavailable; this
+    // does not establish a cross-CSCI interface.
+    return row.fromArchitecture || row.architecture || {};
+  };
+}
+
+export function architectureRowScopes(row, resolve) {
   const scopes = new Map();
   for (const side of ['from', 'to']) {
     if (!row[`${side}Function`] && !row[side]) continue;
-    const allocation = row[`${side}Architecture`] || row.architecture || {};
+    const allocation = resolve ? resolve(row, side) : row[`${side}Architecture`] || row.architecture || {};
     const subsystem = text(allocation.subsystem) || 'Unassigned subsystem';
     const csci = text(allocation.csci) || 'Unassigned CSCI';
     const key = JSON.stringify([subsystem, csci]);
@@ -23,9 +53,10 @@ export function architectureRowScopes(row) {
 // layouts are created here. Cross-CSCI relationships appear in both scopes.
 export async function scanArchitectureScopes(rows, {signal, scope = null} = {}) {
   const groups = new Map(), indices = [];
+  const resolve = architectureEndpointResolver(rows);
   for (let index = 0; index < rows.length; index++) {
     if (signal?.aborted) return null;
-    const scopes = architectureRowScopes(rows[index]);
+    const scopes = architectureRowScopes(rows[index], resolve);
     if (scope !== null) {
       if (scope === '' || scopes.some(item => item.key === scope)) indices.push(index);
     } else for (const item of scopes) {

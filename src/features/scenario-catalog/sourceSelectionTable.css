@@ -1,0 +1,32 @@
+.selection-table-wrap { width:100%; overflow-x:auto; border:1px solid var(--border); border-radius:10px; margin:12px 0; }
+.engineering-setup .artifact-source-picker.selection-table-wrap { overflow-x:auto; }
+.selection-table-wrap .selection-table { width:100%; border-collapse:separate; border-spacing:0; table-layout:fixed; font-size:13px; color:var(--text); }
+.selection-table th { position:sticky; top:0; z-index:1; padding:11px 14px; text-align:left; font-size:11px; font-weight:650; color:var(--muted); background:var(--card); border-bottom:1px solid var(--border); }
+.selection-table td { padding:12px 14px; vertical-align:top; border-bottom:1px solid var(--border); overflow-wrap:anywhere; }
+.selection-table tbody tr:last-child td { border-bottom:0; }
+.selection-table tbody tr:hover,.selection-table tr[data-selected=true] { background:var(--selected); }
+.selection-table td label { display:block; margin:0; padding:0; cursor:pointer; font-weight:600; }
+.selection-table td label:has(input[type=checkbox]) { display:flex; align-items:center; gap:10px; }
+.selection-table td label input[type=checkbox] { flex-shrink:0; }
+.engineering-setup .selection-table-wrap,.engineering-setup .artifact-source-picker.selection-table-wrap { max-height:240px; overflow:auto; }
+.selection-table .selection-check-column { width:72px; }
+.selection-table .selection-version-column { width:120px; }
+.selection-table input[type=checkbox] { width:17px; height:17px; margin:0; accent-color:var(--artifact-action); cursor:pointer; }
+.selection-table details summary { cursor:pointer; line-height:1.5; }
+.selection-table details p { font-size:12px; line-height:1.5; }
+.selection-table .selection-version { display:block; white-space:nowrap; font-size:12px; color:var(--muted); }
+.selection-table td button { margin-top:6px; font-size:11px; }
+.selection-table-search { display:flex; flex-direction:column; gap:6px; font-size:12px; margin:14px 0 8px; }
+.source-area-badge { display:inline-block; border:1px solid var(--border); border-radius:5px; padding:3px 7px; font-size:11px; font-weight:600; }
+.source-area-code { color:var(--artifact-action); background:var(--selected); }
+.source-area-project { color:var(--text); background:var(--card); }
+.source-area-detail { display:block; color:var(--muted); margin-top:4px; font-size:11px; }
+.engineering-setup .setup-source-filters { display:grid; grid-template-columns:2fr 1fr; gap:14px; }
+.engineering-setup .setup-system-override { margin:12px 0; font-size:12px; color:var(--muted); }
+.engineering-setup .setup-system-override summary { cursor:pointer; }
+.engineering-setup .setup-system-override label { display:flex; flex-direction:column; gap:6px; margin:10px 0; color:var(--text); }
+@media(max-width:640px) {
+ .engineering-setup .setup-source-filters { grid-template-columns:1fr; gap:0; }
+ .selection-table-wrap .selection-table { min-width:440px; }
+ .selection-table-wrap .scenario-selection-table { min-width:560px; }
+}

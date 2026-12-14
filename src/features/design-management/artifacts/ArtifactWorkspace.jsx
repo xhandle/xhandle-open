@@ -15,14 +15,15 @@ import ArtifactComparison from './ArtifactComparison';
 import ArchitectureDocument from './ArchitectureDocument';
 import { architectureEditableSections } from './architectureDescription';
 import ArtifactDocumentLayout from './ArtifactDocumentLayout';
+import ArtifactSourcesButton from './ArtifactSourcesButton';
 import ArtifactActionsPopover from './ArtifactActionsPopover';
 import DocumentDetailsDialog from './DocumentDetailsDialog';
 import { savedPartCount } from './generationSourceBatches';
 import { startGenerationRun, pauseGenerationRun, useGenerationRun } from './generationRuns';
 import ArchitectureSourcesDialog from './ArchitectureSourcesDialog';
-import { ArchitectureDiagrams, ArchitectureEvidence } from './ArchitectureDiagramView';
+import { ArchitectureDiagrams } from './ArchitectureDiagramView';
 import ArchitectureSourcePicker, { ArchitectureKindSelect } from './ArchitectureSourcePicker';
-import { listEngineeringProjects } from './engineeringProjectRepository';
+import { listEngineeringProjects, createEngineeringProject } from './engineeringProjectRepository';
 import ArtifactRequirementsViews from './ArtifactRequirementsViews';
 import { changeArtifactStructure } from './artifactRequirementsAdapter';
 import { MiniTable, Modal } from '../../requirements/components/RequirementsViews';
@@ -66,7 +67,10 @@ export function ArtifactCreateDialog({ onClose, onCreated, activeFolderId, libra
       if (matrix && !matrixProject) throw new Error('Create a traceability matrix from the project artifacts.');
       if (!matrix && !project) throw new Error('Select the owning project.');
       const input = { ...config, projectId: matrix ? matrixProject.config.projectId : project.id, workspaceType: matrix ? matrixProject.config.workspaceType : project.workspaceType };
-      const id = matrix ? await createMatrix({ ...input, scopeId: matrixProject.id }) : await createArtifact(input);
+      const codeSources = input.architectureSources?.some(source => source.workspaceType === 'code-architecture');
+      const id = matrix ? await createMatrix({ ...input, scopeId: matrixProject.id }) : codeSources
+        ? await createEngineeringProject({...input, name:input.title, owners:[{id:project.id,workspaceType:project.workspaceType}], artifacts:[input]})
+        : await createArtifact(input);
       onCreated(id); onClose();
     } catch (e) { console.error('[Artifact creation]', e.artifactStage || 'Creating artifact', e.cause || e); setError(e.message); } finally { setBusy(false); }
   };
@@ -75,6 +79,7 @@ export function ArtifactCreateDialog({ onClose, onCreated, activeFolderId, libra
     {error && <p role="alert" className="artifact-error">{error}</p>}
     <label>Document type<select value={config.templateId} onChange={e => { change('templateId', e.target.value); change('title', getTemplate(e.target.value).name); }}>{ENGINEERING_ARTIFACT_TYPES.filter(t => matrixProject ? t.id === 'traceability-matrix' : t.id !== 'traceability-matrix').map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
     {config.templateId === 'architecture' && <ArchitectureKindSelect value={config.architectureKind} onChange={kind => { change('architectureKind', kind); change('architectureSources', []); }} />}
+    {config.architectureSources?.some(source => source.workspaceType === 'code-architecture') && <p>A systems engineering project will contain this artifact and a Software Requirements artifact for each selected CSCI.</p>}
     <label>Title<input required maxLength={200} value={config.title} onChange={e => change('title', e.target.value)} /></label>
     {matrix ? <p>Project: <strong>{matrixProject?.title}</strong>. This matrix is saved with the project artifacts and uses only artifacts in this project.</p> : <div className="artifact-fields"><label>Owning project<select required value={owner} onChange={e => { setOwner(e.target.value); if (matrix) setConfig(previous => ({ ...previous, profile: undefined, bindings: null, lineageSources: null, scopeId: undefined })); change('architectureSources', []); if (config.templateId === 'architecture') change('architectureKind', e.target.value.startsWith('code-architecture:') ? 'code-based' : config.architectureKind === 'code-based' ? 'system' : config.architectureKind); }}><option value="">Choose project</option>{catalog.projects.map(p => <option key={`${p.workspaceType}:${p.id}`} value={`${p.workspaceType}:${p.id}`}>{p.name} ({p.workspaceType})</option>)}</select></label>
     <label>Destination folder<select required value={config.folderId} onChange={e => change('folderId', e.target.value)}><option value="">Choose folder</option>{folderDestinations(catalog.folders, libraryProjects).map(f => <option key={f.id} value={f.id}>{f.path}</option>)}</select></label></div>}
@@ -138,13 +143,13 @@ export function ArtifactEditor({ id, onDeleted, onOpenProject, focusObjectId, fo
   const generate = (restart = false) => action(() => startGenerationRun(runKey, async options => {
     if (restart) await startProposal(id, data.meta.revision);
     return generateArtifact(id, options);
-  }, { title: `Generate artifact: ${data.meta.title}` }));
+  }, { title: `Generate artifact: ${data.meta.title}`, project: { workspace: 'design', id: data.meta.programId || id, name: data.meta.config.system || data.meta.title, artifactId: data.meta.programId || id } }));
   const presentation = useMemo(() => {
     if (!data) return null;
   const { meta, revision, job, baselines } = data;
   const objects = revision?.objects || [];
-  const proposal = job ? getTemplate(meta.templateId).sections.flatMap(s => job.sections[s.id] || []) : [];
-  const completeProposal = job?.state === 'ready';
+  const proposal = job ? getTemplate(meta.templateId).sections.flatMap(s => job.sections[s.id] || job.previousSections?.[s.id] || []) : [];
+  const completeProposal = job?.state === 'ready' && !meta.sourceUpdatePending;
   const citedDraftSources = new Set(proposal.flatMap(object => object.sourceIds));
   const draftEvidence = (job?.sources.entries || []).filter(source => source.sourceType !== 'project');
   const uncitedDraftCount = draftEvidence.filter(source => !citedDraftSources.has(source.id)).length;
@@ -225,6 +230,9 @@ export function ArtifactEditor({ id, onDeleted, onOpenProject, focusObjectId, fo
     </ArtifactActionsPopover></header>
     <div className="artifact-status">
     {job && !completeProposal && <p className="artifact-generation-summary" role="status">{progress || (meta.templateId === 'hazard-tracking-list' ? (job.sections.s2 ? 'Hazard table saved' : 'Hazard table pending') : `${Object.keys(job.sections).length} of ${getTemplate(meta.templateId).sections.length} sections saved${savedPartCount(job) ? ` · ${savedPartCount(job)} partial parts saved` : ''}`)}</p>}
+    {job?.sourceChanges && <p className="artifact-generation-summary">Source update: {job.sourceChanges.added.length} added · {job.sourceChanges.modified.length} modified · {job.sourceChanges.removed.length} removed. {job.sourceChanges.reusedSections.length} sections reused; {job.sourceChanges.impactedSections.length} marked for update.</p>}
+    {meta.sourceUpdatePending && <p className="artifact-warning">Source changes saved. Previous work is retained while the update is prepared.</p>}
+    {showDraft && job?.previousSections && !completeProposal && <p className="artifact-warning">Previous draft sections remain visible while affected sections are updated. They are historical until reconciliation completes.</p>}
     {showDraft && !completeProposal && <p className="artifact-warning">Partial draft preview — {Object.keys(job.sections).length} of {getTemplate(meta.templateId).sections.length} sections saved. Resume generation to finish the proposal. Saved sections will be reused.</p>}
     {draftingScope && <p className="text-sm">Drafting at {draftingScope.levels.join(', ')} level. Lower-level implementation detail stays in the linked source evidence; the draft focuses on responsibilities and interfaces at the selected level.</p>}
     {meta.description && <details><summary>Description</summary><p className="artifact-body">{meta.description}</p></details>}
@@ -257,7 +265,7 @@ export function ArtifactEditor({ id, onDeleted, onOpenProject, focusObjectId, fo
         });
       }}
       diagram={meta.templateId === 'architecture' && shown.length ? <ArchitectureDiagrams artifactId={meta.id} onExportActionChange={setDiagramExport} manifest={showDraft ? job?.sources : revision?.sources} kind={meta.config.architectureKind} initialDiagramId={diagramFocus?.diagramId} focusId={diagramFocus?.elementId} objects={shown} /> : null}
-      document={view === 'document' && (meta.templateId === 'architecture' && shown.length ? <ArchitectureDocument meta={meta} manifest={showDraft ? job?.sources : revision?.sources} objects={shown} draft={showDraft} onOpenDiagram={reference => { setDiagramFocus(reference || null); setView('diagram'); }} /> : !!shown.length && (<ArtifactDocumentLayout sections={[...ordered.filter(o => o.kind === 'section'), { id: 'artifact-source-register', title: 'Source register' }]}><article className="artifact-paper"><div className="artifact-cover"><p>{showDraft ? (completeProposal ? 'PROPOSED UPDATE' : 'PARTIAL DRAFT') : 'ENGINEERING WORKING DOCUMENT'}</p><h1>{meta.title}</h1>{meta.description && <p className="artifact-body">{meta.description}</p>}<p>{meta.config.system}{meta.config.subsystem ? ` / ${meta.config.subsystem}` : ''}</p>{meta.config.endpointA && <p>{meta.config.endpointA} ↔ {meta.config.endpointB}</p>}<p>Revision {meta.revision} · {new Date(meta.updatedAt).toLocaleDateString()}</p></div>{ordered.map(o => <section key={o.id} id={o.id} data-artifact-object-id={o.id} tabIndex={0} className={`artifact-object ${o.kind === 'gap' ? 'artifact-gap' : ''}`}>{o.kind === 'section' ? <><h2 data-object-field="Title">{o.title}</h2>{o.text && <p data-object-field="Description" className="artifact-body">{o.text}</p>}</> : <><div className="artifact-object-title"><h3 data-object-field="Title">{o.title}</h3>{<button aria-label={`Edit ${o.title}`} disabled={editingDisabled} onClick={() => openEdit(o)}>Edit</button>}</div><p data-object-field="Description" className="artifact-body">{artifactObjectText(o)}</p>{o.content?.type === 'image' && <img src={o.content.image?.dataUrl} alt={o.content.image?.name || o.title} className="max-w-full" />}{o.content?.type === 'table' && <MiniTable cells={o.content.table?.cells} />}<small>{o.kind}{o.attributes?.['Safety Significant'] === 'Yes' ? ' · Safety significant' : o.attributes?.['Safety Significant'] === 'Needs review' ? ' · Safety significance needs review' : ''}{o.manual ? ' · Manually edited' : ''}</small>{o.manual && o.evidenceHash && o.evidenceHash !== (showDraft ? job?.sources.hash : revision?.sourceHash) && <p className="artifact-warning">This manual object retains evidence from an earlier revision. Review it against the changed sources.</p>}{!!o.sourceIds.length && <div className="artifact-citations">Sources: {o.sourceIds.map(s => <details key={s}><summary>{(o.sourceEvidence || []).find(e => e.id === s)?.title || sourceLabel(s)}</summary><ArchitectureEvidence source={(o.sourceEvidence || []).find(e => e.id === s) || sources.find(e => e.id === s)} manifest={showDraft ? job?.sources : revision?.sources} objects={shown} /></details>)}</div>}</>}</section>)}<h2 id="artifact-source-register">Source register</h2>{sources.map(s => <details id={`source-${s.id}`} key={s.id}><summary>{s.title || 'Untitled source'}</summary><ArchitectureEvidence source={s} manifest={showDraft ? job?.sources : revision?.sources} objects={shown} /></details>)}</article></ArtifactDocumentLayout>))} />
+      document={view === 'document' && (meta.templateId === 'architecture' && shown.length ? <ArchitectureDocument meta={meta} manifest={showDraft ? job?.sources : revision?.sources} objects={shown} draft={showDraft} onOpenDiagram={reference => { setDiagramFocus(reference || null); setView('diagram'); }} /> : !!shown.length && (<ArtifactDocumentLayout sections={[...ordered.filter(o => o.kind === 'section'), { id: 'artifact-source-register', title: 'Source register' }]}><article className="artifact-paper"><div className="artifact-cover"><p>{showDraft ? (completeProposal ? 'PROPOSED UPDATE' : 'PARTIAL DRAFT') : 'ENGINEERING WORKING DOCUMENT'}</p><h1>{meta.title}</h1>{meta.description && <p className="artifact-body">{meta.description}</p>}<p>{meta.config.system}{meta.config.subsystem ? ` / ${meta.config.subsystem}` : ''}</p>{meta.config.endpointA && <p>{meta.config.endpointA} ↔ {meta.config.endpointB}</p>}<p>Revision {meta.revision} · {new Date(meta.updatedAt).toLocaleDateString()}</p></div>{ordered.map(o => <section key={o.id} id={o.id} data-artifact-object-id={o.id} tabIndex={0} className={`artifact-object ${o.kind === 'gap' ? 'artifact-gap' : ''}`}>{o.kind === 'section' ? <><h2 data-object-field="Title">{o.title}</h2>{o.text && <p data-object-field="Description" className="artifact-body">{o.text}</p>}</> : <><div className="artifact-object-title"><h3 data-object-field="Title">{o.title}</h3>{<button aria-label={`Edit ${o.title}`} disabled={editingDisabled} onClick={() => openEdit(o)}>Edit</button>}</div><p data-object-field="Description" className="artifact-body">{artifactObjectText(o)}</p>{o.content?.type === 'image' && <img src={o.content.image?.dataUrl} alt={o.content.image?.name || o.title} className="max-w-full" />}{o.content?.type === 'table' && <MiniTable cells={o.content.table?.cells} />}<small>{o.kind}{o.attributes?.['Safety Significant'] === 'Yes' ? ' · Safety significant' : o.attributes?.['Safety Significant'] === 'Needs review' ? ' · Safety significance needs review' : ''}{o.manual ? ' · Manually edited' : ''}</small>{o.manual && o.evidenceHash && o.evidenceHash !== (showDraft ? job?.sources.hash : revision?.sourceHash) && <p className="artifact-warning">This manual object retains evidence from an earlier revision. Review it against the changed sources.</p>}{!!o.sourceIds.length && <ArtifactSourcesButton label={o.title || 'this statement'} sources={o.sourceIds.map(sourceId => (o.sourceEvidence || []).find(source => source.id === sourceId) || sources.find(source => source.id === sourceId) || { id: sourceId, title: sourceLabel(sourceId), unavailable: true })} manifest={showDraft ? job?.sources : revision?.sources} objects={shown} />}</>}</section>)}<h2 id="artifact-source-register">Source register <ArtifactSourcesButton label="document" sources={sources} manifest={showDraft ? job?.sources : revision?.sources} objects={shown} /></h2></article></ArtifactDocumentLayout>))} />
     {showProposalReview && completeProposal && <Modal title="Document proposal review" onClose={() => setShowProposalReview(false)} footer={<div className="artifact-actions">
         <button onClick={() => setShowProposalReview(false)}>Close review details</button>
         {meta.programId ? <button disabled={busy || !!edit} onClick={() => { setShowProposalReview(false); onOpenProject?.(meta.programId); }}>Review project and traceability</button> : <>
@@ -268,7 +276,7 @@ export function ArtifactEditor({ id, onDeleted, onOpenProject, focusObjectId, fo
         <h2>Review {meta.title}</h2>
         <p>Acceptance creates a document revision. Requirement statuses and review flags are preserved; acceptance does not approve engineering claims.</p>
         {job.evidenceBrief && <p className="artifact-warning">Drafted from a condensed evidence review. {draftEvidence.length - uncitedDraftCount} of {draftEvidence.length} sources are cited; {uncitedDraftCount} are not cited. Review the full source register for omitted requirements and constraints before accepting. A citation alone does not establish complete coverage.</p>}
-        <ArtifactComparison before={objects} after={proposedObjects} />
+        <ArtifactComparison before={!revision && job.previousSections ? Object.values(job.previousSections).flat() : objects} after={proposedObjects} />
         <p>Manually edited objects are preserved.</p>
         {error && <p className="artifact-error" role="alert">{error}</p>}
     </Modal>}

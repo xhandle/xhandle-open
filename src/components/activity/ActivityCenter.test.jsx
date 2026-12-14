@@ -119,3 +119,41 @@ test('desktop progress diagnostics flush the last throttled update',()=>{
   act(()=>jest.advanceTimersByTime(2000));expect(reportActivity).toHaveBeenCalledTimes(2);
  }finally{act(()=>root.unmount());window.xhandleDesktop=previous;jest.clearAllTimers();jest.useRealTimers();}
 });
+
+test('active projects group by workspace and navigate from the dropdown and compact table', () => {
+  const { activeProjectEntries } = require('./ActiveProjectsModal');
+  let api;
+  const navigate = jest.fn();
+  function Capture() { api = useActivityCenter(); return <ActivitiesButton onOpenProject={navigate} />; }
+  const host = document.createElement('div'); document.body.appendChild(host); const root = createRoot(host);
+  try {
+    act(() => root.render(<ActivityProvider><Capture /></ActivityProvider>));
+    const project = { id: 'p', name: 'Example', workspace: 'code-architecture' };
+    act(() => {
+      api.startActivity('one', { title: 'Analysis', project });
+      api.startActivity('two', { title: 'Requirements', project });
+      api.startActivity('three', { title: 'Design', project: { ...project, workspace: 'design' } });
+    });
+    act(() => api.updateActivity('three', { statusLabel: 'Preparing sources', message: 'Reconciling saved sections', progressLabel: '2 of 6 sections saved', step: 2, total: 6 }));
+    expect(activeProjectEntries(api.activities)).toHaveLength(2);
+    act(() => host.querySelector('button[title="Activities"]').click());
+    const drop = document.getElementById('activities-dropdown');
+    act(() => [...drop.querySelectorAll('button')].find(b => b.textContent === 'Example · Analysis').click());
+    expect(navigate).toHaveBeenLastCalledWith(project);
+    expect(document.getElementById('activities-dropdown')).toBe(null);
+    act(() => host.querySelector('button[title="Activities"]').click());
+    act(() => [...document.querySelectorAll('#activities-dropdown button')].find(b => b.textContent.includes('Active projects')).click());
+    const dialog = document.querySelector('[role="dialog"][aria-label="Active projects"]');
+    expect(dialog.textContent).toContain('Preparing sources · 33%');
+    expect(dialog.textContent).toContain('Reconciling saved sections');
+    expect(dialog.textContent).toContain('2 of 6 sections saved');
+    expect(dialog.querySelectorAll('thead th')).toHaveLength(4);
+    expect(dialog.querySelectorAll('tbody tr')).toHaveLength(2);
+    act(() => dialog.querySelector('tbody button').click());
+    expect(navigate).toHaveBeenLastCalledWith(project);
+    expect(document.querySelector('[role="dialog"][aria-label="Active projects"]')).toBe(null);
+    act(() => api.updateActivity('one', { status: 'paused' }));
+    act(() => api.updateActivity('two', { status: 'error' }));
+    expect(activeProjectEntries(api.activities)).toHaveLength(1);
+  } finally { act(() => root.unmount()); host.remove(); }
+});

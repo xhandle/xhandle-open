@@ -88,3 +88,13 @@ test('empty sources never yield a complete chain and large scopes can be cancell
   const controller = new AbortController();
   await expect(buildDerivationLineage(Array.from({ length: 26000 }, (_, index) => node(3, String(index))), [], { signal: controller.signal, onProgress: () => controller.abort() })).rejects.toHaveProperty('name', 'AbortError');
 });
+
+test('versioned content hashes retain current citations and detect changed evidence', async () => {
+  const input = chain('');
+  const parent = input[2], citation = stageNode(input, 'system').citations[0];
+  parent.sourceContentHash = 'legacy'; parent.sourceContentHashV2 = 'tree';
+  citation.contentHash = 'tree'; citation.contentHashAlgorithm = 'tree-v2';
+  expect((await buildDerivationLineage(input)).summary.complete).toBe(1);
+  parent.sourceContentHashV2 = 'changed';
+  expect((await buildDerivationLineage(input)).rows[0].openIssues).toContain('Historical source');
+});

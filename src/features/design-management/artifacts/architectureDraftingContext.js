@@ -23,7 +23,7 @@ export function architectureDraftingElement(entry, diagram) {
   const relationships = element.relationships || element.internalRelationships || [];
   const nodeName = id => diagram?.nodes.get(id)?.label;
   const result = { label: excerpt(element.label, 300), withinBoundary: nodeName(element.parentId),
-    from: nodeName(element.from), to: nodeName(element.to), details: element.details,
+    from: nodeName(element.from) || element.summaryFrom, to: nodeName(element.to) || element.summaryTo, details: element.details,
     abstraction: LABELS[level] || 'Functional', implementationElementCount: element.members?.length || 0,
     implementationRelationshipCount: relationships.length,
     detailPolicy: coarse ? 'Selected-level responsibilities and interfaces only. Lower-level member descriptions, files and implementation calls are retained as traceable evidence, not drafting context.'
@@ -44,6 +44,11 @@ export function architectureDraftingElement(entry, diagram) {
       result.relationship = { ...Object.fromEntries(Object.entries(row).filter(([key]) => !/(?:id|hash|lineage|sourceRefs|indices|index|rowRef)$/i.test(key) && !/evidence|^functionalModel$|^functionalAbstraction$/i.test(key))),
         kind: row.functionalModel?.kind, significance: row.functionalModel?.significance };
     }
+  }
+  if (coarse && entry.summaryContext) {
+    result.memberExamples = (element.members || []).slice(0, 8).map(member => ({ label: excerpt(member.label, 160), details: excerpt(member.details, 400) }));
+    result.relationshipExamples = relationships.slice(0, 8).map(edge => ({ label: excerpt(edge.label, 160), details: excerpt(edge.details, 400) }));
+    result.detailPolicy += ' Bounded examples below support cautious high-level summaries only; they do not establish complete behavior or interface contracts.';
   }
   return result;
 }

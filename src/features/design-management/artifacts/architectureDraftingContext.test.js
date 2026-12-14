@@ -85,3 +85,16 @@ test('the same repository requires far less evidence review at CSC level than Fu
   expect(JSON.stringify(citationContext(coarse).sources).length).toBeLessThan(JSON.stringify(citationContext(detailed).sources).length / 10);
   expect(coarse.entries[0].snapshot.edges.flatMap(edge => edge.relationships)).toHaveLength(600);
 });
+
+test('CSCI summary requests receive bounded examples and endpoint meaning without expanding normal drafting context', () => {
+  const entry = { ...source('csci', 10000), summaryContext: true };
+  entry.element.summaryFrom = 'Producer';
+  entry.element.summaryTo = 'Consumer';
+  const element = citationContext({ entries: [entry] }).sources[0].element;
+  expect(element.from).toBe('Producer');
+  expect(element.to).toBe('Consumer');
+  expect(element.memberExamples).toHaveLength(8);
+  expect(element.relationshipExamples).toHaveLength(8);
+  expect(JSON.stringify(element).length).toBeLessThan(12000);
+  expect(element.detailPolicy).toContain('do not establish complete behavior');
+});

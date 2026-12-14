@@ -185,7 +185,8 @@ test('derivation cells keep a source identity intact when an artifact title cont
 test('explicit configuration changes require an impact preview and review before applying', async () => {
   const id = await seed();
   await act(async () => root.render(<TraceabilityMatrix id={id} onDeleted={() => {}} onOpenArtifact={() => {}} />));
-  await openMatrixActions(); await until(() => button('Advanced controls')); await click('Advanced controls'); await click('Select sources');
+  await openMatrixActions(); await until(() => button('Advanced controls')); await click('Advanced controls'); await openMatrixActions();
+  await until(() => button('Select sources') && !button('Select sources').disabled); await click('Select sources');
   await until(() => button('Apply configuration'));
   expect(button('Apply configuration').disabled).toBe(true);
   await click('Preview source changes'); await until(() => host.textContent.includes('Impact preview:'));
@@ -199,7 +200,8 @@ test('an unavailable profile can be replaced without losing the matrix or its sa
   await writeArtifactStorage(['metadata'], async tx => { const meta = await tx.objectStore('metadata').get(id); await tx.objectStore('metadata').put({ ...meta, config: { ...meta.config, profile: { id: 'missing-profile', version: 1 } } }); });
   await act(async () => root.render(<TraceabilityMatrix id={id} onDeleted={() => {}} onOpenArtifact={() => {}} />));
   await until(() => host.textContent.includes('profile version is unavailable'));
-  await click('Advanced controls'); await click('Select sources');
+  await click('Advanced controls'); await openMatrixActions();
+  await until(() => button('Select sources') && !button('Select sources').disabled); await click('Select sources');
   await act(async () => input('Traceability profile', `${DEFAULT_PROFILE.id}@1`));
   await until(() => host.textContent.includes('Software requirement · 1 bound artifact'));
   await click('Preview source changes'); await until(() => host.textContent.includes('Impact preview:'));

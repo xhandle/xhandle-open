@@ -1,6 +1,7 @@
+import {isExcludedArchitecturePath} from '../code-architecture-context/architectureSourceScope';
 import {assertManualReviewOrder} from './manualReviewQueue';
 import {flushArchitectureWrites,openCbaIndexedDB,withArchitectureStorageCleanup,XHANDLE_IDB_CBA_STORE as STORE} from '../code-architecture-assurance/codeArchitectureStorage';
-import {inspectRecord,isChunkedRecord,requestValue,transactionDone,readRecordProperty,putRawRecord,createRecordVerificationSession} from '../code-architecture-storage/chunkedRecord';
+import {iterateRecordArray,inspectRecord,isChunkedRecord,requestValue,transactionDone,readRecordProperty,putRawRecord,createRecordVerificationSession} from '../code-architecture-storage/chunkedRecord';
 import {digestText} from '../code-architecture-context/codeSourceAcquisition';
 import {notifyBackupDataChanged} from '../../lib/localBackupEvents';
 
@@ -109,7 +110,43 @@ export async function previewSourceVersion(scope,id,comparisonId = null) {
   }finally{db.close();}
 }
 
-export async function restoreSourceVersion(scope,preview) {
+// A partial merge has the baseline SHA but contains rows from the abandoned
+// target. Follow automatic merge pairs back to the exact pre-update snapshot.
+// Never roll back a manual merge, an unrelated edit or a missing history link.
+export async function reconcileInterruptedSource(scope,{sequence,baselineSha,targetSha,signal}) {
+  const db=await openCbaIndexedDB();
+  const invalid=()=>Error('Cannot verify the last completed architecture. Review source version history before updating.');
+  try {
+    const [rows,run,metadata]=await readSet(db,liveKeys(scope));
+    let expected={rows,run,metadata};
+    for(let id=sequence;id>=2;id-=2){
+      if(signal?.aborted)throw new DOMException('Automatic update stopped','AbortError');
+      const [merged,before]=await readSet(db,[versionPrefix(scope)+id,versionPrefix(scope)+(id-1)]);
+      const update=merged?.metadata?.assuranceUpdate;
+      if(merged?.summary?.kind!=='Merged'||!merged.summary.automatic||merged.summary.targetSha!==targetSha||
+          before?.summary?.kind!=='Before merge'||!update||update.synchronized||
+          update.baselineSha!==baselineSha||update.targetSha!==targetSha||
+          !equal({rows:merged.rows,run:merged.run,metadata:merged.metadata},expected))throw invalid();
+      if(!before.metadata?.assuranceUpdate || before.metadata.assuranceUpdate.synchronized){
+        const preview=await previewSourceVersion(scope,id-1);
+        const sha=before.metadata?.assuranceBaselineSha || before.metadata?.commitSha || before.summary.commitSha;
+        if((sha || (await originalBaseline()))!==baselineSha || preview.sequence!==sequence ||
+            !equal(preview.current,{rows,run,metadata}) || !equal(preview.target,before))throw invalid();
+        await restoreSourceVersion(scope,preview,signal);
+        return sequence+2;
+      }
+      expected={rows:before.rows,run:before.run,metadata:before.metadata};
+    }
+    throw invalid();
+  } finally {db.close();}
+
+  async function originalBaseline(){
+    const [checkpoint]=await readSet(db,[original(scope)]);
+    return checkpoint?.summary?.commitSha;
+  }
+}
+
+export async function restoreSourceVersion(scope,preview,signal) {
   if(preview?.scope!==scope || preview.comparisonId !== null)throw Error('Open a comparison for the current source.');
   await flushArchitectureWrites(scope);
   return withArchitectureStorageCleanup(scope,async()=>{
@@ -117,6 +154,7 @@ export async function restoreSourceVersion(scope,preview) {
     try{
       const fresh=await previewSourceVersion(scope,preview.id);
       if(fresh.sequence !== preview.sequence || !equal(fresh.current,preview.current)||!equal(fresh.target,preview.target))throw Error('Source changed. Review a new comparison.');
+      if(signal?.aborted)throw new DOMException('Automatic update stopped','AbortError');
       await publishVersion(db,scope,fresh,preview.id===0?original(scope):versionPrefix(scope)+preview.id,fresh.target,false);
     }finally{db.close();}
   });
@@ -176,7 +214,7 @@ export async function mergeReviewedSource(scope, stageKey, approvalId) {
   });
 }
 
-export async function completeAutomaticUpdate(scope, {sequence, baselineSha, targetSha, report, signal}) {
+export async function completeAutomaticUpdate(scope, {sequence, expectedPaths, baselineSha, targetSha, report, signal}) {
   await flushArchitectureWrites(scope);
   return withArchitectureStorageCleanup(scope, async () => {
     const db = await openCbaIndexedDB();
@@ -184,9 +222,18 @@ export async function completeAutomaticUpdate(scope, {sequence, baselineSha, tar
       const fresh = await previewSourceVersion(scope, 0);
       const metadata = fresh.current.metadata || {};
       const update = metadata.assuranceUpdate;
-      if (fresh.sequence !== sequence || update?.rowsRoot !== fresh.current.rows.root || update?.targetSha !== targetSha || update?.baselineSha !== baselineSha || update.pendingImpactCount!==0 || update.reviewedCount!==report.files) {
+      if (fresh.sequence !== sequence || update?.rowsRoot !== fresh.current.rows.root || update?.targetSha !== targetSha || update?.baselineSha !== baselineSha || !update.reviewed || expectedPaths.size!==report.files) {
         throw Error('The architecture changed during automatic analysis. Run a new repository check.');
       }
+      // A resumed older run may already have reviewed some tests. Require
+      // exact coverage of every current job even when those counts differ.
+      const remaining=new Set(expectedPaths);
+      for await(const batch of iterateRecordArray(db,STORE,update.reviewed,{signal})){
+        for(const path of batch){
+          if(!remaining.delete(path) && !isExcludedArchitecturePath(path))throw Error('Unexpected source review. Check the repository again.');
+        }
+      }
+      if(remaining.size || update.pendingImpactCount!==0)throw Error('Architecture review is incomplete.');
       const target = {...fresh.current,metadata:{...metadata,commitSha:targetSha,
         ...(metadata.sourceType === 'github' ? {snapshotId:targetSha} : {}),
         assuranceBaselineSha:targetSha,assuranceUpdate:{...update,synchronized:true},
@@ -221,7 +268,7 @@ export async function confirmEmptyCommit(scope,repo,observation) {
 }
 async function rawRecordForEmpty(db,key){return (await requestValue(db.transaction(STORE).objectStore(STORE).get(key)))?.value;}
 
-export async function completeUnchangedSource(scope,{sequence,baselineSha,targetSha,signal}) {
+export async function completeUnchangedSource(scope,{sequence,baselineSha,targetSha,signal,plan}) {
   await flushArchitectureWrites(scope);
   return withArchitectureStorageCleanup(scope,async()=>{
     const db=await openCbaIndexedDB();
@@ -230,8 +277,8 @@ export async function completeUnchangedSource(scope,{sequence,baselineSha,target
       const active=await activeSourceRevision(scope);
       if(fresh.sequence!==sequence || active.sequence!==sequence || active.commitSha!==baselineSha ||
         (metadata.assuranceUpdate&&!metadata.assuranceUpdate.synchronized))throw Error('The architecture changed. Check the current baseline again.');
-      const report={id:crypto.randomUUID(),files:0,detectedFiles:0,impactedFiles:0,counts:{new:0,modified:0,removed:0,impacted:0,unchangedFiles:0},
-        targetSha,baselineSha,completedAt:new Date().toISOString(),reason:'No file differences between pinned revisions.'};
+      const report={id:crypto.randomUUID(),files:0,detectedFiles:(plan?.excludedTests || 0)+(plan?.excludedNonProduction || 0),plan,impactedFiles:0,counts:{new:0,modified:0,removed:0,impacted:0,unchangedFiles:0},
+        targetSha,baselineSha,completedAt:new Date().toISOString(),reason:(plan?.excludedTests || plan?.excludedNonProduction)?'Only excluded development or generated files changed.':'No file differences between pinned revisions.'};
       const target={...fresh.current,metadata:{...metadata,commitSha:targetSha,assuranceBaselineSha:targetSha,
         ...(metadata.sourceType==='github'?{snapshotId:targetSha}:{}),assuranceUpdate:null,automaticAssurance:report}};
       const key=scope+':assurance:automatic-completion:'+report.id;

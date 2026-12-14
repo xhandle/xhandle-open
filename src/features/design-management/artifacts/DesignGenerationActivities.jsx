@@ -16,14 +16,14 @@ export default function DesignGenerationActivities() {
         if (!previous || previous.runId !== run.runId) {
           if (!run.running) continue;
           const id = `design-generation:${key}:${run.runId}`;
-          startActivity(id, { title: run.title, message: run.progress });
+          startActivity(id, { title: run.title, message: run.progress, project: run.project });
           previous = { id, runId: run.runId };
         }
         const details = run.details || {};
         const location = [details.documentTitle, details.sectionTitle, details.partTitle].filter(Boolean).join(' · ');
         const progressLabel = generationProgressSummary(details);
         const message = [location, run.error || run.progress].filter(Boolean).join(' — ');
-        updateActivity(previous.id, { step: details.completedSections || 0, total: details.totalSections || 0,
+        updateActivity(previous.id, { title: details.incrementalUpdate ? 'Updating engineering artifacts' : run.title, step: details.completedSections || 0, total: details.totalSections || 0,
           statusLabel: generationStageLabel(details.stage), message, progressLabel, showWhenPaused: true });
         if (!run.running && previous.snapshot?.running) finishActivity(previous.id, run.status, message);
         seen.current.set(key, { ...previous, snapshot: run });

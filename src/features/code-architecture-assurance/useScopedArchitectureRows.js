@@ -1,3 +1,4 @@
+import {architectureRows} from '../code-architecture-context/architectureSourceScope';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { immutableFunctionalRows } from '../code-architecture-context/functionalModel';
 const EMPTY=Object.freeze([]),UNLOADED=Object.freeze({scope:null,rows:EMPTY,dirty:false});
@@ -16,7 +17,7 @@ export default function useScopedArchitectureRows(scope,{suspend=false,persist,o
     if(suspended.current && !dirty)return;
     epoch.current++;
     const previous=owner.current.scope===scope?owner.current.rows:EMPTY;
-    owner.current={scope,session:ownerSession,rows:immutableFunctionalRows(typeof next==='function'?next(previous):next),dirty};
+    owner.current={scope,session:ownerSession,rows:immutableFunctionalRows(architectureRows(typeof next==='function'?next(previous):next)),dirty};
     render(value=>value+1);
   },[scope,ownerSession]);
   const setRows=useCallback(next=>adoptRows(next,true),[adoptRows]);
@@ -25,7 +26,7 @@ export default function useScopedArchitectureRows(scope,{suspend=false,persist,o
     if(!destination || active.current!==destination)return;
     epoch.current++;
     if(suspended.current)return;
-    owner.current={scope:destination,session:session.current,rows:immutableFunctionalRows(rows),dirty:false};render(value=>value+1);
+    owner.current={scope:destination,session:session.current,rows:immutableFunctionalRows(architectureRows(rows)),dirty:false};render(value=>value+1);
   },[]);
   useEffect(()=>{
     if(!suspend)return undefined;

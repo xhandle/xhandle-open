@@ -1,3 +1,4 @@
+import {savedHazardCsciKeys,savedHazardMethod,savedHazardStatus} from './savedScopeHazards';
 import useCsciPickerDiagnostics from './useCsciPickerDiagnostics';
 import React,{useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
@@ -18,6 +19,17 @@ export default function ProjectHazardScopeDialog({scope,onClose}){
  const searchGroups=useMemo(()=>groups.map(group=>({...group,label:`${group.label} · ${group.sourceLabel}`})),[groups]);
  const reveal=useCallback(key=>{setFocused(key);setPage(Math.floor(groups.findIndex(group=>group.key===key)/12));},[groups]);
  useArchitectureScopeQuickSearch({hostRef,rows:EMPTY,groups:searchGroups,storageKey:`hazard-scope:${scope.id}`,openScope:reveal});
+ const coverage=useMemo(()=>{
+  const result=new Map();
+  for(const run of scope.savedHazards?.runs || [])for(const key of savedHazardCsciKeys(run,groups)){
+   const entries=result.get(key) || new Map();
+   const method=savedHazardMethod(run);
+   if(!entries.has(method))entries.set(method,`${method} · ${savedHazardStatus(run)}`);
+   result.set(key,entries);
+  }
+  return result;
+ },[scope.savedHazards?.runs,groups]);
+ const savedStatus=group=>scope.savedHazards?.loading?'Checking saved analyses…':scope.savedHazards?.error?'Analysis history unavailable':coverage.has(group.key)?[...coverage.get(group.key).values()].join(' · '):'No saved analysis linked';
  const groupKeys=useMemo(()=>new Set(groups.map(group=>group.key)),[groups]);
  const selectedKeys=useMemo(()=>new Set(selected),[selected]);
  const choosing=mode==='single'||mode==='selected';
@@ -36,7 +48,7 @@ export default function ProjectHazardScopeDialog({scope,onClose}){
  <div role="group" aria-label="Analysis scope" className="csci-scope-modes">{MODES.map(([value,label])=><button key={value} aria-pressed={mode===value} className={mode===value?'scenario-primary':''} onClick={()=>chooseMode(value)}>{label}</button>)}</div>
  <p className="csci-scope-help">{mode==='entire'?'Includes all saved sources in this project.':mode==='legacy'?'Open existing analyses for the current source.':`${selected.length} selected · Boundary interactions are included.`}</p>
  {scope.loading&&<p role="status">{scope.loadingMessage || 'Loading saved project architecture…'}</p>}{scope.error&&<p role="alert" className="scenario-error">{scope.error}</p>}
- {mode!=='legacy'&&(view==='cards'?<div className="scenario-grid">{groups.slice(current*12,(current+1)*12).map(group=><article key={group.key} className={`scenario-card ${mode==='entire'||selectedKeys.has(group.key)?'scenario-selected':''} ${focused===group.key?'scenario-focused':''}`}><label className="csci-card-label">{check(group)}<span>{group.label}</span></label><p>{group.sourceLabel}</p><div className="scenario-card-footer"><span>{group.count.toLocaleString()} relationships</span></div></article>)}</div>:<div className="scenario-table-scroll" tabIndex={0} role="region" aria-label="CSCI table"><table className="scenario-table csci-scope-table"><caption className="sr-only">Available CSCIs</caption><thead><tr><th scope="col">Select</th><th scope="col">CSCI</th><th scope="col">Source</th><th scope="col">Relationships</th></tr></thead><tbody>{groups.slice(current*12,(current+1)*12).map(group=><tr key={group.key} className={`${mode==='entire'||selectedKeys.has(group.key)?'scenario-row-selected':''} ${focused===group.key?'scenario-row-focused':''}`}><td>{check(group)}</td><th scope="row">{group.label}</th><td>{group.sourceLabel}</td><td>{group.count.toLocaleString()}</td></tr>)}</tbody></table></div>)}
+ {mode!=='legacy'&&(view==='cards'?<div className="scenario-grid">{groups.slice(current*12,(current+1)*12).map(group=><article key={group.key} className={`scenario-card ${mode==='entire'||selectedKeys.has(group.key)?'scenario-selected':''} ${focused===group.key?'scenario-focused':''}`}><label className="csci-card-label">{check(group)}<span>{group.label}</span></label><p>{group.sourceLabel}</p><p className="text-xs" aria-label={`Saved analyses for ${group.label}`}>{savedStatus(group)}</p><div className="scenario-card-footer"><span>{group.count.toLocaleString()} relationships</span></div></article>)}</div>:<div className="scenario-table-scroll" tabIndex={0} role="region" aria-label="CSCI table"><table className="scenario-table csci-scope-table"><caption className="sr-only">Available CSCIs</caption><thead><tr><th scope="col">Select</th><th scope="col">CSCI</th><th scope="col">Source</th><th scope="col">Relationships</th><th scope="col">Saved analyses</th></tr></thead><tbody>{groups.slice(current*12,(current+1)*12).map(group=><tr key={group.key} className={`${mode==='entire'||selectedKeys.has(group.key)?'scenario-row-selected':''} ${focused===group.key?'scenario-row-focused':''}`}><td>{check(group)}</td><th scope="row">{group.label}</th><td>{group.sourceLabel}</td><td>{group.count.toLocaleString()}</td><td>{savedStatus(group)}</td></tr>)}</tbody></table></div>)}
  {!groups.length&&!scope.loading&&mode!=='legacy'&&<p className="scenario-empty">No CSCIs are available in the saved source catalog. Refresh sources to retry discovery; selecting Entire project is not required.</p>}
  {mode!=='legacy'&&pages>1&&<nav className="scenario-pages" aria-label="CSCI pages"><button disabled={current===0} onClick={()=>setPage(current-1)}><ChevronLeft size={16}/>Previous</button><span>{current+1} / {pages}</span><button disabled={current+1===pages} onClick={()=>setPage(current+1)}>Next<ChevronRight size={16}/></button></nav>}
  </div><footer className="scenario-catalog-bottom"><p>Project scenarios are shared across CSCIs. Existing analysis results are preserved.</p><button onClick={onClose}>Cancel</button><button className="scenario-primary" disabled={!valid||(mode!=='legacy'&&scope.loading)} onClick={()=>{scope.change(mode,selected);onClose();}}>Apply scope</button></footer>

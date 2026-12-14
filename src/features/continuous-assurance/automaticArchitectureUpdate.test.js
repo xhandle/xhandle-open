@@ -192,24 +192,24 @@ test('interrupted updates persist discovered callers and analyze them on resume'
  }finally{sample.db.close();}
 });
 
-test.each(['changed','reverted','canceled','unavailable'])('reconciles a moved head after interruption: %s',async scenario=>{
+test.each(['changed','reverted','canceled','unavailable','missing-history','returned'])('reconciles a moved head after interruption: %s',async scenario=>{
  const files={[sha('a')]:{},[sha('b')]:{'first.py':code(1),'second.py':code(1)},
    [sha('c')]:scenario==='reverted'?{}:{'first.py':code(2),'second.py':code(1)}};
  const sample=await fixture({rows:[],changes:[{kind:'added',path:'first.py'},{kind:'added',path:'second.py'}],files});
  const controller=new AbortController();
- const inventory=jest.fn(async(owner,repo,token,ref)=>{
-   if(scenario==='unavailable')throw Error('Synthetic network failure');
-   return Object.entries(files[ref]).map(([path,content])=>({path,sha:content,mode:'100644',entryKind:'file'}));
- });
+ const inventory=jest.fn(()=>{throw Error('Unexpected intermediate snapshot request');});
  try{
   await expect(runAutomaticArchitectureUpdate({...sample.options,signal:controller.signal,onProgress:p=>{if(p.phase==='Architecture updated')controller.abort();}})).rejects.toMatchObject({name:'AbortError'});
   const revision=await activeSourceRevision(sample.scope),saved=await readRecord(sample.db,STORE,sample.scope);
   const recoveryController=new AbortController(),phaseEvents=[];
+  const empty=['reverted','returned'].includes(scenario);
+  if(scenario==='missing-history')await putRawRecord(sample.db,STORE,sample.scope+':assurance:version:1',null);
   const options={...sample.options,inventory,signal:recoveryController.signal,
-   observation:{...sample.observation,generation:revision.sequence,targetSha:sha('c'),total:scenario==='reverted'?0:2},
+   openObservations:scenario==='unavailable'?async()=>({get:async()=>undefined,close(){}}):sample.options.openObservations,
+   observation:{...sample.observation,generation:revision.sequence,targetSha:sha(scenario==='returned'?'a':'c'),total:empty?0:2},
    onProgress:p=>{phaseEvents.push(p);if(scenario==='canceled'&&p.phase==='Architecture updated')recoveryController.abort();}};
-  if(scenario==='unavailable'){
-   await expect(runAutomaticArchitectureUpdate(options)).rejects.toThrow('Synthetic network failure');
+  if(['unavailable','missing-history'].includes(scenario)){
+   await expect(runAutomaticArchitectureUpdate(options)).rejects.toThrow(/page is missing|Cannot verify/);
    expect(await readRecord(sample.db,STORE,sample.scope)).toEqual(saved);
    expect(await activeSourceRevision(sample.scope)).toEqual(revision);
    return;
@@ -220,16 +220,18 @@ test.each(['changed','reverted','canceled','unavailable'])('reconciles a moved h
    const latest=await activeSourceRevision(sample.scope);
    result=await runAutomaticArchitectureUpdate({...options,signal:undefined,onProgress:undefined,observation:{...options.observation,generation:latest.sequence}});
   }else result=await runAutomaticArchitectureUpdate(options);
-  expect(result.revision.commitSha).toBe(sha('c'));
-  expect(phaseEvents).toEqual(expect.arrayContaining([expect.objectContaining({updateStage:'recovery',updateTargetSha:sha('b'),latestTargetSha:sha('c')})]));
-  if(!['canceled','reverted'].includes(scenario))expect(phaseEvents).toEqual(expect.arrayContaining([expect.objectContaining({updateStage:'latest',updateTargetSha:sha('c'),latestTargetSha:sha('c')})]));
+  expect(result.revision.commitSha).toBe(options.observation.targetSha);
+  expect(result.revision).toEqual(await activeSourceRevision(sample.scope));
+  expect(inventory).not.toHaveBeenCalled();
+  expect(phaseEvents.every(event=>event.updateStage==='aggregate'&&event.updateTargetSha===options.observation.targetSha)).toBe(true);
+  expect((await listSourceVersions(sample.scope)).some(version=>version.kind==='Automatic update'&&version.commitSha===sha('b'))).toBe(false);
   const calls=sample.analyze.mock.calls.map(([args])=>[args.change.path,args.observation.targetSha]);
   expect(calls.filter(([path,ref])=>path==='first.py'&&ref===sha('b'))).toHaveLength(1);
-  expect(calls.filter(([path,ref])=>path==='second.py'&&ref===sha('b'))).toHaveLength(1);
-  expect(calls.filter(([path,ref])=>path==='second.py'&&ref===sha('c'))).toHaveLength(0);
+  expect(calls.filter(([path,ref])=>path==='second.py'&&ref===sha('b'))).toHaveLength(0);
+  expect(calls.filter(([path,ref])=>path==='second.py'&&ref===sha('c'))).toHaveLength(empty?0:1);
   const active=(await readRecord(sample.db,STORE,sample.scope)).filter(row=>row.lineage?.status!=='historical');
-  expect(active).toHaveLength(scenario==='reverted'?0:2);
-  if(scenario!=='reverted')expect(calls).toContainEqual(['first.py',sha('c')]);
+  expect(active).toHaveLength(empty?0:2);
+  if(!empty)expect(calls).toContainEqual(['first.py',sha('c')]);
  }finally{sample.db.close();}
 });
 
@@ -422,4 +424,144 @@ test('default automatic stage overlaps independent added files but publishes in 
     const rows=await readRecord(sample.db,STORE,sample.scope);
     expect(rows.filter(row=>row.lineage?.status!=='historical').map(row=>row.fromFile).sort()).toEqual(['baseline.py','first.js','second.js']);
   }finally{release();provider.mockRestore();read.mockRestore();sample.db.close();}
+});
+
+test('a moved target restores the latest completed baseline and skips superseded files across multiple merges',async()=>{
+ const files={[sha('a')]:{},[sha('b')]:{'keep.py':code(1)},[sha('c')]:{'keep.py':code(1),'obsolete.py':code(2),'temporary.py':code(2),'pending.py':code(3)},
+   [sha('d')]:{'keep.py':code(1),'latest.py':code(4)}};
+ const sample=await fixture({rows:[],files,changes:[{kind:'added',path:'keep.py'}]});
+ const options=async(target,paths)=>({...sample.options,
+   observation:{...sample.observation,baselineSha:sha('b'),targetSha:sha(target),generation:(await activeSourceRevision(sample.scope)).sequence,total:paths.length},
+   openObservations:async()=>({get:async()=>paths.map(path=>({kind:'added',path})),close(){}})});
+ try{
+   await runAutomaticArchitectureUpdate(sample.options);
+   const baseline=await readRecord(sample.db,STORE,sample.scope);
+   const stop=new AbortController();
+   await expect(runAutomaticArchitectureUpdate({...await options('c',['obsolete.py','temporary.py','pending.py']),
+     signal:stop.signal,onProgress:event=>{if(event.completed===2)stop.abort();}})).rejects.toMatchObject({name:'AbortError'});
+   sample.analyze.mockClear();
+   const result=await runAutomaticArchitectureUpdate(await options('d',['latest.py']));
+   expect(result.revision.commitSha).toBe(sha('d'));
+   expect(result.plan).toMatchObject({added:1,previousTarget:sha('c'),baselineSha:sha('b')});
+   expect(sample.analyze.mock.calls.map(([args])=>args.change.path)).toEqual(['latest.py']);
+   const rows=await readRecord(sample.db,STORE,sample.scope);
+   expect(rows.map(row=>row.fromFile)).toEqual(['keep.py','latest.py']);
+   expect(rows[0]).toEqual(baseline[0]);
+ }finally{sample.db.close();}
+});
+
+test('resumed automatic analysis records paired npm promotion evidence and continues to source',async()=>{
+ const paths=['package-lock.json','package.json','next.py'];
+ const changes=[{kind:'added',path:'intro.md'},...paths.slice(0,2).map(path=>({path,kind:'modified',beforeMode:'100644',afterMode:'100644',beforeEntryKind:'file',afterEntryKind:'file'})),{path:paths[2],kind:'added'}];
+ const sample=await fixture({rows:[],changes,files:{[sha('b')]:{'next.py':code(1)}}});
+ const acquisition=require('../code-architecture-context/codeSourceAcquisition');
+ const read=jest.spyOn(acquisition,'readGitHubSnapshotFile').mockImplementation(async({ref,path})=>{
+   const before=ref===sha('a'),dependencies=before?{}:{unit:'1.0.0'};
+   const pkg={version:'1.0.0',integrity:'synthetic',resolved:'https://example.invalid/unit',...(before?{dev:true}:{})};
+   return {content:JSON.stringify(path==='package.json'?{dependencies}:{lockfileVersion:3,packages:{
+     '':{dependencies},'node_modules/unit':pkg,'node_modules/other':{description:'x'.repeat(70000)}}})};
+ });
+ try{
+   const stop=new AbortController();
+   await expect(runAutomaticArchitectureUpdate({...sample.options,signal:stop.signal,onProgress:p=>{if(p.phase==='Architecture updated')stop.abort();}})).rejects.toMatchObject({name:'AbortError'});
+   const revision=await activeSourceRevision(sample.scope);
+   const result=await runAutomaticArchitectureUpdate({...sample.options,observation:{...sample.observation,generation:revision.sequence}});
+   expect(result.plan.resumed).toBe(1);
+   expect(result.revision.commitSha).toBe(sha('b'));
+   expect(read).toHaveBeenCalledTimes(4);
+   expect(sample.analyze.mock.calls.map(([args])=>args.change.path)).toEqual(['next.py']);
+   for(const path of paths.slice(0,2)){
+     const saved=await rawRecord(sample.db,STORE,sample.scope+':assurance:approved-impact:'+JSON.stringify(path));
+     expect(saved).toMatchObject({method:'npm-dependency-promotion-v1',path,decision:'no-impact'});
+   }
+ }finally{read.mockRestore();sample.db.close();}
+});
+
+test('a test-only comparison advances the pinned baseline without source reads or analysis',async()=>{
+ const changes=['unit.test.js','src/view.spec.jsx','scripts/diagnostics/worker.test.cjs','tests/helper.ts','__tests__/module.js','test_unit.py','src/worker_test.go'].map((path,i)=>({kind:i%2?'modified':'added',path}));
+ const sample=await fixture({rows:syntaxRows('logic.py',code(1)),changes,files:{}});
+ try{
+  const result=await runAutomaticArchitectureUpdate(sample.options);
+  expect(result).toMatchObject({files:0,detectedFiles:changes.length,plan:{excludedTests:changes.length},revision:{commitSha:sha('b')}});
+  expect(sample.stage).not.toHaveBeenCalled();
+  expect(sample.readFile).not.toHaveBeenCalled();
+  expect(sample.analyze).not.toHaveBeenCalled();
+ }finally{sample.db.close();}
+});
+
+test('automatic reviews skip test callers and keep similarly named application files',async()=>{
+ const boundary={traceId:'test-call',fromFile:'client.test.js',from:'test',toFile:'logic.py',to:'dispatch',action:'Call'};
+ const sample=await fixture({rows:[...syntaxRows('logic.py',code(1)),boundary],changes:[
+  {kind:'added',path:'extra.test.js'},{kind:'modified',path:'client.test.js'},{kind:'modified',path:'logic.py'},{kind:'added',path:'contest.py'}],
+  files:{[sha('a')]:{'logic.py':code(1)},[sha('b')]:{'logic.py':code(2),'contest.py':code(3)}}});
+ try{
+  const result=await runAutomaticArchitectureUpdate(sample.options);
+  expect(result).toMatchObject({files:2,detectedFiles:4,plan:{excludedTests:2,additional:0}});
+  expect(sample.analyze.mock.calls.map(([args])=>args.change.path)).toEqual(['logic.py','contest.py']);
+  expect(sample.readFile.mock.calls.some(([args])=>args.path.includes('.test.'))).toBe(false);
+  expect(await readRecord(sample.db,STORE,sample.scope)).toContainEqual(boundary);
+ }finally{sample.db.close();}
+});
+
+test.each(['tests/logic.py','scripts/diagnostics/logic.py','dist/logic.py'])('moving source into excluded path %s retires old relationships without reading it',async path=>{
+ const sample=await fixture({rows:syntaxRows('logic.py',code(1)),changes:[{kind:'renamed',previousPath:'logic.py',path}],files:{}});
+ try{
+  const result=await runAutomaticArchitectureUpdate(sample.options);
+  expect(result.counts.removed).toBe(1);
+  expect(sample.analyze).not.toHaveBeenCalled();
+  expect(sample.readFile).not.toHaveBeenCalled();
+ }finally{sample.db.close();}
+});
+
+test('resume preserves previous reviews of tests without counting them against remaining source work',async()=>{
+ const changes=[{kind:'added',path:'unit.test.js'},{kind:'added',path:'service.py'}];
+ const sample=await fixture({rows:[],changes,files:{[sha('b')]:{'service.py':code(1)}}});
+ try{
+  const {protectSourceCheckpoint}=require('./sourceCheckpoints');
+  const {mergeReviewedSource}=require('./sourceVersions');
+  const {proposalKey}=require('./incrementalSource');
+  await protectSourceCheckpoint(sample.scope,{baselineSha:sha('a')});
+  const proposal=await stageSourceChange({...sample.options,change:changes[0],automatic:true,provider:true,deferBaselineAdvance:true,
+    analyze:async()=>({rows:[],manifestKey:'synthetic-prior-test'})});
+  await mergeReviewedSource(sample.scope,proposalKey(sample.scope,sample.observation,changes[0]),proposal.id);
+  const revision=await activeSourceRevision(sample.scope);
+  const result=await runAutomaticArchitectureUpdate({...sample.options,observation:{...sample.observation,generation:revision.sequence}});
+  expect(result).toMatchObject({files:1,detectedFiles:2,plan:{excludedTests:1,resumed:0},revision:{commitSha:sha('b')}});
+  expect(sample.analyze.mock.calls.map(([args])=>args.change.path)).toEqual(['service.py']);
+ }finally{sample.db.close();}
+});
+
+test('development outputs are accounted for without source reads for added and modified files',async()=>{
+ const paths=['scripts/diagnostics/check.cjs','tools/validation/probe.py','benchmarks/speed.py','fixtures/sample.js','dist/app.js','output/report.json','src/__pycache__/item.pyc'];
+ const changes=paths.map((path,i)=>({kind:i%2?'modified':'added',path}));
+ const sample=await fixture({rows:syntaxRows('logic.py',code(1)),changes,files:{}});
+ try{
+  const result=await runAutomaticArchitectureUpdate(sample.options);
+  expect(result).toMatchObject({files:0,detectedFiles:paths.length,plan:{excludedNonProduction:paths.length,excludedTests:0},revision:{commitSha:sha('b')}});
+  expect(result.plan.exclusions.map(item=>item.path)).toEqual(paths);
+  expect(sample.readFile).not.toHaveBeenCalled();expect(sample.analyze).not.toHaveBeenCalled();expect(sample.stage).not.toHaveBeenCalled();
+ }finally{sample.db.close();}
+});
+
+test.each(['ARCHITECTURE_IMPACT_REVIEW_REQUIRED','ARCHITECTURE_GROUNDING_REVIEW_REQUIRED'])('defers %s and transitive callers, commits independent work, and retries without repeating it',async reviewCode=>{
+  const sample=await fixture({rows:[{traceId:'dependency',fromFile:'caller.py',toFile:'blocked.yaml',from:'Caller',to:'Configuration',action:'Read'}],
+    changes:[{kind:'modified',path:'blocked.yaml'},{kind:'added',path:'independent.py'},{kind:'modified',path:'caller.py'}],
+    files:{[sha('b')]:{'independent.py':code(1)}}});
+  const stage=jest.fn(async args=>{
+    if(args.change.path==='blocked.yaml')throw Object.assign(Error('Synthetic review needed'),{code:reviewCode});
+    return sample.stage(args);
+  });
+  try{
+    await expect(runAutomaticArchitectureUpdate({...sample.options,stage,assessDiff:async()=>({decision:'analyze'})})).rejects.toMatchObject({
+      code:'ARCHITECTURE_IMPACT_REVIEW_REQUIRED',completed:1,total:3,
+      deferredFiles:expect.arrayContaining([{path:'blocked.yaml',reason:'Synthetic review needed'},{path:'caller.py',reason:'Waiting for review of blocked.yaml',dependency:'blocked.yaml'}]),
+    });
+    expect(stage.mock.calls.map(([args])=>args.change.path)).not.toContain('caller.py');
+    const current=await activeSourceRevision(sample.scope);
+    expect(current.commitSha).toBe(sha('a'));
+    expect((await readRecord(sample.db,STORE,sample.scope)).some(row=>row.fromFile==='independent.py')).toBe(true);
+    stage.mockClear();
+    await expect(runAutomaticArchitectureUpdate({...sample.options,stage,assessDiff:async()=>({decision:'analyze'}),observation:{...sample.observation,generation:current.sequence}})).rejects.toMatchObject({completed:1,total:3});
+    expect(stage.mock.calls.map(([args])=>args.change.path)).toEqual(['blocked.yaml']);
+  }finally{sample.db.close();}
 });

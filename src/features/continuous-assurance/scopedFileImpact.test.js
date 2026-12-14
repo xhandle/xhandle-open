@@ -76,3 +76,25 @@ test.each([{afterMode:'100755',afterEntryKind:'file'},{afterMode:'120000',afterE
   approvedAssessment:{classification:'plain_text',impact:'none',afterDigest:await digestText(before)},readFile:async()=>({content:before}),request}));
  expect(request).toHaveBeenCalledTimes(1);
 });
+
+const cssChange={kind:'modified',path:'src/panel.css',beforeMode:'100644',afterMode:'100644',beforeEntryKind:'file',afterEntryKind:'file'};
+const cssArgs=extra=>args({change:cssChange,readFile:async({ref})=>({content:ref===observation.baselineSha?'.panel { display: block; }':'.panel { display: grid; gap: 8px; color: var(--text); } @media (max-width: 600px) { .panel { grid-template-columns: 1fr; } }'}),...extra});
+test('presentation CSS is accounted for without AI, with pinned evidence hashes',async()=>{
+ const request=jest.fn();const result=await assessScopedFileImpact(cssArgs({request}));
+ expect(result).toMatchObject({decision:'no-impact',evidence:{classification:'presentation',method:'css-presentation-v1',baselineSha:observation.baselineSha,targetSha:observation.targetSha}});
+ expect(result.evidence.beforeDigest).not.toBe(result.evidence.afterDigest);expect(request).not.toHaveBeenCalled();
+});
+test.each([
+ '@import "theme.css";', '.panel { background: url(image.png); }', '.panel { background: image-set("image.png" 1x); }',
+ '.panel { --runtime-mode: active; }', '.panel { behavior: expression(run()); }', '.panel { color: red;',
+ '$theme: red; .panel {color:$theme}', '.panel { background: u\\72l(image.png); }', '@font-face {src: url(font.woff)}',
+])('CSS requiring dependency or syntax review is not silently skipped: %s',content=>{
+ return expect(assessScopedFileImpact(cssArgs({readFile:async()=>({content})}))).rejects.toMatchObject({code:'ARCHITECTURE_IMPACT_REVIEW_REQUIRED'});
+});
+test.each([{referenced:true},{change:{...cssChange,afterMode:'120000',afterEntryKind:'symlink'}},{change:{...cssChange,kind:'renamed',previousPath:'src/source.js'}}])('CSS retains reference and entry safeguards: %p',extra=>{
+ return expect(assessScopedFileImpact(cssArgs(extra))).rejects.toMatchObject({code:'ARCHITECTURE_IMPACT_REVIEW_REQUIRED'});
+});
+test('new presentation stylesheets and empty stylesheets have no invented relationships',async()=>{
+ const result=await assessScopedFileImpact(cssArgs({change:{...cssChange,kind:'added'},readFile:async()=>({content:''})}));
+ expect(result).toMatchObject({decision:'no-impact',evidence:{beforeDigest:null,classification:'presentation'}});
+});

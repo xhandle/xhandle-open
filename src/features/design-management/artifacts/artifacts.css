@@ -98,3 +98,9 @@
 .artifact-object-menu button:disabled { opacity: .5; cursor: not-allowed; }
 
 html.dark .artifact-actions button.primary:hover,html.dark .artifact-form button.primary:hover { background:rgb(var(--x-actionPurpleHover)); border-color:rgb(var(--x-actionPurpleHover)); }
+
+/* Source editing lives above application stacking contexts, with a bounded body. */
+.architecture-sources-dialog { z-index:10000; }
+.architecture-sources-dialog .artifact-form.design-dialog-panel { max-height:calc(100dvh - 80px); }
+
+.architecture-sources-dialog .design-dialog-header { flex:0 0 auto; padding:16px 28px; border-bottom:1px solid var(--border); }

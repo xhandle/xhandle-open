@@ -3,7 +3,7 @@ import { BACKUP_DATA_CHANGED_EVENT } from '../../../lib/localBackupEvents';
 
 // Layouts belong to an artifact and a specific saved diagram/view. Source evidence
 // stays immutable, and opening a project never needs to read these records.
-export const presentationKey = (artifactId, diagram) => JSON.stringify([artifactId, diagram.id, diagram.diagramHash]);
+export const presentationKey = (artifactId, diagram) => JSON.stringify([artifactId, diagram.id, diagram.diagramHash, ...(diagram.displayScope ? [diagram.displayScope] : [])]);
 export async function loadArchitecturePresentation(artifactId, diagram) {
   if (!artifactId) return null;
   const db = await openArtifactDatabase();

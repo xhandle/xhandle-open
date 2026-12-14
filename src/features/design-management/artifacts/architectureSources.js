@@ -1,3 +1,4 @@
+import { filterCsciRows, requireCsciSelections, csciSourceRows } from './codeCsciSources';
 import { CODE_ABSTRACTIONS, abstractCodeArchitecture } from './codeArchitectureAbstraction';
 import { computeDiagramArchitectureByNode } from '../../../components/diagramArchitectureIndexes';
 import { captureCodePresentation } from './codeArchitectureSnapshot';
@@ -8,6 +9,7 @@ import { sourceManifestSize, DOCUMENT_EVIDENCE_LIMIT } from './artifactSize';
 import { readFirstCbaRowsFromIndexedDB, codeArchitectureRowsKey } from '../../code-architecture-assurance/codeArchitectureStorage';
 
 export const ARCHITECTURE_KINDS = { functional: 'Functional Architecture', system: 'System Architecture', logical: 'Logical Architecture', physical: 'Physical Architecture', 'code-based': 'Code-Based Architecture' };
+export const defaultArchitectureKind = (sources = []) => sources.length && sources.every(source => source.workspaceType === 'code-architecture') ? 'code-based' : 'system';
 const text = value => String(value ?? '').trim();
 const array = (storage, key) => { const value = JSON.parse(storage.getItem(key) || '[]'); if (!Array.isArray(value)) throw new Error(`Cannot read ${key}.`); return value; };
 export const architectureSourceKey = source => JSON.stringify([source.workspaceType, source.projectId, source.repoId || '']);
@@ -27,6 +29,7 @@ export function validateArchitectureSelection(config) {
   if (new Set(selections.map(architectureSourceKey)).size !== selections.length) throw new Error('Duplicate source diagram.');
   const owners = config.ownerProjects || [{ id: config.projectId, workspaceType: config.workspaceType }];
   for (const source of selections) {
+    if (source.csciKeys !== undefined) requireCsciSelections([source]);
     if (!owners.some(owner => String(owner.id) === source.projectId && owner.workspaceType === source.workspaceType)) throw new Error('A source diagram belongs to another owning project.');
     if (!['functional', 'code-architecture'].includes(source.workspaceType) || (source.workspaceType === 'code-architecture' && !source.repoId)) throw new Error('Choose a valid source diagram.');
     if (source.focus && (typeof source.focus !== 'string' || source.focus.length > 200)) throw new Error('Architecture scope must be at most 200 characters.');
@@ -44,7 +47,8 @@ export function validateArchitectureSelection(config) {
 // Legacy project nodes are name-identified in their native canvas. Legacy edges
 // without IDs use content identities, never row offsets that could retarget links.
 export function architectureDiagram(source, rows, { groups = [], manual = [], positions = [], native = null, codeNative = null } = {}) {
-  const id = `diagram:${encodeURIComponent(architectureSourceKey(source))}${source.focus ? ':scope:' + encodeURIComponent(source.focus) : ''}${source.abstraction ? ':abstraction:' + source.abstraction : ''}`;
+  const scopeSuffix = source.csciKeys ? ':cscis:' + semanticHash([...source.csciKeys].sort()) : '';
+  const id = `diagram:${encodeURIComponent(architectureSourceKey(source))}${source.focus ? ':scope:' + encodeURIComponent(source.focus) : ''}${source.abstraction ? ':abstraction:' + source.abstraction : ''}${scopeSuffix}`;
   const ownerProjects = [{ id: source.projectId, workspaceType: source.workspaceType }];
   const nodes = new Map(), edges = new Map(), placements = new Map(positions);
   const nodeFiles = new Map(), nodeAllocations = new Map();
@@ -61,7 +65,7 @@ export function architectureDiagram(source, rows, { groups = [], manual = [], po
       ...(saved ? { position: saved.position || saved, parentId: saved.parentId || null } : {}),
     });
   };
-  const current = rows.filter(row => row.lineage?.status !== 'historical');
+  const current = filterCsciRows(rows.filter(row => row.lineage?.status !== 'historical'), source);
   current.forEach((row, index) => {
     const from = text(row.fromFunction || row.from), to = text(row.toFunction || row.to);
     const nodeId = side => (source.workspaceType === 'code-architecture' && text(row[`${side}NodeId`])) || `n:${side === 'from' ? from : to}`;
@@ -111,7 +115,7 @@ export function architectureDiagram(source, rows, { groups = [], manual = [], po
   if (codeNative) snapshot.codeNative = codeNative;
   const snapshotNodes = new Map(snapshot.nodes.map(node => [node.id, node]));
   const diagramHash = semanticHash(snapshot);
-  const common = { diagramId: id, diagramTitle: source.label, ownerProjects, projectId: source.projectId, workspaceType: source.workspaceType, repoId: source.repoId || null, ...(source.abstraction ? { abstraction: source.abstraction } : {}), level: source.level || null, focus: source.focus || null, diagramHash };
+  const common = { diagramId: id, diagramTitle: source.label, ownerProjects, projectId: source.projectId, workspaceType: source.workspaceType, repoId: source.repoId || null, ...(source.csciKeys ? {csciKeys:source.csciKeys} : {}), ...(source.abstraction ? { abstraction: source.abstraction } : {}), level: source.level || null, focus: source.focus || null, diagramHash };
   const diagram = { ...common, id, sourceType: 'architecture-diagram', title: source.label, snapshot, contentHash: diagramHash };
   const entries = [diagram, ...snapshot.nodes.map(node => ({ ...common, id: `${id}:node:${encodeURIComponent(node.id)}`, sourceType: 'architecture-element', elementType: node.group ? 'group' : 'node', elementId: node.id, title: node.label, text: node.details, contentHash: semanticHash(node), element: node })),
     ...snapshot.edges.map(edge => ({ ...common, id: `${id}:edge:${encodeURIComponent(edge.id)}`, sourceType: 'architecture-element', elementType: 'edge', elementId: edge.id, title: edge.label || `${snapshotNodes.get(edge.from).label} → ${snapshotNodes.get(edge.to).label}`, text: edge.details, contentHash: semanticHash(edge), element: edge }))];
@@ -125,7 +129,7 @@ export async function captureArchitectureSources(config, storage = localStorage)
   for (const selection of config.architectureSources || []) {
     const descriptor = catalog.find(source => architectureSourceKey(source) === architectureSourceKey(selection));
     if (!descriptor) throw new Error('A source diagram or repository is unavailable.');
-    const source = { ...descriptor, ...(selection.abstraction ? { abstraction: selection.abstraction } : {}), level: selection.level || null, focus: selection.focus?.trim() || '' };
+    const source = { ...descriptor, ...(selection.csciKeys ? {csciKeys:selection.csciKeys} : {}), ...(selection.abstraction ? { abstraction: selection.abstraction } : {}), level: selection.level || null, focus: selection.focus?.trim() || '' };
     if (source.abstraction) source.label += ` · ${CODE_ABSTRACTIONS[source.abstraction]}`;
     if (source.focus) source.label += ` / ${source.focus}`;
     let rows, sourceRepo, presentation = {};
@@ -148,6 +152,7 @@ export async function captureArchitectureSources(config, storage = localStorage)
       rows = loaded.rows;
       if (rows.some(row => row.lineage?.scope && ![primary, loaded.key].includes(row.lineage.scope))) throw new Error('Saved architecture contains elements from another project or repository.');
     }
+    rows = filterCsciRows(source.csciKeys ? csciSourceRows(rows) : rows.filter(row => row.lineage?.status !== 'historical'), source);
     if (source.abstraction === 'functional') {
       if (!rows.length || !rows.every(row => row.functionalModel)) {
         if (!functionalModelIsReady(rows)) throw new Error(`${source.label}: generate or refresh the Functional model in the code-based architecture project before selecting Functional here.`);

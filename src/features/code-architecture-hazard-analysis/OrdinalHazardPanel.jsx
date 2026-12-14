@@ -78,7 +78,8 @@ export default function OrdinalHazardPanel(props){
   </ProjectTabSideToolbar>
   <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
   {!props.analysisBlocked && freshness.checking && <p role="status" className="p-3">Checking saved source freshness…</p>}
-  {!props.analysisBlocked && freshness.stale && <p role="alert" className="p-3">Saved results refer to earlier source or context inputs. Generate current assessments before using them downstream. {freshness.error}</p>}
+  {props.sourceFreshnessUnknown && <p className="p-3">Saved scope results. Freshness against the current architecture has not been checked.</p>}
+  {!props.analysisBlocked && !props.sourceFreshnessUnknown && freshness.stale && <p role="alert" className="p-3">Saved results refer to earlier source or context inputs. Generate current assessments before using them downstream. {freshness.error}</p>}
   {props.isRunning && <p role="status">{props.progress?.message}</p>}
   {props.progress?.error && <p role="alert">{props.progress.message}</p>}
   {run.pendingAttempt && <p role="status">An incomplete replacement is saved. Published results remain authoritative.</p>}

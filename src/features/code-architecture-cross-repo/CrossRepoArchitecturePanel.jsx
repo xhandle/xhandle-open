@@ -674,6 +674,7 @@ export default function CrossRepoArchitecturePanel({
       total: Math.max(1, repoCount + 3),
     };
     startActivity(activityId, {
+      project: { workspace: "code-architecture", id: folderId, name: folder?.name || "Cross-repository architecture", folder: true },
       title: "Cross-Repo Architecture",
       step: 0,
       total: progress.total,
@@ -761,6 +762,7 @@ export default function CrossRepoArchitecturePanel({
     setIsRunningHazard(true);
     setHazardProgress({ step: 0, total: 9, message: "Preparing cross-repo hazard analysis..." });
     startActivity(activityId, {
+      project: { workspace: "code-architecture", id: folderId, name: folder?.name || "Cross-repository architecture", folder: true },
       title: "Cross-Repo Hazard Analysis",
       step: 0,
       total: 9,

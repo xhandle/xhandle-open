@@ -114,3 +114,37 @@ test('all-rejected extraction cannot silently erase saved architecture',async()=
  generateFunctionalDecompositionFromGitHub.mockResolvedValueOnce({rows:[],metadata:{commitSha:targetSha,grounding:{accepted:0,rejected:2},sourceAnalysis:{manifestKey:'synthetic-rejected'}}});
  await expect(analyzeWithProvider({scope:'cba:synthetic:rejected-grounding',repo,change:{path:'iterator.js',kind:'modified'},observation:{baselineSha,targetSha},baseRows:[]})).rejects.toMatchObject({code:'ARCHITECTURE_GROUNDING_REVIEW_REQUIRED'});
 });
+
+const diagnostic={path:'scripts/diagnostics/build-example-fixture.cjs',kind:'added',afterMode:'100644',afterEntryKind:'file'};
+test('development diagnostic paths are excluded without AI screening or extraction',async()=>{
+ const {db,rows,options}=await fixture('cba:synthetic:isolated-builders');
+ const changes=[diagnostic,{...diagnostic,kind:'modified',path:'scripts/diagnostics/fixtures/example.js'}];
+ try{
+  const result=await runAutomaticArchitectureUpdate({...options,observation:{...options.observation,total:2},
+    openObservations:async()=>({get:async()=>changes,close(){}})});
+  expect(result).toMatchObject({files:0,plan:{excludedNonProduction:2},revision:{commitSha:targetSha}});
+  expect(generateFunctionalDecompositionFromGitHub).not.toHaveBeenCalled();
+  expect(requestFunctionalFileImpact).not.toHaveBeenCalled();
+  expect(readGitHubSnapshotFile).not.toHaveBeenCalled();
+  expect(await readRecord(db,STORE,options.scope)).toEqual(rows);
+ }finally{db.close();}
+});
+
+test.each([{referenced:true},{impacted:true},{kind:'modified'},{afterEntryKind:'symlink'},{path:'src/diagnostics/example.js'}])('diagnostic screening excludes %p',override=>{
+ const {diagnosticCandidate}=require('./diagnosticSourceImpact');
+ expect(diagnosticCandidate({...diagnostic,referenced:false,...override})).toBe(false);
+});
+
+test('automatic update accounts for presentation CSS and preserves the existing architecture',async()=>{
+ const {db,rows,options}=await fixture('cba:synthetic:presentation');
+ readGitHubSnapshotFile.mockImplementation(async({ref})=>({content:ref===baselineSha?'.panel {display:block}':'.panel {display:grid; gap:12px}'}));
+ const change={kind:'modified',path:'src/panel.css',beforeMode:'100644',afterMode:'100644',beforeEntryKind:'file',afterEntryKind:'file'};
+ try{
+  const result=await runAutomaticArchitectureUpdate({...options,openObservations:async()=>({get:async()=>[change],close(){}})});
+  expect(result.counts).toMatchObject({new:0,removed:0,unchangedFiles:1});
+  expect(await readRecord(db,STORE,options.scope)).toEqual(rows);
+  expect((await activeSourceRevision(options.scope)).commitSha).toBe(targetSha);
+  expect((await readRecord(db,STORE,options.scope+':metadata')).assuranceUpdate.impactAssessment).toMatchObject({classification:'presentation',method:'css-presentation-v1'});
+  expect(generateFunctionalDecompositionFromGitHub).not.toHaveBeenCalled();expect(requestFunctionalFileImpact).not.toHaveBeenCalled();
+ }finally{db.close();}
+});

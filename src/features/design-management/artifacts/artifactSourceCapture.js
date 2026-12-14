@@ -89,7 +89,7 @@ export function captureSources(config, storage = localStorage, architectureEntri
 // Read external stores before opening an artifact write transaction.
 export async function captureLiveSourcesInline(config, storage = localStorage, options = {}) {
   validateConfig(config); assertOwner(config, storage);
-  const safety = await captureSavedSafetyRequirementSources(hazardRequirementOwners(config), storage, options);
+  const safety = await captureSavedSafetyRequirementSources(hazardRequirementOwners(config), storage, {...options, architectureSources:config.csciScope ? [config.csciScope] : config.architectureSources});
   if (upstreamRequirementTemplate(config)) {
     const entries = config.programId ? [] : await captureRequirementSources(config);
     const direct = { ...config, sources: [], architectureSources: requirementDiagramSources(config), notes: '', projectNotes: {} };

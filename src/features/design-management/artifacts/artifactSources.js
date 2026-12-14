@@ -52,6 +52,6 @@ export async function captureLiveSourceHash(config, { storage = localStorage, ..
   if (typeof Worker === 'undefined') return (await captureLiveSourcesInline(config, storage, options)).hash;
   const inputs = artifactStorageSnapshot(config, storage);
   const hash = await requestArtifactWorker('source-hash', { config, storage: inputs }, options);
-  if (Object.entries(inputs).some(([key, value]) => storage.getItem(key) !== value)) throw new Error('Source inputs changed during the source check. Retry with the current sources.');
+  if (JSON.stringify(artifactStorageSnapshot(config, storage)) !== JSON.stringify(inputs)) throw new Error('Source inputs changed during the source check. Retry with the current sources.');
   return hash;
 }

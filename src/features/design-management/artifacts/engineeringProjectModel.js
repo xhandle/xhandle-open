@@ -1,3 +1,6 @@
+import { sameEvidence } from './sameEvidence';
+import { createProjectEvidenceHash } from './projectEvidenceHash';
+import { requireCsciSelections, csciSoftwareArtifacts } from './codeCsciSources';
 import { sourceManifestSize, DOCUMENT_EVIDENCE_LIMIT, sizeDescription } from './artifactSize';
 import { artifactObjectText, getTemplate, mergeProposal, newId, semanticHash, validateConfig } from './artifactModel';
 import { assertOwner, captureSources, ownerKey } from './artifactSources';
@@ -12,6 +15,8 @@ import { requirementDerivationMode, requirementPrerequisites, requirementDiagram
 export const ENGINEERING_PROJECT_TYPE = 'systems-engineering-project';
 const rank = ['architecture', 'conops', 'hazard-tracking-list', 'safety-requirements', 'system-spec', 'software-spec', 'hardware-spec', 'subsystem-spec', 'system-design', 'subsystem-design', 'interface-spec'];
 const derivedConfig = config => ({ ...config, architectureSources: requirementDiagramSources(config), sources: [], notes: '', projectNotes: {} });
+const usesConops = config => ['system-spec', 'software-spec'].includes(config.templateId);
+const conopsDependencies = (config, members) => usesConops(config) ? members.filter(member => member.config.templateId === 'conops').map(member => member.id) : [];
 const isSpecification = config => ['system-spec', 'software-spec', 'hardware-spec'].includes(config.templateId);
 const documentOrder = (templateId, mode) => {
   const ordered = mode === 'code-first' ? rank.map(id => id === 'system-spec' ? 'software-spec' : id === 'software-spec' ? 'system-spec' : id) : rank;
@@ -23,18 +28,21 @@ export function planEngineeringProject(input) {
   if (!Array.isArray(input.owners) || !input.owners.length || input.owners.length > 20) throw new Error('Select 1–20 owning projects.');
   const owners = input.owners.map(owner => ({ id: String(owner.id), workspaceType: owner.workspaceType }));
   if (new Set(owners.map(ownerKey)).size !== owners.length) throw new Error('Owning projects must be unique.');
-  if (!Array.isArray(input.artifacts) || !input.artifacts.length || input.artifacts.length > 24) throw new Error('Select 1–24 artifacts.');
+  if (!Array.isArray(input.artifacts) || (!input.artifacts.length && !input.architectureSources?.some(source => source.workspaceType === 'code-architecture' && source.csciKeys?.length)) || input.artifacts.length > 24) throw new Error('Select 1–24 artifacts.');
   for (const notes of Object.values(input.projectNotes || {})) if (typeof notes !== 'string' || notes.length > 20000) throw new Error('Limit each project’s source notes to 20,000 characters.');
+  requireCsciSelections(input.architectureSources || []);
   const id = `se-project:${newId()}`;
   let selectedArtifacts = input.artifacts.some(item => item.templateId === 'safety-requirements') && !input.artifacts.some(item => item.templateId === 'hazard-tracking-list')
     ? [{ templateId: 'hazard-tracking-list' }, ...input.artifacts] : input.artifacts;
   const mode = requirementDerivationMode(input);
+  const csciArtifacts = csciSoftwareArtifacts(input.architectureSources);
+  if (csciArtifacts.length) selectedArtifacts = [...selectedArtifacts.filter(item => item.templateId !== 'software-spec'), ...csciArtifacts];
   selectedArtifacts = requirementPrerequisites(selectedArtifacts, { requirementDerivation: mode });
   if (selectedArtifacts.length > 24) throw new Error('Select up to 24 artifacts including required upstream specifications.');
   const configs = selectedArtifacts.map(item => ({
     ...item, title: item.title?.trim() || getTemplate(item.templateId).name,
     projectId: owners[0].id, workspaceType: owners[0].workspaceType, ownerProjects: owners,
-    architectureSources: isSafetyArtifact(item.templateId) ? [] : (input.architectureSources || []).filter(source => item.templateId !== 'architecture' || (source.workspaceType === 'code-architecture') === (item.architectureKind === 'code-based')),
+    architectureSources: isSafetyArtifact(item.templateId) ? [] : (item.csciScope ? [item.csciScope] : input.architectureSources || []).filter(source => item.templateId !== 'architecture' || (source.workspaceType === 'code-architecture') === (item.architectureKind === 'code-based')),
     programId: id, system: input.system, folderId: input.folderId, requirementDerivation: mode,
     notes: isSafetyArtifact(item.templateId) ? '' : input.notes || '', projectNotes: isSafetyArtifact(item.templateId) ? {} : Object.fromEntries(owners.map(owner => [ownerKey(owner), input.projectNotes?.[ownerKey(owner)] || ''])), sources: isSafetyArtifact(item.templateId) ? [] : input.sources || [],
   })).sort((a, b) => documentOrder(a.templateId, mode) - documentOrder(b.templateId, mode));
@@ -49,8 +57,9 @@ export function planEngineeringProject(input) {
   // A deterministic order makes resume and joint publication reproducible.
   const members = documents.map((doc, index) => {
     const parent = upstreamRequirementTemplate(doc.config);
-    return { ...doc, dependsOn: parent ? documents.filter(previous => previous.config.templateId === parent).map(previous => previous.id)
-      : doc.config.templateId === 'hazard-tracking-list' ? [] : documents.slice(0, index).filter(previous => doc.config.templateId === 'safety-requirements' ? previous.config.templateId === 'hazard-tracking-list' : previous.config.templateId !== 'hazard-tracking-list').map(previous => previous.id) };
+    if (doc.config.csciScope) return {...doc, dependsOn: conopsDependencies(doc.config, documents)};
+    return { ...doc, dependsOn: parent ? [...documents.filter(previous => previous.config.templateId === parent).map(previous => previous.id), ...conopsDependencies(doc.config, documents)]
+      : doc.config.templateId === 'hazard-tracking-list' ? [] : documents.slice(0, index).filter(previous => doc.config.templateId === 'safety-requirements' ? previous.config.templateId === 'hazard-tracking-list' : previous.config.templateId !== 'hazard-tracking-list' && (!doc.config.csciScope || !['software-spec', 'safety-requirements'].includes(previous.config.templateId))).map(previous => previous.id) };
   });
   return { id, projectId: id, workspaceType: 'systems-engineering', recordType: ENGINEERING_PROJECT_TYPE,
     title: input.name.trim(), folderId: input.folderId, ownerProjects: owners, config: { ...configs[0], architectureSources: input.architectureSources || [] },
@@ -60,9 +69,14 @@ export function planEngineeringProject(input) {
 // Accepted revisions and their original evidence are never rewritten.
 export function systemRequirementDerivation(program) {
   if (!program.members.some(member => isSpecification(member.config))) return program;
-  const diagrams = [...new Map([...(program.config.architectureSources || []), ...program.members.flatMap(member => member.config.architectureSources || [])].map(source => [semanticHash(source), source])).values()];
+  const diagrams = [...(program.config.architectureSources || [])];
+  const sourceId = source => JSON.stringify([source.workspaceType,source.projectId,source.repoId || '']);
+  for (const source of program.members.flatMap(member => member.config.architectureSources || [])) {
+    if (!diagrams.some(existing => sourceId(existing) === sourceId(source))) diagrams.push(source);
+  }
   const mode = program.requirementDerivation || requirementDerivationMode({ architectureSources: diagrams, ownerProjects: program.ownerProjects });
-  const shared = { ...program.config, architectureSources: diagrams, requirementDerivation: mode };
+  const {csciScope: projectScope, ...sharedConfig} = program.config;
+  const shared = { ...sharedConfig, architectureSources: diagrams, requirementDerivation: mode };
   let members = [...program.members];
   for (const config of requirementPrerequisites(members.map(member => member.config), shared)) {
     if (!members.some(member => member.config.templateId === config.templateId)) {
@@ -72,12 +86,12 @@ export function systemRequirementDerivation(program) {
   if (members.length > 24) throw new Error('The project needs room for its required upstream specifications (24 artifacts maximum).');
   members = members.map(member => {
     if (!isSpecification(member.config)) return member;
-    let config = { ...member.config, programId: program.id, architectureSources: diagrams, requirementDerivation: mode };
+    let config = { ...member.config, programId: program.id, architectureSources: member.config.csciScope ? [member.config.csciScope] : diagrams, requirementDerivation: mode };
     const parent = upstreamRequirementTemplate(config);
     if (!parent && upstreamRequirementTemplate(member.config)) config = { ...config, sources: shared.sources || [], notes: shared.notes || '', projectNotes: shared.projectNotes || {} };
     return { ...member, config: parent ? derivedConfig(config) : { ...config, architectureSources: requirementDiagramSources(config) },
-      dependsOn: parent ? members.filter(other => other.config.templateId === parent).map(other => other.id)
-        : (member.dependsOn || []).filter(id => !isSpecification(members.find(other => other.id === id)?.config || {})) };
+      dependsOn: [...new Set([...(config.csciScope ? [] : parent ? members.filter(other => other.config.templateId === parent).map(other => other.id)
+        : (member.dependsOn || []).filter(id => !isSpecification(members.find(other => other.id === id)?.config || {}))), ...conopsDependencies(config, members)])] };
   });
   members.sort((a, b) => documentOrder(a.config.templateId, mode) - documentOrder(b.config.templateId, mode));
   return { ...program, config: shared, requirementDerivation: mode, members };
@@ -89,39 +103,65 @@ export function proposedRevision(data) {
   const objects = mergeProposal(data.revision?.objects || [], sections.flatMap(section => data.job.sections[section.id]));
   return { number: data.meta.revision + 1, objects: usesAtomicRequirements(data.meta.templateId) ? organizeAtomicSafetyRequirements(objects) : objects };
 }
-export function projectInputSources(config, upstream, base = captureSources(config)) {
+// Version 1 checkpoints retain their exact input representation when resumed.
+// Version 2 requirements cite ConOps objects/revisions without re-embedding their
+// implementation graphs. Those immutable graphs remain in the cited artifact.
+export function projectInputSources(config, upstream, base = captureSources(config), { evidenceVersion = 2, savedSources, onProgress = () => {} } = {}) {
   const parentTemplate = upstreamRequirementTemplate(config);
+  const hashed = new WeakMap(), projections = new WeakMap();
+  let checkedCharacters = 0;
+  const legacyHash = value => {
+    if (value && typeof value === 'object' && hashed.has(value)) return hashed.get(value);
+    let previous = 0;
+    const result = semanticHash(value, { onProgress: ({ characters }) => {
+      checkedCharacters += characters - previous; previous = characters;
+      onProgress({ percent: 40, stage: 'Verifying saved source content', checkedCharacters });
+    } });
+    if (value && typeof value === 'object') hashed.set(value, result);
+    return result;
+  };
+  const projection = original => {
+    if (!projections.has(original)) { const { snapshot, ...source } = original; projections.set(original, [legacyHash(source), source]); }
+    return projections.get(original);
+  };
+  const evidenceHash = evidenceVersion >= 2 ? createProjectEvidenceHash() : legacyHash;
   const dependencies = (config.templateId === 'hazard-tracking-list' ? [] : upstream).filter(data => parentTemplate
-    ? data?.meta.templateId === parentTemplate : config.templateId !== 'safety-requirements' || data?.meta.templateId === 'hazard-tracking-list').map(data => {
+    ? data?.meta.templateId === parentTemplate || (usesConops(config) && data?.meta.templateId === 'conops') : config.templateId !== 'safety-requirements' || data?.meta.templateId === 'hazard-tracking-list').map(data => {
     const revision = proposedRevision(data);
     return { artifactId: data.meta.id, title: data.meta.title, meta: data.meta, revision: revision.number,
-      contentHash: semanticHash(orderedObjects(revision.objects)), objects: revision.objects };
+      contentHash: evidenceHash(orderedObjects(revision.objects)), objects: revision.objects };
   });
   if (config.templateId === 'safety-requirements' && !dependencies.some(dependency => dependency.meta.templateId === 'hazard-tracking-list')) throw new Error('Include and consolidate a Hazard Tracking List before generating Safety Requirements.');
-  if (parentTemplate && !dependencies.length) throw new Error(`Generate the project’s ${getTemplate(parentTemplate).name} before deriving this specification.`);
-  const entries = [...(parentTemplate ? base.entries.filter(entry => entry.sourceType === 'project' || entry.sourceType === 'hazard-derived-requirement' || (config.templateId === 'system-spec' && entry.workspaceType === 'functional' && entry.sourceType.startsWith('architecture-'))) : base.entries), ...dependencies.flatMap(dependency => parentTemplate
-    ? requirementSourceEntries(dependency.meta, dependency.objects, dependency.revision)
+  if (parentTemplate && !dependencies.some(dependency => dependency.meta.templateId === parentTemplate)) throw new Error(`Generate the project’s ${getTemplate(parentTemplate).name} before deriving this specification.`);
+  const entries = [...(parentTemplate ? base.entries.filter(entry => entry.sourceType === 'project' || entry.sourceType === 'hazard-derived-requirement' || (config.templateId === 'system-spec' && entry.workspaceType === 'functional' && entry.sourceType.startsWith('architecture-'))) : base.entries), ...dependencies.flatMap(dependency => parentTemplate && dependency.meta.templateId === parentTemplate
+    ? requirementSourceEntries(dependency.meta, dependency.objects, dependency.revision, evidenceHash, evidenceVersion >= 2 ? 'tree-v2' : null)
     : config.templateId === 'safety-requirements'
     ? consolidatedHazardSources(dependency.meta, dependency.objects, dependency.revision)
     : orderedObjects(dependency.objects).filter(object => object.kind !== 'section').map(object => ({
-    id: `artifact-object:${dependency.artifactId}:${object.id}`, sourceType: 'artifact-object',
+    id: `artifact-object:${dependency.artifactId}:${object.id}`, sourceType: 'artifact-object', templateId: dependency.meta.templateId,
     artifactId: dependency.artifactId, artifactTitle: dependency.title, objectId: object.id,
-    revision: dependency.revision, contentHash: semanticHash(object), title: object.title,
+    revision: dependency.revision, contentHash: evidenceHash(object), ...(evidenceVersion >= 2 ? { contentHashAlgorithm: 'tree-v2' } : {}), title: object.title,
     text: artifactObjectText(object), attributes: object.attributes || {}, content: object.content || null, status: object.status || null, kind: object.kind, evidenceIssue: object.evidenceIssue || null,
     ownerProjects: [...new Map((object.sourceEvidence || []).flatMap(e => e.ownerProjects || []).map(owner => [ownerKey(owner), owner])).values()],
     upstreamSourceIds: object.sourceIds || [],
-    architectureEvidence: [...new Map((object.sourceEvidence || []).flatMap(source => source.sourceType?.startsWith('architecture-') ? [source] : source.architectureEvidence || []).map(({ snapshot, ...source }) => [semanticHash(source), source])).values()],
+    architectureEvidence: evidenceVersion >= 2 && usesConops(config) && dependency.meta.templateId === 'conops' ? [] : [...new Map((object.sourceEvidence || []).flatMap(source => source.sourceType?.startsWith('architecture-') ? [source] : source.architectureEvidence || []).map(projection)).values()],
   })))];
-  const manifest = { ...base, baseHash: base.hash, entries, dependencies: dependencies.map(({ objects, meta, ...reference }) => reference) };
+  const manifest = { ...base, ...(evidenceVersion >= 2 ? { projectEvidenceVersion: evidenceVersion } : {}), baseHash: base.hash, entries, dependencies: dependencies.map(({ objects, meta, ...reference }) => reference) };
   delete manifest.hash;
   const size = ['architecture', 'hazard-tracking-list'].includes(config.templateId) ? 0 : sourceManifestSize(manifest);
   if (size > DOCUMENT_EVIDENCE_LIMIT) throw new Error(`${config.title || 'This document'} needs ${sizeDescription(size)} of distinct project evidence, above the evidence limit of ${sizeDescription(DOCUMENT_EVIDENCE_LIMIT)}. Saved work is retained; no selected sources have been discarded.`);
-  return { ...manifest, hash: semanticHash(manifest) };
+  if (savedSources) {
+    if (!sameProjectInputs(savedSources, manifest)) throw new Error('Sources or upstream documents changed. Choose Generate fresh update to rebuild proposals; accepted edits are preserved.');
+    // Exact comparison verified every input. Retain the original checkpoint and
+    // its canonical hash instead of rehashing expanded legacy evidence.
+    return savedSources;
+  }
+  return { ...manifest, hash: legacyHash(manifest) };
 }
 // Renaming a document does not change the content cited by saved proposals.
 // Keep the saved manifest (and its original labels) intact when comparing inputs.
 export function sameProjectInputs(left, right) {
-  if (left.hash === right.hash) return true;
+  if (typeof left.hash === 'string' && left.hash === right.hash) return true;
   const content = ({ hash, ...manifest }) => ({ ...manifest,
     entries: manifest.entries.map(entry => {
       if (!['artifact-object', 'hazard-tracking-record'].includes(entry.sourceType)) return entry;
@@ -130,7 +170,7 @@ export function sameProjectInputs(left, right) {
     }),
     dependencies: (manifest.dependencies || []).map(({ title, ...dependency }) => dependency),
   });
-  return semanticHash(content(left)) === semanticHash(content(right));
+  return sameEvidence(content(left), content(right));
 }
 export function engineeringProjectTrace(program, records, draft = false) {
   const nodes = new Map(), links = new Map(), gaps = [];
@@ -141,9 +181,11 @@ export function engineeringProjectTrace(program, records, draft = false) {
   // Only hash objects actually cited across documents. Architecture objects can
   // contain large evidence snapshots that most graph nodes never need to hash.
   const hashes = new WeakMap();
+  const evidenceHash = createProjectEvidenceHash();
   const trackingRecords = new Map();
-  const objectHash = object => {
+  const objectHash = (object, algorithm) => {
     if (!object) return undefined;
+    if (algorithm === 'tree-v2') return evidenceHash(object);
     if (!hashes.has(object)) hashes.set(object, semanticHash(object));
     return hashes.get(object);
   };
@@ -179,7 +221,7 @@ export function engineeringProjectTrace(program, records, draft = false) {
           if (!current) gaps.push({ artifactId: data.meta.id, objectId: object.id, message: `${object.title}: cited ${source.recordId} revision ${source.revision}; review against its current consolidation` });
         } else if (source.sourceType === 'artifact-object') {
           const upstream = revisions.get(source.artifactId);
-          const current = upstream?.number === source.revision && objectHash(sourceObjects.get(source.artifactId)?.get(source.objectId)) === source.contentHash;
+          const current = upstream?.number === source.revision && objectHash(sourceObjects.get(source.artifactId)?.get(source.objectId), source.contentHashAlgorithm) === source.contentHash;
           sourceNode = current ? source.objectId : `snapshot:${source.artifactId}:${source.revision}:${source.objectId}:${source.contentHash}`;
           if (!current) {
             addNode({ id: sourceNode, title: `${source.title} (revision ${source.revision} snapshot)`, type: 'source-snapshot', artifactId: source.artifactId, objectId: source.objectId, revision: source.revision, historical: true, evidence: source });

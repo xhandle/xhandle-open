@@ -1,3 +1,5 @@
+import CodeArchitectureHazardPanel from './features/code-architecture-hazard-analysis/ScopeAwareHazardPanel';
+import useSavedScopeHazards from './features/code-architecture-hazard-analysis/useSavedScopeHazards';
 import useSavedHazardSelection from './features/code-architecture-hazard-analysis/useSavedHazardSelection';
 import {appendPagedHazardWorkbook} from './features/code-architecture-transfer/hazardWorkbook';
 import {resolveHazardArtifactTrace} from './features/code-architecture-assurance/hazardArtifactTrace';
@@ -244,7 +246,6 @@ import {
 } from "./features/safety-remediation";
 import {
   CODE_ARCHITECTURE_HAZARD_ARTIFACT_TYPE,
-  CodeArchitectureHazardPanel,
   ensureCodeArchitectureTraceIds,
   ensureCodeArchitectureTraceIdsAsync,
   getCodeArchitectureHazardRunById,
@@ -5567,6 +5568,7 @@ async function handleBaselineRepo({
   codeArchitectureAnalysisAbortRef.current = analysisController;
   startActivity(id, {
     title: "Generating code-based architecture",
+    project: { id: targetProjectId, name: codeArchitectureProjects.find(item => item.id === targetProjectId)?.name || "Code architecture", workspace: "code-architecture" },
     message: "Preparing repository analysis...",
     step: 0,
     total: 0,
@@ -5891,8 +5893,8 @@ useEffect(() => {
 // width reserved by the dock so every dock-aware surface shifts left together.
 useEffect(() => {
   const root = document.documentElement;
-  const state = dockOpen && !dockCollapsed
-    ? (dockExpanded ? 'expanded' : 'open')
+  const state = dockOpen
+    ? (dockCollapsed ? 'collapsed' : dockExpanded ? 'expanded' : 'open')
     : 'none';
   root.dataset.xhandleCollaboratorDock = state;
   return () => {
@@ -7926,7 +7928,13 @@ const [inboxBulk, setInboxBulk] = useState({
     }
   }, [conversationalProjectModeAvailable, promptMode]);
 
-  const { activities: workspaceActivities, startActivity, updateActivity, finishActivity } = useActivityCenter();
+  const { activities: workspaceActivities, startActivity: startWorkspaceActivity, updateActivity, finishActivity } = useActivityCenter();
+  const startActivity = useCallback((id, payload) => {
+    const code = section === 'code-architecture';
+    const projectId = code ? activeCodeArchitectureProjectId : activeProjectId;
+    const project = code ? activeCodeArchitectureProject : projects.find(item => item.id === projectId);
+    startWorkspaceActivity(id, { ...payload, project: payload.project || (projectId ? { id: projectId, name: project?.name || 'Project', workspace: code ? 'code-architecture' : 'projects' } : null) });
+  }, [startWorkspaceActivity, section, activeCodeArchitectureProjectId, activeCodeArchitectureProject, activeProjectId, projects]);
   useDesktopUpdateSave(workspaceActivities, {
     isBusy: () => codeHazardRunsRef.current.hasPendingWork()
       || Boolean(hazardAnalysisAbortControllerRef.current || codeArchitectureImportRef.current || codeHazardResetBusyRef.current),
@@ -8001,6 +8009,7 @@ useEffect(() => {
         error:data.error || (stored.functionalProcessingError?'Complete Functional processing for this source before project analysis.':'')};
     },
   });
+  const savedScopeHazards = useSavedScopeHazards(activeCodeArchitectureProjectId, section === 'code-architecture' && codeArchitectureWorkspaceTab === 'safety');
   const projectHazardEnabled = projectHazardScope.mode !== 'legacy';
   const projectScopedHazardRows = projectHazardEnabled ? projectHazardScope.rows : cbaTableData;
   const hazardAnalysisRepoMeta = useMemo(() => projectHazardEnabled ? {
@@ -16576,7 +16585,18 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
   rightActions={
     <div className="flex items-center gap-2 shrink-0">
       <DesignGenerationActivities />
-      <ActivitiesButton />
+      <ActivitiesButton onOpenProject={target => {
+        if (target.workspace === 'design') { setScenarioArtifactTarget(target.artifactId || target.id); setSection('requirements'); }
+        else if (target.workspace === 'continuous-assurance') {
+          setSection('code-architecture');
+          setActiveCodeArchitectureProjectId(null);
+          setActiveCodeArchitectureFolderId(null);
+          setContinuousAssuranceTarget({projectId:target.id,repoId:target.repoId,branch:target.branch});
+          setShowContinuousAssurance(true);
+        }
+        else if (target.workspace === 'code-architecture') { setSection('code-architecture'); setActiveCodeArchitectureProjectId(target.folder ? null : target.id); setActiveCodeArchitectureFolderId(target.folder ? target.id : null); }
+        else if (target.workspace === 'projects') { setSection('projects'); setActiveProjectId(target.id); setActiveProjectFolderId(null); }
+      }} />
 
       <button
         type="button"
@@ -17710,8 +17730,8 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
 )}
 
     {/* CODE BASED ANALYSIS */}
-{section === 'code-architecture' && (
-  <div className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-white px-3 py-1 md:px-5 lg:px-7">
+  <div style={section === 'code-architecture' ? undefined : {display:'none'}} className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-white px-3 py-1 md:px-5 lg:px-7">
+    {section === 'code-architecture' && <>
     <h1 className="sr-only">Code-Based Architecture</h1>
     {codeArchitectureImportStatus && <div role={codeArchitectureImportStatus.error ? 'alert' : 'status'} className="m-2 flex items-center gap-3 rounded border p-3 text-sm">
       <span>{codeArchitectureImportStatus.message}</span>
@@ -17727,9 +17747,13 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
       onChange={importCodeArchitectureProjectFromFile}
     />
     {!activeCodeArchitectureProject && !activeCodeArchitectureFolder && <nav aria-label="Code architecture dashboard views" className="as-workspace-tabs">
-      {['Architecture','Continuous Assurance'].map((label,index)=><button key={label} aria-pressed={showContinuousAssurance===Boolean(index)} onClick={()=>{setContinuousAssuranceTarget(null);setShowContinuousAssurance(Boolean(index));}}>{label}</button>)}
+      {['Architecture','Continuous Assurance'].map((label,index)=><button key={label} aria-pressed={showContinuousAssurance===Boolean(index)} onClick={()=>setShowContinuousAssurance(Boolean(index))}>{label}</button>)}
     </nav>}
-    {!activeCodeArchitectureProject && !activeCodeArchitectureFolder && showContinuousAssurance && <AssuranceDashboard key={JSON.stringify(continuousAssuranceTarget)} projects={codeArchitectureProjects} initialProjectId={continuousAssuranceTarget?.projectId} initialRepoId={continuousAssuranceTarget?.repoId} onOpenProject={({projectId,repoId,view}) => {
+    </>}
+    <AssuranceDashboard
+      visible={section === 'code-architecture' && !activeCodeArchitectureProject && !activeCodeArchitectureFolder && showContinuousAssurance}
+      onSelectSource={setContinuousAssuranceTarget} initialBranch={continuousAssuranceTarget?.branch}
+      projects={codeArchitectureProjects} initialProjectId={continuousAssuranceTarget?.projectId} initialRepoId={continuousAssuranceTarget?.repoId} onOpenProject={({projectId,repoId,view}) => {
       updateCodeArchitectureProject(projectId, {activeRepoId:repoId});
       setActiveCodeArchitectureFolderId(null);
       setActiveCodeArchitectureProjectId(projectId);
@@ -17741,7 +17765,8 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
         matchesAssuranceSource(source,repo) ?
           {...source,commitSha:revision.commitSha,
             ...codeSourceProvenance({...source,sourceType:'github',evidenceVersion:1,snapshotId:revision.commitSha})} : source)}));
-    }}/>}
+    }}/>
+    {section === 'code-architecture' && <>
     {!activeCodeArchitectureProject && !activeCodeArchitectureFolder && !showContinuousAssurance && (
       <section className="flex min-h-0 flex-1 flex-col overflow-hidden pb-3">
         <div className="mb-4 flex shrink-0 flex-wrap items-center justify-between gap-3">
@@ -18397,13 +18422,14 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
                 {hazardRemediationTab === "hazard-analysis" ? (
                   <div className="min-h-0 flex-1">
                     <CodeArchitectureHazardPanel
+                      savedCatalog={savedScopeHazards} hazardScope={projectHazardScope} projectId={activeCodeArchitectureProjectId}
                       preparationCache={hazardPreparedViewRef}
                   collaboratorSelection={activeCodeArchitectureSelection}
                       organizationContext={currentCbaOrganizationContext}
                       importInputRef={codeArchitectureHazardCsvInputRef}
                       cbaRows={projectScopedHazardRows}
                       analysisBlocked={projectHazardScope.blocked || !!projectScenarioError || !!hazardSelectionError}
-                      analysisScopeControl={<><ProjectHazardScopeControl scope={projectHazardScope} disabled={isRunningCodeArchitectureHazard || codeHazardResetBusy}/>{(projectScenarioError || hazardSelectionError) && <p role="alert">{projectScenarioError || hazardSelectionError}</p>}</>}
+                      analysisScopeControl={<><ProjectHazardScopeControl scope={{...projectHazardScope, savedHazards:savedScopeHazards}} disabled={isRunningCodeArchitectureHazard || codeHazardResetBusy}/>{(projectScenarioError || hazardSelectionError) && <p role="alert">{projectScenarioError || hazardSelectionError}</p>}</>}
                       latestRun={hazardRestoration.scopeReady ? codeArchitectureHazardRun : null}
                       restoration={hazardRestoration}
                       splitView={codeArchitectureHazardSplitView}
@@ -18561,8 +18587,8 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
         )}
       </div>
     )}
+    </>}
   </div>
-)}
 
 {scenarioCatalogOpen && <ScenarioCatalogDialog owners={scenarioOwners}
   initialOwner={(showCodeArchitectureHazardContextManager || (!showHazardContextManager && section === 'code-architecture'))

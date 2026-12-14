@@ -1,11 +1,12 @@
-import {architectureRowScopes} from './architectureSceneScope';
+import {architectureRowScopes,architectureEndpointResolver} from './architectureSceneScope';
 
 // Summarize saved allocations without constructing the detailed function graph.
 export async function scanCsciOverview(rows, {signal} = {}) {
   const groups=new Map(), interfaces=new Map();
+  const resolve=architectureEndpointResolver(rows);
   for(let index=0;index<rows.length;index++) {
     if(signal?.aborted)return null;
-    const row=rows[index], scopes=architectureRowScopes(row);
+    const row=rows[index], scopes=architectureRowScopes(row, resolve);
     for(const scope of scopes) {
       if(!groups.has(scope.key))groups.set(scope.key,{...scope,count:0,descriptions:new Set(),incoming:0,outgoing:0});
       groups.get(scope.key).count++;
@@ -13,13 +14,13 @@ export async function scanCsciOverview(rows, {signal} = {}) {
     const endpoints={};
     for(const side of ['from','to']) {
       if(!row[side+'Function'] && !row[side])continue;
-      const allocation=row[side+'Architecture'] || row.architecture || {};
+      const allocation=resolve(row, side);
       const key=JSON.stringify([String(allocation.subsystem || '').trim() || 'Unassigned subsystem',String(allocation.csci || '').trim() || 'Unassigned CSCI']);
       endpoints[side]=key;
       const description=String(allocation.descriptions?.csci || '').trim();
       if(description && groups.get(key).descriptions.size<2)groups.get(key).descriptions.add(description);
     }
-    if(endpoints.from && endpoints.to && endpoints.from!==endpoints.to) {
+    if(endpoints.from && endpoints.to && endpoints.from!==endpoints.to && ![endpoints.from,endpoints.to].some(key=>JSON.parse(key)[1]==='Unassigned CSCI')) {
       const key=JSON.stringify([endpoints.from,endpoints.to]);
       if(!interfaces.has(key))interfaces.set(key,{key,source:endpoints.from,target:endpoints.to,count:0,examples:new Set()});
       const connection=interfaces.get(key);connection.count++;
