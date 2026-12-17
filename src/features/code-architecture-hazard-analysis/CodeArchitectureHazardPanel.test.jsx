@@ -275,3 +275,274 @@ it('prepares a blank CSV only on explicit request and exposes cancellation',()=>
   expect(onCancelDraft).toHaveBeenCalledTimes(1);
  }finally{act(()=>root.unmount());host.remove();}
 });
+
+it('offers scenario-first STPA and runs the selected method', () => {
+  const onRunAnalysis = jest.fn();
+  const {host,root} = renderPanel({method:'STPA-Scenario',onRunAnalysis,
+    cbaRows:[{from:'Scheduler',action:'Set speed',to:'Drive',hazardAnalysisEligibility:'Include',hazardAnalysisEligibilitySource:'manual'}]});
+  expect(host.querySelector('option[value="STPA-Scenario"]').selected).toBe(true);
+  const button = [...host.querySelectorAll('button')].find(item => item.textContent.includes('Run scenario-first STPA'));
+  act(() => button.click());
+  expect(onRunAnalysis).toHaveBeenCalledWith('STPA-Scenario');
+  act(() => root.unmount());
+  host.remove();
+});
+
+it('shows the live scenario stage, model and observed counters', () => {
+  const {host,root} = renderPanel({method:'STPA-Scenario',isRunning:true,progress:{
+    message:'System hazards and constraints',statusLabel:'Test model',progressLabel:'3 hazards · 9s elapsed',
+    scenarioStages:[{tool:'Source indexing',task:'Grouping functions'},{tool:'Test model',task:'System hazards and constraints'}],
+  }});
+  const panel = host.querySelector('[aria-label="Scenario-first STPA activity"]');
+  expect(panel.textContent).toContain('Test model');
+  expect(panel.textContent).toContain('3 hazards · 9s elapsed');
+  expect(panel.textContent).toContain('Grouping functions');
+  act(() => root.unmount());
+  host.remove();
+});
+
+it('shows JSON help for a fenced response and keeps the original text available', () => {
+  const text = '```json\n{"scenario":{"id":"OS-01-TRANSFER"}}\n```';
+  const {host,root} = renderPanel({method:'STPA-Scenario',progress:{
+    error:true,scenarioRecovery:{index:0,total:1,responses:[text]},
+  }});
+  try {
+    expect(host.textContent).toContain('scenario.id');
+    expect(host.textContent).not.toContain('GROUP|ID');
+    expect(host.querySelector('textarea[aria-label="Scenario response"]').value).toBe(text);
+  } finally {act(()=>root.unmount());host.remove();}
+});
+
+it('previews citation edits, supports undo and requires a separate validation click', () => {
+  const data = {
+    scenario:{id:'OS-01',title:'Transfer',context:'Return',boundary:'Controller'},
+    losses:[],hazards:[],
+    controlActions:[{id:'CA-01',controller:'Scheduler',controlledProcess:'Drive',action:'Stop',
+      analysisLevel:'Software interface refinement',evidenceStatus:'Call only',anchorRowIds:[2],
+      guideApplicability:'Discrete',durationApplicable:false,allowAnchorFallback:true,noEvidenceStatus:'',boundaryReviewNote:false}],
+    records:[{controlActionId:'CA-01',guide:'NP',context:'Return',unsafeAction:'Missing stop',
+      hazardIds:['H-01'],causalScenario:'Queue delay',derivedConstraint:'Stop',verification:'Observe',sourceRowIds:[42],allocation:'Drive'}],
+  };
+  const original=JSON.stringify(data);
+  const onRunAnalysis=jest.fn();
+  const recovery={index:0,total:1,responses:[original],selections:[{ids:[2]}],
+    evidenceRows:[[2,'Scheduler','Stop','Drive']],citationIssues:[{index:0}]};
+  const {host,root}=renderPanel({method:'STPA-Scenario',onRunAnalysis,progress:{error:true,scenarioRecovery:recovery}});
+  const press=label=>act(()=>[...host.querySelectorAll('button')].find(b=>b.textContent.includes(label)).click());
+  const field=host.querySelector('textarea[aria-label="Scenario response"]');
+  try {
+    expect(host.textContent).toContain('outside selected evidence: 42');
+    expect(host.textContent).toContain('Scheduler → Stop → Drive');
+    press('Apply proposed source edits');
+    expect(JSON.parse(field.value).records[0].sourceRowIds).toEqual([]);
+    press('Restore text before source edits');
+    expect(field.value).toBe(original);
+    expect(onRunAnalysis).not.toHaveBeenCalled();
+  } finally { act(()=>root.unmount());host.remove(); }
+});
+
+describe('Scenario-first source inventory', () => {
+  const {lineItemResults}=require('./ScenarioLineItems');
+  const sources=[['Function (From)','Control Action','Function (To)'],
+    ...Array.from({length:80},(_,i)=>['Publisher','Update '+(i+2),'Display'])];
+  const sheets={'Functional Decomposition':sources,
+    Summary:[['Operational Context ID','UCA / SD ID','Source Records (Header = 1)'],
+      ['a','SD-001','2; 81'],['a','SD-002','2'],['a','UCA-003',''],['b','SD-004','3']]};
+  const latestRun={id:'inventory',hazardMethod:'STPA-Scenario',pipelineVersion:'scenario-stpa-v5',generatedSheets:sheets};
+  it('shows one row per finding, then uncited records, without generation',()=>{
+    const onRunAnalysis=jest.fn();
+    const {host,root}=renderPanel({method:'STPA-Scenario',latestRun,onRunAnalysis});
+    const select=label=>act(()=>[...host.querySelectorAll('button')].find(b=>b.textContent===label).click());
+    try {
+      const rows=()=>host.querySelectorAll('[aria-label="Source line item results"] tbody tr');
+      expect(rows()).toHaveLength(81);
+      expect([...rows()].slice(0,4).map(tr=>tr.cells[1].textContent)).toEqual(['SD-001','SD-002','UCA-003','SD-004']);
+      expect(rows()[0].textContent).toContain('Update 81');
+      expect(rows()[0].textContent).not.toContain('SD-002');
+      expect(rows()[2].textContent).toContain('No source');
+      expect(host.textContent).toContain('3 cited · 77 unassessed');
+      const status=host.querySelector('[aria-label="Line item status"]');
+      act(()=>{status.value='Unassessed';status.dispatchEvent(new Event('change',{bubbles:true}));});
+      expect(rows()).toHaveLength(77);
+      select('Findings (4)');
+      expect(rows()).toHaveLength(0);
+      expect(host.textContent).toContain('Summary');
+      select('All line items');
+      expect(rows()).toHaveLength(81);
+      expect(onRunAnalysis).not.toHaveBeenCalled();
+    } finally {act(()=>root.unmount());host.remove();}
+  });
+  it('recomputes links per context without losing unreferenced or repeated source rows',()=>{
+    const result=lineItemResults(sheets,'a');
+    expect(result).toMatchObject({findings:3,cited:2,unlinked:1});
+    expect(result.rows[0][5]).toBe('2; 81');
+    expect(result.rows[1][5]).toBe('2');
+    expect(result.rows[3][9]).toBe('Unassessed');
+    expect(lineItemResults(sheets,'b').rows[1][9]).toBe('Unassessed');
+    expect(lineItemResults({...sheets,Summary:sheets.Summary.slice(0,1)},'all').rows).toHaveLength(80);
+  });
+  it('exports each finding once and opens the selected source even with shared functions and filtered rows',()=>{
+    const ScenarioLineItems=require('./ScenarioLineItems').default;
+    const host=document.createElement('div'), root=createRoot(host);
+    const onExport=jest.fn(), open=jest.fn();
+    const trace=n=>JSON.stringify(['repo','functional-relationship:'+n]);
+    const run={generatedSheets:{
+      'Functional Decomposition':sources.map((row,i)=>[...row,i?trace(i+1):'Trace ID']),
+      Summary:[...sheets.Summary.map((row,i)=>[...row,i?(i===4?'OS-02':'OS-01'):'Scenario ID',
+        i?'Deviation '+i:'Unsafe Control Action',i?'Safety — Related':'Safety Significance'])],
+    }};
+    try {
+      act(()=>root.render(<ScenarioLineItems run={run} contextId="all" onExport={onExport} onOpenArchitectureTarget={open}/>));
+      expect(host.textContent).toContain('OS-01 · 3');
+      expect(host.textContent).toContain('OS-02 · 1');
+      const status=host.querySelector('[aria-label="Line item status"]');
+      act(()=>{status.value='Cited';status.dispatchEvent(new Event('change',{bubbles:true}));});
+      const rows=host.querySelectorAll('tbody tr');
+      expect(rows).toHaveLength(3);
+      expect(host.querySelectorAll('thead th')[3].textContent).toBe('Safety Significance');
+      expect(rows[0].cells[3].textContent).toBe('Safety — Related');
+      for (const [i,mode] of ['from','edge','to'].entries()) {
+        const buttons=rows[0].cells[i+6].querySelectorAll('button[aria-label*="Functional diagram view"]');
+        expect(buttons).toHaveLength(2);
+        act(()=>buttons[1].click());
+        expect(open).toHaveBeenLastCalledWith(expect.objectContaining({traceId:trace(81),mode}));
+      }
+      act(()=>[...host.querySelectorAll('button')].find(b=>b.textContent==='Export matching line items').click());
+      expect(onExport.mock.calls[0][0][1][3]).toBe("Safety — Related");
+      expect(onExport.mock.calls[0][0].slice(1).map(row=>row.slice(0,3))).toEqual([
+        ['OS-01','SD-001','Deviation 1'],['OS-01','SD-002','Deviation 2'],['OS-02','SD-004','Deviation 4']]);
+    } finally {act(()=>root.unmount());}
+  });
+  it('reports missing or corrupt saved links instead of showing misleading status',()=>{
+    expect(()=>lineItemResults({},'all')).toThrow(/source inventory/);
+    expect(()=>lineItemResults({...sheets,Summary:[sheets.Summary[0],['a','SD-005','82']]},'all')).toThrow(/invalid source/);
+  });
+  it('loads the complete saved sheet for paged v4 results, including sources beyond the current page',async()=>{
+    const store=require('./codeArchitectureHazardStore');
+    const resolve=jest.spyOn(store,'resolveCodeArchitectureHazardRun').mockResolvedValue(latestRun);
+    const {host,root}=renderPanel({method:'STPA-Textbook',
+      latestRun:{...latestRun,pipelineVersion:'scenario-stpa-v4',generatedSheets:undefined},
+      tablePage:{unfilteredTotal:4,controls:<span>Finding search</span>,rows:[]}});
+    try {
+      await act(async()=>{await Promise.resolve();});
+      expect(resolve).toHaveBeenCalled();
+      expect(host.textContent).toContain('80 eligible line items');
+      expect(host.textContent).not.toContain('Finding search');
+      expect(host.textContent).toContain('Update 81');
+    } finally {resolve.mockRestore();act(()=>root.unmount());host.remove();}
+  });
+});
+
+it('keeps incomplete responses separate, rechecks locally and restores only the selected tab scope',()=>{
+  const onRunAnalysis=jest.fn();
+  const props={method:'STPA-Scenario',csvProjectId:'synthetic',csvRepoId:'source',onRunAnalysis};
+  const sample={
+    scenario:{title:'Test',context:'Synthetic',boundary:'Display'},
+    losses:[{id:'L-01',description:'Missing report'}],
+    hazards:[{id:'H-01',description:'Blank display',systemConstraint:'Publish updates',lossIds:['L-01']}],
+    controlActions:[{controller:'Writer',controlledProcess:'Display',action:'Update',
+      analysisLevel:'Software interface refinement',evidenceStatus:'Test',anchorRowIds:[2],guideApplicability:'Discrete',
+      allowAnchorFallback:false,noEvidenceStatus:'',boundaryReviewNote:false,
+      NP:[{context:'Update',unsafeAction:'Absent',hazardIds:['H-01'],causalScenario:'Timeout',
+        derivedConstraint:'Show message',allocation:'Display',verification:'Test timeout',sourceRowIds:[2]}],
+      P:[],T:[],D:[]}],
+  };
+  const original=JSON.stringify(sample);
+  const recovery={scope:'test-scope',responses:['previous',original],originals:['previous',original],index:1,total:3,
+    selections:[{ids:[2]},{ids:[2]}],coverage:{required:3,covered:1}};
+  const {host,root}=renderPanel({...props,progress:{scenarioRecovery:recovery}});
+  const button=label=>[...host.querySelectorAll('button')].find(item=>item.textContent.includes(label));
+  const remount=project=>act(()=>root.render(<CodeArchitectureHazardPanel {...props} csvProjectId={project} key={project}/>));
+  const {checkpointKey}=require('./scenarioStpaCheckpoint');
+  const key=checkpointKey('synthetic','source','all');
+  try{
+    expect(host.textContent).toContain('1 of 3 required combinations');
+    expect(host.textContent).toContain('controlActions[0].P');
+    expect(host.textContent).toContain('controlActions[0].T');
+    expect(button('Validate and generate').disabled).toBe(true);
+    act(()=>button('Save incomplete copy').click());
+    expect(JSON.parse(sessionStorage.getItem(key)).responses).toEqual(['previous',original]);
+    remount('other');
+    expect(button('Restore for local review')).toBeUndefined();
+    remount('synthetic');
+    act(()=>button('Restore for local review').click());
+    const field=host.querySelector('[aria-label="Scenario response"]');
+    expect(field.value).toBe(original);
+    const action=sample.controlActions[0];
+    action.P=[{...action.NP[0],unsafeAction:'Wrong value'}];
+    action.T=[{...action.NP[0],unsafeAction:'Late'}];
+    act(()=>{
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,JSON.stringify(sample));
+      field.dispatchEvent(new Event('input',{bubbles:true}));
+    });
+    expect(host.textContent).toContain('Local checks passed');
+    expect(button('Validate and generate').disabled).toBe(false);
+    expect(onRunAnalysis).not.toHaveBeenCalled();
+    act(()=>button('Validate and generate').click());
+    expect(onRunAnalysis).toHaveBeenCalledTimes(1);
+    const resumed=onRunAnalysis.mock.calls[0][1].scenarioRecovery;
+    expect(resumed.originals).toEqual(['previous',original]);
+    expect(resumed.responses).toEqual(['previous',JSON.stringify(sample)]);
+  } finally {sessionStorage.removeItem(key);act(()=>root.unmount());host.remove();}
+});
+
+it('requires an explicit retry for an invalid seven-guide response and preserves earlier requests',()=>{
+  const onRunAnalysis=jest.fn();
+  const recovery={version:6,scope:'example',responses:['previous','{}'],index:1,total:4,split:true,
+    selections:[{ids:[2]},{ids:[3]}]};
+  const {host,root}=renderPanel({method:'STPA-Scenario',onRunAnalysis,progress:{scenarioRecovery:recovery}});
+  try {
+    const retry=[...host.querySelectorAll('button')].find(button=>button.textContent.includes('Regenerate failed request'));
+    expect(retry.textContent).toContain('3 paid requests possible');
+    expect(onRunAnalysis).not.toHaveBeenCalled();
+    act(()=>retry.click());
+    expect(onRunAnalysis).toHaveBeenCalledWith('STPA-Scenario',{scenarioRecovery:{...recovery,regenerateLast:true}});
+  } finally {act(()=>root.unmount());host.remove();}
+});
+
+it('shows all seven saved guide decisions for the selected scenario, including exclusions',async()=>{
+  const {CODE_ARCHITECTURE_STPA_GUIDE_PHRASES:phrases}=require('./codeArchitectureHazardUtils');
+  const sheet=[['Operational Context ID','Control Action ID','Control Action','Action records','Guide Phrase','Applicable','Rationale'],
+    ...['a','b'].flatMap(id=>phrases.map((phrase,i)=>[id,'CA-01','Publish','2',phrase,i<5?'Yes':'No',id+' decision '+i]))];
+  const latestRun={id:'example',hazardMethod:'STPA-Scenario',pipelineVersion:'scenario-stpa-v6',generatedSheets:{
+    'Guide Phrase Decisions':sheet,'Functional Decomposition':[['Function (From)','Control Action','Function (To)'],['Writer','Publish','Display']],
+    Summary:[['Operational Context ID','UCA / SD ID','Source Records (Header = 1)'],['a','SD-001','2']]}};
+  const {host,root}=renderPanel({method:'STPA-Scenario',latestRun,selectedOperationalContextId:'a'});
+  try {
+    const summary=[...host.querySelectorAll('summary')].find(el=>el.textContent.includes('Guide phrase decisions'));
+    expect(summary.textContent).toContain('(7)');
+    await act(async()=>{summary.click();await new Promise(resolve=>setTimeout(resolve,10));});
+    const rows=host.querySelectorAll('[aria-label="Guide phrase decisions"] tbody tr');
+    expect(rows).toHaveLength(7);
+    expect([...rows].map(row=>row.cells[4].textContent)).toEqual(phrases);
+    expect(rows[6].textContent).toContain('Noa decision 6');
+  } finally {act(()=>root.unmount());host.remove();}
+});
+
+it('pages large scenario inventories locally and exports matching items across all pages',()=>{
+  const ScenarioLineItems=require('./ScenarioLineItems').default;
+  const sources=[['Function (From)','Control Action','Function (To)'],
+    ...Array.from({length:431},(_,i)=>['Publisher','Update '+(i+2),'Display'])];
+  const run={generatedSheets:{'Functional Decomposition':sources,
+    Summary:[['Operational Context ID','UCA / SD ID','Source Records (Header = 1)','Scenario Part'],
+      ['a','SD-001','432','2 of 2']]}};
+  const host=document.createElement('div');
+  const root=createRoot(host);
+  const onExport=jest.fn();
+  const click=label=>act(()=>[...host.querySelectorAll('button')].find(b=>b.textContent===label).click());
+  try {
+    act(()=>root.render(<ScenarioLineItems run={run} contextId="all" onExport={onExport}/>));
+    expect(host.textContent).toContain('analyzed in parts');
+    expect(host.querySelectorAll('tbody tr')).toHaveLength(200);
+    click('Next page');
+    click('Next page');
+    expect(host.querySelectorAll('tbody tr')).toHaveLength(31);
+    expect(host.textContent).toContain('Update 431');
+    click('Export matching line items');
+    expect(onExport.mock.calls[0][0]).toHaveLength(432);
+    const status=host.querySelector('[aria-label="Line item status"]');
+    act(()=>{status.value='Cited';status.dispatchEvent(new Event('change',{bubbles:true}));});
+    expect(host.querySelectorAll('tbody tr')).toHaveLength(1);
+    expect(host.textContent).toContain('Update 432');
+  } finally {act(()=>root.unmount());}
+});

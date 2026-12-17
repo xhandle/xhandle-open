@@ -1,3 +1,8 @@
+import {resolveCodeArchitectureHazardRun} from './codeArchitectureHazardStore';
+import {profileLabel} from './scenarioStpaProfile';
+import ScenarioLineItems from './ScenarioLineItems';
+import ScenarioStpaRecovery from './ScenarioStpaRecovery';
+import ScenarioStpaProgress from './ScenarioStpaProgress';
 import HazardRestorationNotice from './HazardRestorationNotice';
 import HazardClearRecoveryNotice from './HazardClearRecoveryNotice';
 import useHazardCsvImport from './useHazardCsvImport';
@@ -7,6 +12,7 @@ import TablePreparationProgress from '../code-architecture-assurance/TablePrepar
 import HazardRunRecoveryNotice from './HazardRunRecoveryNotice';
 import { SHOW_TABLE_REVIEW_NOTICES } from "../../components/tablePresentation";
 import { fillNotApplicableHazardSummary } from '../project-hazard-analysis/hazardNotApplicableCells';
+import {scenarioReport} from './scenarioStpaCsv';
 import { buildFunctionalModelRows, functionalModelIsReady } from '../code-architecture-context/functionalModel';
 import FunctionalDiagramWorkspace from '../../components/FunctionalDiagramWorkspace';
 import { filterCodeArchitectureHazardRowsByContext } from './codeArchitectureHazardGrouping';
@@ -37,7 +43,7 @@ import {
   getHazardOperationalContextLabel,
 } from "../project-hazard-analysis/hazardOperationalContexts";
 import {
-  CODE_ARCHITECTURE_HAZARD_METHOD_OPTIONS,
+  CODE_ARCHITECTURE_HAZARD_METHOD_OPTIONS, SCENARIO_STPA,
 } from "./codeArchitectureHazardTypes";
 import { effectiveCodeArchitectureHazardRows, isCodeArchitectureHazardAnalysisStale } from "./codeArchitectureHazardUtils";
 import { summarizeCodeArchitectureHazardEligibility } from "./codeArchitectureHazardEligibility";
@@ -130,14 +136,30 @@ export function PreparedCodeArchitectureHazardPanel({
   const handleVisibleSummary = useCallback((sheet) => {
     visibleSummaryRef.current = { sheet, source: summarySheet, context: selectedOperationalContextId };
   }, [summarySheet, selectedOperationalContextId]);
-  const exportCsv = () => {
-    if(tablePage){tablePage.exportCsv();return;}
+  const [auditError,setAuditError] = useState('');
+  const exportAudit = async () => {
+    setAuditError('');
+    try {
+      const {generatedSheets,organizationProfileProvenance} = await resolveCodeArchitectureHazardRun(latestRun);
+      const audit = generatedSheets?.['Scenario Audit'];
+      if (!audit?.length) throw new Error('This run has no generation audit.');
+      const scenarios = audit.slice(1).map(([id,json]) => ({id,...JSON.parse(json)}));
+      const blob = new Blob([JSON.stringify({organizationProfileProvenance,scenarios,sources:generatedSheets['Functional Decomposition'],guideDecisions:generatedSheets['Guide Phrase Decisions']},null,2)], {type:'application/json'});
+      const link = document.createElement('a');
+      link.download = 'scenario-stpa-audit.json';
+      link.href = URL.createObjectURL(blob);
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href),1000);
+    } catch (error) { setAuditError(error.message); }
+  };
+  const exportCsv = (report = false) => {
+    if(tablePage){tablePage.exportCsv(report ? scenarioReport : undefined);return;}
     const visible = visibleSummaryRef.current;
     const sheet = visible?.source === summarySheet && visible?.context === selectedOperationalContextId
       ? visible.sheet
       : [summarySheet[0], ...filterCodeArchitectureHazardRowsByContext(summarySheet[0],
         summarySheet.slice(1).map(row => ({ row })), selectedOperationalContextId).map(({ row }) => row)];
-    downloadSummaryCsv(sheet, latestRun?.repoName || draftRun?.repoName);
+    downloadSummaryCsv(report ? scenarioReport(sheet) : sheet, report ? 'scenario_stpa' : latestRun?.repoName || draftRun?.repoName);
   };
   const importCsv = async (file) => {
     if (!file || isRunning || importing || reviewMode) return;
@@ -182,6 +204,11 @@ export function PreparedCodeArchitectureHazardPanel({
   };
   const hasSummary = tablePage ? tablePage.unfilteredTotal > 0 : Array.isArray(summarySheet) && summarySheet.length >= 2;
   const [showSummary, setShowSummary] = useState(hasSummary);
+  const [findingsRun,setFindingsRun] = useState(null);
+  const hasLineItems = latestRun?.hazardMethod === SCENARIO_STPA &&
+    ['scenario-stpa-v4','scenario-stpa-v5','scenario-stpa-v6'].includes(latestRun.pipelineVersion) && !reviewMode && !tablePage?.partial;
+  const showItems = hasLineItems && findingsRun !== latestRun.id && highlightedRowIndex == null;
+
   const [allGroupsCollapsed, setAllGroupsCollapsed] = useState(false);
   const [collapseAllRequest, setCollapseAllRequest] = useState({ version: 0, collapsed: false });
   const effectiveContexts = useMemo(
@@ -202,9 +229,13 @@ export function PreparedCodeArchitectureHazardPanel({
     }) : false,
     [latestRun, cbaRows, operationalContexts, selectedOperationalContextId, organizationContext, preparedView]
   );
+  const savedProfile = latestRun?.organizationProfileProvenance;
+  const eligibilityLabel = method === SCENARIO_STPA
+    ? (eligibilitySummary.needsReview ? ' · '+eligibilitySummary.needsReview+' without an eligibility decision' : '')
+    : ' · '+eligibilitySummary.needsReview+' need review';
   const summaryCount = tablePage?.unfilteredTotal ?? Math.max(0, (Array.isArray(summarySheet) ? summarySheet.length : 1) - 1);
   const reviewPending=latestRun?.runState==='reviewing';
-  const statusMessage = sourceFreshnessUnknown ? 'Saved scope results. Freshness against the current architecture has not been checked.' : reviewPending ? 'Automatic Claude Code review is pending. Final results will appear after review.' : isStale ? "Architecture, operational context or organization guidance changed since this run. Re-run before generating new remediation findings." : tablePage ? `${summaryCount} saved rows. Scroll to explore the complete table.` : latestRun?.runState === 'incomplete' ? 'Incomplete analysis; validated rows are available for inspection. Continue to finish.' : latestRun
+  const statusMessage = sourceFreshnessUnknown ? 'Saved scope results. Freshness against the current architecture has not been checked.' : reviewPending ? 'Automatic Claude Code review is pending. Final results will appear after review.' : isStale ? "Architecture, operational context or organization guidance changed since this run. Re-run before generating new remediation findings." : hasLineItems ? `${summaryCount} saved findings. Line items are counted separately.` : tablePage ? `${summaryCount} saved rows. Scroll to explore the complete table.` : latestRun?.runState === 'incomplete' ? 'Incomplete analysis; validated rows are available for inspection. Continue to finish.' : latestRun
     ? isStale
       ? "Architecture, operational context or organization guidance changed since this run. Re-run before generating new remediation findings."
       : `Latest ${latestRun.hazardMethod || "hazard"} run has ${summaryCount} summary row${summaryCount === 1 ? "" : "s"}.`
@@ -220,6 +251,10 @@ export function PreparedCodeArchitectureHazardPanel({
     setAllGroupsCollapsed(false);
     setCollapseAllRequest((current) => ({ version: current.version + 1, collapsed: false }));
   }, [hasSummary, latestRun?.id]);
+
+  useEffect(() => {
+    if (hasLineItems && highlightedRowIndex != null) setFindingsRun(latestRun.id);
+  }, [hasLineItems,highlightedRowIndex,latestRun?.id]);
 
   const toggleAllGroups = () => {
     const collapsed = !allGroupsCollapsed;
@@ -320,6 +355,9 @@ export function PreparedCodeArchitectureHazardPanel({
               ))}
             </select>
           </ProjectTabToolbarField>
+          {method === SCENARIO_STPA && !toolbarCollapsed && (
+            <p className="max-w-xs text-xs text-slate-600">Scenario-first v6 · Organization profile — {profileLabel(organizationContext)}. Seven guide phrases per control action. Large scenarios use multiple requests. All line items shows each finding in its own row, followed by uncited records. Findings shows the full analysis.</p>
+          )}
           <ProjectTabToolbarField label="Project scenario" collapsed={toolbarCollapsed}>
             <select
               value={selectedOperationalContextId}
@@ -347,22 +385,22 @@ export function PreparedCodeArchitectureHazardPanel({
           <ProjectTabToolbarStatus
             collapsed={toolbarCollapsed}
             tone={eligibilitySummary.needsReview > 0 ? "warning" : "success"}
-            title={`${eligibilitySummary.include} included, ${eligibilitySummary.exclude} excluded, ${eligibilitySummary.needsReview} need review`}
+            title={`${eligibilitySummary.include} included, ${eligibilitySummary.exclude} excluded${eligibilityLabel}`}
           >
-            {eligibilitySummary.include} included · {eligibilitySummary.exclude} excluded · {eligibilitySummary.needsReview} need review
+            {eligibilitySummary.include} included · {eligibilitySummary.exclude} excluded{eligibilityLabel}
             {eligibilitySummary.needsReview > 0 ? " (unresolved rows will not be analyzed)" : ""}
           </ProjectTabToolbarStatus>
           {!reviewMode && (
             <ProjectTabToolbarButton
               icon={<Sparkles size={17} />}
-              label={latestRun ? "Continue hazard analysis" : "Run hazard analysis"}
+              label={method === SCENARIO_STPA ? "Run scenario-first STPA" : latestRun ? "Continue hazard analysis" : "Run hazard analysis"}
               collapsed={toolbarCollapsed}
               tone="primary"
               onClick={() => onRunAnalysis?.(method)}
               disabled={analysisBlocked || reviewPending || isRunning || importing || eligibilitySummary.include === 0}
             />
           )}
-          {latestRun && !isRunning && !reviewMode && (
+          {latestRun && method !== SCENARIO_STPA && !isRunning && !reviewMode && (
             <ProjectTabToolbarButton icon={<Sparkles size={17} />} label="Regenerate hazard analysis"
               collapsed={toolbarCollapsed} onClick={() => onRunAnalysis?.(method, {regenerate: true})}
               disabled={analysisBlocked || importing || eligibilitySummary.include === 0} />
@@ -383,7 +421,7 @@ export function PreparedCodeArchitectureHazardPanel({
             onClick={() => onSplitViewChange?.(!splitView)}
             title={splitView ? "Show only the hazard table" : "Show the code architecture diagram beside the hazard table"}
           />}
-          {!latestRun && !draftRun && onPrepareDraft && !reviewMode && <ProjectTabToolbarButton
+          {method !== SCENARIO_STPA && !latestRun && !draftRun && onPrepareDraft && !reviewMode && <ProjectTabToolbarButton
             icon={draftLoading ? <X size={17}/> : <Download size={17}/>}
             label={draftLoading ? 'Cancel CSV preparation' : 'Prepare blank CSV template'}
             collapsed={toolbarCollapsed} onClick={draftLoading ? onCancelDraft : onPrepareDraft}
@@ -391,12 +429,20 @@ export function PreparedCodeArchitectureHazardPanel({
           />}
           <ProjectTabToolbarButton
             icon={<Download size={17} />}
-            label="Export CSV"
+            label={hasLineItems ? "Export findings CSV" : "Export CSV"}
             collapsed={toolbarCollapsed}
             tone="success"
-            onClick={exportCsv}
+            onClick={() => exportCsv()}
             disabled={!hasSummary || reviewPending}
           />
+          {['scenario-stpa-v4','scenario-stpa-v5','scenario-stpa-v6'].includes(latestRun?.pipelineVersion) && <ProjectTabToolbarButton
+            icon={<Download size={17} />} label="Export generation audit"
+            collapsed={toolbarCollapsed} onClick={exportAudit} disabled={isRunning}
+          />}
+          {latestRun?.hazardMethod === SCENARIO_STPA && <ProjectTabToolbarButton
+            icon={<Download size={17} />} label="Export 35-column STPA report"
+            collapsed={toolbarCollapsed} onClick={() => exportCsv(true)} disabled={!hasSummary || isRunning}
+          />}
           {!reviewMode && <>
             <ProjectTabToolbarButton
               icon={<Upload size={17} />} label="Import CSV…" collapsed={toolbarCollapsed}
@@ -425,7 +471,7 @@ export function PreparedCodeArchitectureHazardPanel({
             label={allGroupsCollapsed ? "Expand all groups" : "Collapse all groups"}
             collapsed={toolbarCollapsed}
             onClick={toggleAllGroups}
-            disabled={!hasSummary || reviewPending}
+            disabled={!hasSummary || reviewPending || showItems}
           />
           {latestRun && !reviewPending && (
             <ProjectTabToolbarButton
@@ -454,12 +500,27 @@ export function PreparedCodeArchitectureHazardPanel({
       </ProjectTabSideToolbar>
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        {auditError && <div role="alert">{auditError}</div>}
         <HazardClearRecoveryNotice status={clearStatus} busy={isResetting} onRestore={onRestoreCleared} />
-        {!reviewPending && tablePage?.controls}
+        {hasLineItems && showSummary && !reviewPending && !isRunning && (
+          <div className="flex shrink-0 gap-2 border-b p-3 text-sm" role="group" aria-label="Scenario results view">
+            <button type="button" aria-pressed={showItems} onClick={()=>setFindingsRun(null)}
+              className={'rounded border px-3 py-1 '+(showItems?'bg-blue-700 text-white':'')}>All line items</button>
+            <button type="button" aria-pressed={!showItems} onClick={()=>setFindingsRun(latestRun.id)}
+              className={'rounded border px-3 py-1 '+(!showItems?'bg-blue-700 text-white':'')}>Findings ({summaryCount})</button>
+            {savedProfile?.profileChecksEnabled && <span className="self-center text-xs">
+              Saved profile — {savedProfile.profileIdentity}
+            </span>}
+          </div>
+        )}
+        {!reviewPending && !showItems && tablePage?.controls}
         {showDraftPreparation && <TablePreparationProgress label="Preparing blank CSV template" progress={draftProgress} />}
         {draftError && <div role="alert" className="p-3">Unable to prepare blank CSV template: {draftError} <button onClick={onRetryDraft}>Retry preparation</button></div>}
         <HazardRunRecoveryNotice run={latestRun} onExport={tablePage ? tablePage.exportCsv : downloadSummaryCsv} onRetrySave={onRetrySave} isRunning={isRunning} />
-        {!isRunning && progress?.error && !latestRun?.pendingAttempt && latestRun?.runState !== 'incomplete' && <div role="alert" className="m-3 text-red-700">{progress.message}</div>}
+        {!isRunning && progress?.error && (method === SCENARIO_STPA || (!latestRun?.pendingAttempt && latestRun?.runState !== 'incomplete')) && <div role="alert" className="m-3 text-red-700">{progress.message}</div>}
+        {!isRunning && method === SCENARIO_STPA && !reviewMode &&
+          <ScenarioStpaRecovery projectId={csvProjectId} repoId={csvRepoId} contextId={selectedOperationalContextId}
+            recovery={progress?.scenarioRecovery} onRunAnalysis={onRunAnalysis} disabled={analysisBlocked || importing || !onRunAnalysis} />}
         {SHOW_TABLE_REVIEW_NOTICES && latestRun?.userPreprocessingConflicts?.length > 0 && <details className="m-3 rounded border border-amber-300 bg-amber-50 p-3 text-sm">
           <summary>User preprocessing needs review ({latestRun.userPreprocessingConflicts.length})</summary>
           {latestRun.userPreprocessingConflicts.map((message, index) => <p key={index}>{message}</p>)}
@@ -480,14 +541,19 @@ export function PreparedCodeArchitectureHazardPanel({
           <p className="mt-2 text-slate-500">Corrections are applied automatically. Final results will appear when review and validation finish.</p>
         </div> : (isRunning || showSummary) ? (
           <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-3">
-            {isRunning && <TablePreparationProgress label={progress?.message || "Running code architecture hazard analysis"} />}
-            {SHOW_TABLE_REVIEW_NOTICES && unresolvedApplicabilityCount > 0 && (
+            {isRunning && (method === SCENARIO_STPA
+              ? <ScenarioStpaProgress progress={progress} />
+              : <TablePreparationProgress label={progress?.message || "Running code architecture hazard analysis"} />)}
+            {SHOW_TABLE_REVIEW_NOTICES && !hasLineItems && unresolvedApplicabilityCount > 0 && (
               <div role="status" className="text-sm text-amber-800">
                 {unresolvedApplicabilityCount} guide-phrase decisions need review. Hazard generation was deferred for these rows; applicable rows were analyzed.
               </div>
             )}
             {!latestRun && hasSummary && <div className="text-sm text-slate-600">{streamingCsvImport ? 'Hazard analysis draft. Import your completed CSV, then click Apply CSV import to save its results.' : 'Incomplete hazard analysis draft. Export these rows, complete them externally, then import the CSV results.'}</div>}
-            {showSummary && (
+            {showSummary && showItems && !isRunning &&
+              <ScenarioLineItems key={latestRun.id} run={latestRun} contextId={selectedOperationalContextId} onExport={downloadSummaryCsv}
+                onOpenArchitectureTarget={onOpenArchitectureTarget} functionalTraceIds={functionalTraceIds} />}
+            {showSummary && !showItems && (
               <CodeArchitectureHazardSummaryTable
                 suppressLoadingIndicator={showDraftPreparation || upgradingSavedResults || isRunning}
                 summarySheet={summarySheet}
@@ -519,7 +585,7 @@ export function PreparedCodeArchitectureHazardPanel({
         ) : (
           <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-sm text-slate-500">
             {eligibilitySummary.include === 0
-              ? `No eligible interfaces are available: ${eligibilitySummary.exclude} excluded and ${eligibilitySummary.needsReview} need review. Open Architecture Diagram → Table to review Hazard Analysis Eligibility and its rationale, or generate the Functional model. Adding a scenario does not change eligibility.`
+              ? `No eligible interfaces are available: ${eligibilitySummary.exclude} excluded${eligibilityLabel}. Open Architecture Diagram → Table to review Hazard Analysis Eligibility and its rationale, or generate the Functional model. Adding a scenario does not change eligibility.`
               : 'Run the code architecture hazard analysis to populate reviewable results.'}
           </div>
         )}

@@ -17,10 +17,26 @@ export async function loadEngineeringProject(id) {
   const records = await Promise.all(program.members.map(member => loadArtifact(member.id)));
   return { program, records };
 }
-export async function createEngineeringProject(input) {
+export async function createEngineeringProject(input, { onProgress } = {}) {
   if (input.traceabilityProfile) await (await import('../traceability/traceabilityRepository')).getProfile(input.traceabilityProfile);
   const program = planEngineeringProject(input);
-  const snapshots = new Map(await Promise.all(program.members.map(async member => [member.id, await captureLiveSources(member.config)])));
+  const total = program.members.length;
+  let step = 0;
+  const report = (stage, detail) => onProgress?.({
+    stage, step, total, progressLabel: [`${step} of ${total} document sources checked`, detail].filter(Boolean).join(' · '),
+  });
+  report('Preparing document sources');
+  const snapshots = new Map(await Promise.all(program.members.map(async member => {
+    const sources = await captureLiveSources(member.config, localStorage, {
+      hashOnly: true,
+      reportSaveStages: !!onProgress,
+      onProgress: progress => report(progress.stage || 'Reading document sources', [member.config.title, progress.progressLabel].filter(Boolean).join(' · ')),
+    });
+    step++;
+    if (step < total) report('Preparing document sources');
+    return [member.id, sources];
+  })));
+  onProgress?.({ stage: 'Saving the project and its documents', progressLabel: `${total} of ${total} document sources checked` });
   await writeArtifactStorage(['metadata'], async tx => {
     assertOwner(program.config);
     await tx.objectStore('metadata').add(program);

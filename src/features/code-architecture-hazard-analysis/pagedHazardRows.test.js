@@ -161,3 +161,41 @@ test('cold paged STPA restoration retains automatic-review status and resolves t
  await saveCodeArchitectureHazardRun(run);const descriptor=await read();expect(descriptor.runState).toBe('reviewing');expect(descriptor.reviewRetryAt).toBe(12345);expect(descriptor.generatedSheets).toBeUndefined();
  const full=await resolveCodeArchitectureHazardRun(descriptor);expect(full.postProcessingReview).toEqual(run.postProcessingReview);expect(full.generatedSheets.Summary).toHaveLength(1001);
 });
+
+test('historical scenario labels retire from page, filters and exports without inventing decisions or editing source data', async()=>{
+ const run=fixture();
+ run.generatedSheets.Summary=[
+  ['Scenario ID','UCA / SD ID','Source Records (Header = 1)','Profile Review','Safety Significance','Verification Type','Review Status','Source Coverage','Safety Significance Rationale'],
+  ['OS-01','SD-001','2','Check threshold','Needs Review','Conformance','Engineering review pending','1 of 2. Review cross-part interactions.','No authority established.'],
+ ];
+ await saveCodeArchitectureHazardRun(run);
+ const descriptor=await read();
+ const displayed=await queryHazardRows(descriptor);
+ expect(displayed.headers).not.toContain('Profile Review');
+ expect(displayed.headers).not.toContain('Review Status');
+ expect(displayed.rows[0].slice(3,7)).toEqual(['No prior decision','Conformance','1 of 2.','No authority established.']);
+ expect((await queryHazardRows(descriptor,{operation:'options',column:3})).options).toEqual(['No prior decision']);
+ expect((await queryHazardRows(descriptor,{operation:'query',search:'Engineering review pending'})).indices).toEqual([]);
+ expect((await queryHazardRows(descriptor,{raw:true})).rows).toEqual(run.generatedSheets.Summary.slice(1));
+});
+
+test('diagram query keeps every cited scenario and the original table indices across repositories', async()=>{
+ const run=fixture();
+ const trace='functional-relationship:shared';
+ const local=JSON.stringify(['repo-a',trace]), other=JSON.stringify(['repo-b',trace]);
+ run.generatedSheets.Summary=[
+  ['Scenario ID','UCA / SD ID','Source Records (Header = 1)','Trace ID','Source Trace IDs','Safety Significance','Function (From)'],
+  ['OS-01','SD-001','2',other,other,'Safety — Related','Send'],
+  ['OS-02','SD-002','3; 4','',other+'; '+local,'Mission/Reliability','Dispatch'],
+  ['OS-03','SD-003','4',local,local,'Safety — Direct','Dispatch'],
+  ['OS-04','SD-004','','','','Safety — Related','Send'],
+ ];
+ await saveCodeArchitectureHazardRun(run);
+ const descriptor=await read();
+ const target={type:'node',traceIds:[trace],hazardSourceId:'repo-a',label:'Send'};
+ const {indices}=await queryHazardRows(descriptor,{operation:'query',target});
+ expect(Array.from(indices)).toEqual([1,2]);
+ const page=await queryHazardRows(descriptor,{indices});
+ expect(page.rows.map(row=>row[5])).toEqual(['Mission/Reliability','Safety — Direct']);
+ expect(Array.from(page.rowIndices)).toEqual([1,2]);
+});

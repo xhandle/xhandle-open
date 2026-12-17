@@ -1,3 +1,4 @@
+import {readHazardChatStream} from '../lib/hazardChatStream';
 import { getClaudeWorkflowDispatcher } from '../features/code-architecture-context/claudeWorkflowDispatch';
 import { settingsFromAuth } from '../features/code-architecture-context/codeAnalysisRun';
 
@@ -204,6 +205,7 @@ for (let attempt = 1; attempt <= 5; attempt++) {
             { role: "user", content: prompt },
           ],
           temperature: 0.3,
+          ...(requestOptions.onStreamText ? {stream:true} : {}),
           xhandleWorkflow: requestOptions.workflow || "hazard-analysis",
           ...(requestOptions.codeArchitectureWorkflow ? { xhandleCapacityWorkflow: 'code-architecture-hazard-analysis' } : {}),
           ...(Number(requestOptions.maxTokens) > 0
@@ -212,7 +214,10 @@ for (let attempt = 1; attempt <= 5; attempt++) {
         }),
       });
       // Retain the shared permit and deadline until the body is consumed.
-      const payload = response.ok ? await response.json() : null;
+      const streaming = requestOptions.onStreamText && response.headers?.get?.('content-type')?.includes('text/event-stream');
+      const payload = !response.ok ? null : streaming
+        ? await readHazardChatStream(response, requestOptions.onStreamText)
+        : await response.json();
       // Rate-limit admission depends on headers, never an error body that may
       // hang while the provider is throttling. Preserve the bounded legacy
       // retry path and let adaptive callers share the same cooldown headers.
@@ -249,6 +254,7 @@ for (let attempt = 1; attempt <= 5; attempt++) {
 
   // 429 handling with Retry-After + jittered backoff
   if (response.status === 429) {
+    requestOptions.onCapacityStatus?.('Provider rate limit reached. Waiting to retry.');
     console.warn("🔁 429 Rate limit hit (attempt", attempt, ")");
     console.log("📦 Headers:", {
       limitTokens: response.headers.get("x-ratelimit-limit-tokens"),

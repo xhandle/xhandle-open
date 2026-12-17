@@ -14,6 +14,8 @@ import { generateEngineeringProject } from './engineeringProjectGeneration';
 import { refreshArtifactSources } from './artifactMaintenance';
 import { artifactRequirementRows } from './artifactRequirementsAdapter';
 import { projectOwnsRecord } from '../../../components/permanentlyDeleteStoredProject';
+import * as artifactWorker from './requestArtifactWorker';
+import { captureLiveSourcesInline } from './artifactSourceCapture';
 
 jest.mock('../../../components/backendConfig', () => ({ backendURL: '/fixture', buildAIAuthOpts: () => ({ headers: {} }) }));
 const owners = [{ id: 'p', workspaceType: 'functional' }, { id: 'p', workspaceType: 'code-architecture' }];
@@ -35,6 +37,35 @@ beforeEach(() => {
   request.mockImplementation(async args => response(args));
 });
 afterEach(() => jest.restoreAllMocks());
+
+test('project setup requests source hashes and reports checked documents before saving', async () => {
+  const originalWorker = global.Worker;
+  global.Worker = function Worker() {};
+  try {
+    const worker = jest.spyOn(artifactWorker, 'requestArtifactWorker').mockImplementation(async (_operation, { config, storage }) =>
+      (await captureLiveSourcesInline(config, { getItem: key => storage[key] ?? null })).hash);
+    const progress = jest.fn();
+    localStorage.setItem('xhandle.projectData', JSON.stringify({ p: { responseRows: [
+      { id: 'link', fromFunction: 'Operator', controlAction: 'Command', toFunction: 'Controller' },
+    ] } }));
+    const id = await createEngineeringProject({
+      ...input(),
+      architectureSources: [{ projectId: 'p', workspaceType: 'functional' }],
+      artifacts: [{ templateId: 'conops' }, { templateId: 'architecture', architectureKind: 'system' }],
+    }, { onProgress: progress });
+    const { records } = await loadEngineeringProject(id);
+    expect(worker.mock.calls.map(([operation]) => operation)).toEqual(['source-hash', 'source-hash']);
+    expect(progress.mock.calls.map(([value]) => value)).toEqual([
+      expect.objectContaining({ step: 0, total: 2 }),
+      expect.objectContaining({ step: 1, total: 2 }),
+      { stage: 'Saving the project and its documents', progressLabel: '2 of 2 document sources checked' },
+    ]);
+    expect(records.map(({ meta }) => meta.sourceHash)).toEqual(await Promise.all(records.map(async ({ meta }) =>
+      (await captureLiveSourcesInline(meta.config)).hash)));
+  } finally {
+    global.Worker = originalWorker;
+  }
+});
 
 test('plans selected types and repeated instances in dependency order with explicit owners', () => {
   const plan = planEngineeringProject({ ...input(), artifacts: ARTIFACT_TEMPLATES.filter(t => t.id !== 'architecture').map(template => ({ templateId: template.id, subsystem: 'Control', endpointA: 'Control', endpointB: 'Sensor' })).concat([{ templateId: 'subsystem-spec', subsystem: 'Sensor' }]) });

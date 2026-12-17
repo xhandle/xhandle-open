@@ -59,7 +59,12 @@ function stableRowId(value = "") {
 
 export function createHazardRowNormalizer(source = []) {
   const originalHeaders = source.map(clean);
-  const keep = originalHeaders.map((header, index) => isObsoleteClassificationStatusHeader(header) ? -1 : index).filter(index => index >= 0);
+  // Legacy Scenario-first sheets carry generated routing fields. Project them
+  // out for both in-memory and paged reads. Raw rows and audit history stay intact.
+  const scenario = ['Scenario ID','UCA / SD ID','Source Records (Header = 1)'].every(name=>originalHeaders.includes(name));
+  const retired = header=>isObsoleteClassificationStatusHeader(header) ||
+    (scenario && (header==='Profile Review' || header==='Review Status'));
+  const keep = originalHeaders.map((header, index) => retired(header) ? -1 : index).filter(index => index >= 0);
   const sourceHeaders = keep.map(index => originalHeaders[index]);
   const existingIndex = indexOfHeader(sourceHeaders, [
     RAW_ANALYSIS_ROW_ID_HEADER,
@@ -71,10 +76,21 @@ export function createHazardRowNormalizer(source = []) {
     ? [...sourceHeaders]
     : [...sourceHeaders, RAW_ANALYSIS_ROW_ID_HEADER];
   const idIndex = existingIndex >= 0 ? existingIndex : headers.length - 1;
+  const legacyScenario = scenario && originalHeaders.includes('Review Status');
+  const decisionColumns = ['Safety Significance','Verification Type'].map(name=>headers.indexOf(name));
+  const coverage = headers.indexOf('Source Coverage');
+  const level = headers.indexOf('Analysis Level');
+  const evidence = headers.indexOf('Evidence Status');
   const used = new Set();
   const normalizeRow = (sourceRow, rowOffset) => {
     const original = Array.isArray(sourceRow) ? sourceRow : [];
     const row = keep.map(index => original[index] ?? '');
+    if (legacyScenario) {
+      for (const i of decisionColumns) if (row[i]==='Needs Review') row[i]='No prior decision';
+      if (row[level]==='Boundary assumption · Needs Review') row[level]='Boundary assumption';
+      if (row[evidence]==='Source IDs resolved. Verify relevance and inferred safety behavior.') row[evidence]='Source IDs resolved.';
+      if (typeof row[coverage]==='string') row[coverage]=row[coverage].replace(/ Review cross-part interactions\.$/,'');
+    }
     while (row.length < headers.length) row.push("");
     let id = clean(row[idIndex]);
     if (!id) {

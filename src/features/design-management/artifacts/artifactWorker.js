@@ -31,7 +31,7 @@ globalThis.onmessage = async ({ data: { operation, payload } }) => {
     else if (operation === 'compare') result = compareObjects(payload.before, payload.after);
     else if (operation === 'layout') result = layoutArchitecture(payload);
     else if (operation === 'sources' || operation === 'source-hash') {
-      const sources = await captureLiveSourcesInline(payload.config, { getItem: key => payload.storage[key] ?? null }, { onProgress: progress });
+      const sources = await captureLiveSourcesInline(payload.config, { getItem: key => payload.storage[key] ?? null }, { onProgress: progress, reportSaveStages: payload.reportSaveStages });
       result = operation === 'source-hash' ? sources.hash : sources;
     } else throw new Error('Unknown artifact background operation.');
     globalThis.postMessage({ result });

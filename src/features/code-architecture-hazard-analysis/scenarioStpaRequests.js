@@ -1,0 +1,126 @@
+import {hazardPromptBytes} from './fastHazardBudgets';
+import {scenarioGuides} from './scenarioStpaGuides';
+import {directory} from './scenarioStpaEvidence';
+import {scenarioGenerationSchema} from './scenarioStpaWire';
+import {UNSPECIFIED_HAZARD_CONTEXT_ID} from '../project-hazard-analysis/hazardOperationalContexts';
+
+const bytes = value => hazardPromptBytes(JSON.stringify(value));
+const format = '[repository,file,caller,[[relationshipId,action,destination,file,optional details,interface,lifecycle]]]';
+const partInstruction = 'This is one part of a larger scenario. Use only this part’s evidence. Use sharedScenario as the operating scenario when supplied. Keep the same operating scenario across parts. Return complete local catalogs and all guide decisions for the actions in this part. Do not claim full scope coverage.';
+
+// A request carries its own evidence and citation allow-list, but relationship
+// numbers always refer to the original, complete saved source inventory.
+export async function scenarioRequests({data,yieldTask,groups,records,selection,version,instructions,budget,namedLosses,numberedHazards,governed,concise}) {
+  const selected = new Set(selection.ids);
+  const callers = groups.map(group=>({...group,rows:group.rows.filter(id=>selected.has(id))})).filter(g=>g.rows.length);
+  const checklist=governed || concise ? {
+    ...(concise ? {
+      responseStyle:'Return minified JSON only. Aim for 6000 visible tokens per response, less for a small part. Be concise in reasoning. Group calls by shared control responsibility. State each mechanism once. Use short technical clauses, typically 5–12 words per rationale and 10–20 per causal path or test. Never drop a distinct hazard, action, decision or citation to meet this soft target.',
+      ...(governed ? {profileCheck:'Apply organizationContext throughout without quoting it. One shall verb and one testable obligation per derivedConstraint. Keep verification separate. No arbitrary numbers, even as examples. Identify unresolved limits and their impact. Preserve existing guards. Explain any mode-specific exception and cite evidence. Never recommend bypassing a guard just to meet a deadline. For disconnected replay distinguish evaluation loss from hypothetical live harm. State assumptions about authority separately from observed facts.'} : {}),
+    } : {}),
+    requiredDecisionKeysForEveryAction:Object.keys(scenarioGuides),
+    finalCheck:'Complete each action before starting the next. Include every required decision key once, including ORDER between LATE and SHORT. Before closing each action, including the last, count seven boolean decisions. Give each a specific rationale, no placeholders. Provide findings for true and an empty array for false. Use only allowed source IDs. State assumptions explicitly.' +
+      (governed ? ' Choose one significance with its basis and one verificationType from the listed options for every finding.' : ''),
+  } : null;
+  const proposed = data.context.id === UNSPECIFIED_HAZARD_CONTEXT_ID;
+  const render = (part,scenario) => {
+    const prefix = instructions + JSON.stringify(scenarioGenerationSchema(part.ids,version,namedLosses,numberedHazards,governed));
+    const samples = part.details ? directory(part.groups,records,new Set(part.samples)) : part.samples;
+    return prefix+'\n'+JSON.stringify({...data,selectionRationale:selection.rationale,
+      ...(part.parts>1 ? {partition:partInstruction,part:part.part,parts:part.parts,sharedScenario:scenario} : {}),
+      ...(part.details ? {samples} : {sampleRelationshipIds:samples}),format,
+      evidence:directory(part.groups,records,new Set(part.ids),part.details),
+      ...(checklist ? {checklist} : {})});
+  };
+
+  const makePart = (slice,details=false) => {
+    const ids = slice.flatMap(group=>group.rows).sort((a,b)=>a-b);
+    return {groups:slice,ids,samples:ids.slice(0,6),details,part:1,parts:1};
+  };
+  // Bound work for very large inventories. Even the shortest JSON tuple has
+  // a byte cost, so avoid constructing a complete prompt that cannot fit.
+  const whole = makePart(callers);
+  const overhead = hazardPromptBytes(render(makePart([])));
+  if (overhead>=budget) throw Error('Scenario-first STPA input budget exceeded by the shared context and instructions ('+overhead+' bytes for '+budget+' available). Shorten the project or scenario text. Splitting the architecture cannot reduce that text.');
+  let compactBytes = 0;
+  let detailsBytes = 0;
+  const costs = new Map();
+  const callerCosts = new Map();
+  for (const group of callers) {
+    const header = bytes([...group.caller,[]])+1;
+    callerCosts.set(group.id,header);
+    compactBytes+=header;
+    for (const id of group.rows) {
+      if (id%256===0) await yieldTask?.();
+      const r = records.get(id);
+      // Each ID is also in the two schema enums. Include commas at both
+      // array boundaries, then check the exact serialized prompt below.
+      const cost = bytes([id,r.controlAction,r.toFunction,r.toFile])+1+2*(String(id).length+1);
+      costs.set(id,cost);
+      compactBytes+=cost;
+      if (detailsBytes<budget) detailsBytes+=bytes([r.controlDetails,r.interfaceType,r.lifecyclePhase]);
+    }
+  }
+  let parts;
+  if (overhead+compactBytes<=budget+callers.length+3) {
+    if (overhead+compactBytes+detailsBytes<=budget+callers.length+3+selected.size) {
+      const detailed = {...whole,details:true};
+      if (hazardPromptBytes(render(detailed))<=budget) parts=[detailed];
+    }
+    if (!parts && hazardPromptBytes(render(whole))<=budget) parts=[whole];
+  }
+  if (!parts) {
+    // Reserve the largest possible part number, sample IDs and, when needed,
+    // a bounded description of the scenario proposed by the first response.
+    const count=selection.ids.length;
+    const empty={...makePart([]),part:count,parts:count,samples:Array(6).fill(records.size+1)};
+    // Leave space for previously validated vocabulary on split runs. It
+    // must never displace an otherwise indivisible relationship.
+    const spare=budget-hazardPromptBytes(render(empty,proposed ? '' : undefined))-(proposed ? 2048 : 0);
+    const largest=governed ? callers.reduce((max,group)=>Math.max(max,group.rows.reduce((n,id)=>Math.max(n,costs.get(id)),0)+callerCosts.get(group.id)),0) : 0;
+    const reserve=(proposed ? 2048 : 0)+(governed ? Math.min(5000,Math.max(0,spare-largest)) : 0);
+    const capacity=budget-hazardPromptBytes(render(empty,proposed ? '' : undefined))-reserve;
+    parts=[];
+    let slice=[], remaining=capacity;
+    const flush=()=>{
+      if (slice.length) parts.push(makePart(slice));
+      slice=[];
+      remaining=capacity;
+    };
+    for (const group of callers) {
+      const header=callerCosts.get(group.id);
+      const total=group.rows.reduce((n,id)=>n+costs.get(id),header);
+      // Keep caller groups together unless one group alone exceeds capacity.
+      if (total>remaining && total<=capacity) flush();
+      for (const id of group.rows) {
+        const cost=costs.get(id);
+        if (header+cost>capacity) throw Error('Scenario-first STPA input budget cannot fit relationship '+id+' with the shared context. Check that record and the project or scenario text. No evidence was omitted.');
+        if (cost+(slice.at(-1)?.id===group.id ? 0 : header)>remaining) flush();
+        if (slice.at(-1)?.id!==group.id) {
+          slice.push({...group,rows:[]});
+          remaining-=header;
+        }
+        slice.at(-1).rows.push(id);
+        remaining-=cost;
+      }
+    }
+    flush();
+    parts.forEach((part,i)=>{part.part=i+1;part.parts=parts.length;});
+  }
+  // Verify the exact partition before the first billable request.
+  const covered=new Set();
+  for (const part of parts) {
+    await yieldTask?.();
+    for (const id of part.ids) {
+      if (covered.has(id) || !selected.has(id)) throw Error('Invalid scenario evidence partition.');
+      covered.add(id);
+    }
+    if (hazardPromptBytes(render(part))>budget) throw Error('Scenario request planning exceeded the input budget.');
+  }
+  if (covered.size!==selected.size) throw Error('Incomplete scenario evidence partition.');
+  return parts.map(part=>({
+    selection:{...selection,ids:part.ids,samples:part.samples,details:part.details,
+      groupIds:part.groups.map(g=>g.id),part:part.part,parts:part.parts},
+    prompt:scenario=>render(part,scenario),
+  }));
+}

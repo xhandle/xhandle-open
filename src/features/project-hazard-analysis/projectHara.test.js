@@ -62,5 +62,5 @@ test('equivalent outcome wording shares one consolidated goal and highest linked
 test('HARA is selectable in Projects; FHA is removed only from new CBA method options', () => {
   expect(normalizeProjectHazardMethod(' HARA ')).toBe('HARA');
   expect(normalizeProjectHazardMethod('STPA')).toBe('STPA-Textbook');
-  expect(CODE_ARCHITECTURE_HAZARD_METHOD_OPTIONS.map(item => item.value)).toEqual(['STPA-Textbook','HARA']);
+  expect(CODE_ARCHITECTURE_HAZARD_METHOD_OPTIONS.map(item => item.value)).toEqual(['STPA-Textbook','STPA-Scenario','HARA']);
 });

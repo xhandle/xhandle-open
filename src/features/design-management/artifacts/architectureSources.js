@@ -121,12 +121,15 @@ export function architectureDiagram(source, rows, { groups = [], manual = [], po
     ...snapshot.edges.map(edge => ({ ...common, id: `${id}:edge:${encodeURIComponent(edge.id)}`, sourceType: 'architecture-element', elementType: 'edge', elementId: edge.id, title: edge.label || `${snapshotNodes.get(edge.from).label} → ${snapshotNodes.get(edge.to).label}`, text: edge.details, contentHash: semanticHash(edge), element: edge }))];
   return entries;
 }
-export async function captureArchitectureSources(config, storage = localStorage) {
+export async function captureArchitectureSources(config, storage = localStorage, { onProgress, signal } = {}) {
   validateArchitectureSelection(config);
   const owners = config.ownerProjects || [{ id: config.projectId, workspaceType: config.workspaceType }];
   const catalog = architectureCatalog(owners, storage);
   const entries = [];
-  for (const selection of config.architectureSources || []) {
+  const selections = config.architectureSources || [];
+  for (const [index, selection] of selections.entries()) {
+    const progressLabel = `Diagram ${index + 1} of ${selections.length}`;
+    onProgress?.({ stage: 'Reading saved architecture', progressLabel });
     const descriptor = catalog.find(source => architectureSourceKey(source) === architectureSourceKey(selection));
     if (!descriptor) throw new Error('A source diagram or repository is unavailable.');
     const source = { ...descriptor, ...(selection.csciKeys ? {csciKeys:selection.csciKeys} : {}), ...(selection.abstraction ? { abstraction: selection.abstraction } : {}), level: selection.level || null, focus: selection.focus?.trim() || '' };
@@ -147,11 +150,20 @@ export async function captureArchitectureSources(config, storage = localStorage)
       sourceRepo = repo;
       const primary = codeArchitectureRowsKey(source.projectId, source.repoId);
       const keys = [...new Set([source.repoId, repo.repoId, repo.repoName].filter(Boolean).map(key => codeArchitectureRowsKey(source.projectId, key)))];
-      const loaded = await artifactOperation('Reading saved code architecture', () => readFirstCbaRowsFromIndexedDB(keys));
+      let lastReported = 0;
+      const loaded = await artifactOperation('Reading saved code architecture', () => readFirstCbaRowsFromIndexedDB(keys, {
+        signal,
+        onProgress: value => {
+          if (value < lastReported + 5 && value !== 100) return;
+          lastReported = value;
+          onProgress?.({ stage: 'Reading saved code architecture', progressLabel: `${progressLabel} · ${Math.floor(value)}% read` });
+        },
+      }));
       if (!loaded.found) throw new Error(`${source.label}: saved code architecture is unavailable.`);
       rows = loaded.rows;
       if (rows.some(row => row.lineage?.scope && ![primary, loaded.key].includes(row.lineage.scope))) throw new Error('Saved architecture contains elements from another project or repository.');
     }
+    onProgress?.({ stage: 'Preparing the selected architecture scope', progressLabel });
     rows = filterCsciRows(source.csciKeys ? csciSourceRows(rows) : rows.filter(row => row.lineage?.status !== 'historical'), source);
     if (source.abstraction === 'functional') {
       if (!rows.length || !rows.every(row => row.functionalModel)) {
@@ -168,6 +180,7 @@ export async function captureArchitectureSources(config, storage = localStorage)
       // Unrelated manual groups are not implied to be part of that scope.
       presentation = source.workspaceType === 'functional' ? { native: { version: 1, rows, autoCategories: null, storage: {} } } : { codeNative: presentation.codeNative };
     }
+    onProgress?.({ stage: 'Building the architecture snapshot', progressLabel });
     const captured = await artifactOperation('Building the architecture snapshot', () => architectureDiagram(source, rows, presentation));
     for (const entry of captured) entries.push(entry);
     if (config.templateId !== 'architecture' && sourceManifestSize({ entries }) > DOCUMENT_EVIDENCE_LIMIT) throw new Error('Selected diagrams exceed the saved supporting-evidence limit. Select fewer diagrams or enter a subsystem/function scope. No diagram elements were omitted.');

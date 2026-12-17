@@ -127,12 +127,14 @@ export async function loadArtifact(id, onProgress) {
   });
   return updated || readArtifactRecord(id, onProgress);
 }
-export async function createArtifact(config) {
+export async function createArtifact(config, { onProgress } = {}) {
   const t = validateConfig(config);
   if (t.deterministic) throw new Error('Create traceability matrices from the project artifacts.');
-  const sources = await artifactOperation('Capturing artifact sources', () => captureLiveSources(config));
+  onProgress?.({ stage: 'Preparing artifact sources' });
+  const sources = await artifactOperation('Capturing artifact sources', () => captureLiveSources(config, localStorage, { onProgress, reportSaveStages: !!onProgress }));
   const id = newId();
   const meta = { id, projectId: config.projectId, workspaceType: config.workspaceType, folderId: config.folderId, title: config.title, templateId: t.id, templateVersion: t.version, config, revision: 0, sourceHash: sources.hash, freshness: 'current', updatedAt: new Date().toISOString() };
+  onProgress?.({ stage: 'Saving the artifact draft' });
   await artifactOperation('Saving the artifact draft', () => writeArtifactStorage(['metadata', 'jobs', 'revisions'], async tx => {
     assertOwner(config);
     await assertConsolidatedHazardInputs(tx, config, sources);

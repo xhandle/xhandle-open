@@ -1,5 +1,6 @@
 import ScenarioSourcePicker from '../../scenario-catalog/ScenarioSourcePicker';
 import DesignActionGroup from './DesignActionGroup';
+import { DesignSaveProgress, useDesignSaveActivity } from './DesignSaveActivity';
 import RequirementSourceFields from './RequirementSourceFields';
 import { upstreamRequirementTemplate } from './requirementDerivation';
 import DesignDialogForm from '../../requirements/components/DesignDialogForm';
@@ -56,25 +57,33 @@ export function ArtifactCreateDialog({ onClose, onCreated, activeFolderId, libra
   const [owner, setOwner] = useState(matrixProject ? `${matrixProject.ownerProjects?.[0]?.workspaceType}:${matrixProject.ownerProjects?.[0]?.id}` : '');
   const [error, setError] = useState(catalog.error || '');
   const [busy, setBusy] = useState(false);
+  const save = useDesignSaveActivity();
   const change = (key, value) => setConfig(c => ({ ...c, [key]: value }));
   const scope = getTemplate(config.templateId).scope;
   const matrix = config.templateId === 'traceability-matrix';
   const selectedProject = catalog.projects.find(project => `${project.workspaceType}:${project.id}` === owner);
   const submit = async e => {
-    e.preventDefault(); setBusy(true); setError('');
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true); setError('');
     try {
       const project = catalog.projects.find(p => `${p.workspaceType}:${p.id}` === owner);
       if (matrix && !matrixProject) throw new Error('Create a traceability matrix from the project artifacts.');
       if (!matrix && !project) throw new Error('Select the owning project.');
       const input = { ...config, projectId: matrix ? matrixProject.config.projectId : project.id, workspaceType: matrix ? matrixProject.config.workspaceType : project.workspaceType };
       const codeSources = input.architectureSources?.some(source => source.workspaceType === 'code-architecture');
-      const id = matrix ? await createMatrix({ ...input, scopeId: matrixProject.id }) : codeSources
-        ? await createEngineeringProject({...input, name:input.title, owners:[{id:project.id,workspaceType:project.workspaceType}], artifacts:[input]})
-        : await createArtifact(input);
-      onCreated(id); onClose();
+      const id = await save.run({ title: 'Saving engineering artifact', name: input.title }, onProgress => {
+        if (matrix) {
+          onProgress({ stage: 'Saving the traceability matrix' });
+          return createMatrix({ ...input, scopeId: matrixProject.id });
+        }
+        if (codeSources) return createEngineeringProject({ ...input, name: input.title, owners: [{ id: project.id, workspaceType: project.workspaceType }], artifacts: [input] }, { onProgress });
+        return createArtifact(input, { onProgress });
+      });
+      if (id) { onCreated(id); onClose(); }
     } catch (e) { console.error('[Artifact creation]', e.artifactStage || 'Creating artifact', e.cause || e); setError(e.message); } finally { setBusy(false); }
   };
-  return <div className="artifact-modal" role="dialog" aria-modal="true" aria-label="Generate engineering artifact"><DesignDialogForm onSubmit={submit} className="artifact-form" footer={<div className="artifact-actions"><button type="button" onClick={onClose} disabled={busy}>Cancel</button><button className="primary" disabled={busy || (matrix && !config.profile)}>{busy ? 'Saving…' : matrix ? 'Create matrix' : 'Create draft'}</button></div>}>
+  return <div className="artifact-modal" role="dialog" aria-modal="true" aria-label="Generate engineering artifact"><DesignDialogForm onSubmit={submit} className="artifact-form" footer={<><DesignSaveProgress save={save} /><div className="artifact-actions"><button type="button" onClick={onClose} disabled={busy}>Cancel</button><button className="primary" disabled={busy || (matrix && !config.profile)}>{busy ? 'Saving…' : matrix ? 'Create matrix' : 'Create draft'}</button></div></>}>
     <h2>Generate an engineering artifact</h2><p>{matrix ? 'Create an end-to-end traceability table from this project’s functional decomposition, hazards, requirements and design sources.' : 'Choose its scope and evidence. Generated sections are saved as a proposal for your review.'}</p>
     {error && <p role="alert" className="artifact-error">{error}</p>}
     <label>Document type<select value={config.templateId} onChange={e => { change('templateId', e.target.value); change('title', getTemplate(e.target.value).name); }}>{ENGINEERING_ARTIFACT_TYPES.filter(t => matrixProject ? t.id === 'traceability-matrix' : t.id !== 'traceability-matrix').map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</select></label>

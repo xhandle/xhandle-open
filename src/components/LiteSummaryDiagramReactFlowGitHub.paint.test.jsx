@@ -101,7 +101,7 @@ async function mount(abstraction = 'detailed', onOuterDoubleClick, options = {})
   const expectedEdges = options.expectedEdges ?? 2;
   await act(async () => {
     const Wrapper = options.strict ? React.StrictMode : React.Fragment;
-    root.render(<Wrapper><div onDoubleClick={onOuterDoubleClick}><DiagramView rows={modelRows} storageKey={options.storageKey || storageKey} architectureMode reviewMode={options.reviewMode} allowLayoutChanges={options.allowLayoutChanges} canvasToolsTarget={options.canvasToolsTarget} architectureAbstraction={abstraction} onNavigateAbstraction={options.onNavigateAbstraction} includeFiles={options.includeFiles} preserveLayoutOnMount={options.preserveLayoutOnMount} cleanOnceKey={options.cleanOnceKey} onCleanApplied={options.onCleanApplied} /></div></Wrapper>);
+    root.render(<Wrapper><div onDoubleClick={onOuterDoubleClick}><DiagramView {...options.hazardProps} rows={modelRows} storageKey={options.storageKey || storageKey} architectureMode reviewMode={options.reviewMode} allowLayoutChanges={options.allowLayoutChanges} canvasToolsTarget={options.canvasToolsTarget} architectureAbstraction={abstraction} onNavigateAbstraction={options.onNavigateAbstraction} includeFiles={options.includeFiles} preserveLayoutOnMount={options.preserveLayoutOnMount} cleanOnceKey={options.cleanOnceKey} onCleanApplied={options.onCleanApplied} /></div></Wrapper>);
   });
   // IndexedDB and React Flow dimension observation settle asynchronously.
   for (let attempt = 0; attempt < 30 && host.querySelectorAll('.react-flow__edge-path').length !== expectedEdges; attempt += 1) {
@@ -907,4 +907,34 @@ test.each([false, true])('scoped CSU opening arranges 28 relationships without a
     const a = positions[i], b = positions[j];
     expect(a.x + 240 <= b.x || b.x + 240 <= a.x || a.y + 96 <= b.y || b.y + 96 <= a.y).toBe(true);
   }
+});
+
+test.each(['node','edge'])('links scenario findings by repository and trace in the %s popup', async type => {
+  const traceId = 'functional-relationship:1';
+  const trace = JSON.stringify(['source', traceId]);
+  const other = JSON.stringify(['other', traceId]);
+  const hazardSummary = [
+    ['Scenario ID','UCA / SD ID','Trace ID','Source Trace IDs','Safety Significance','Hazard','Function (From)'],
+    ['OS-01','SD-01',other,other,'Safety — Direct','Wrong repository','Plan'],
+    ['OS-02','SD-02','',other+'; '+trace,'Safety — Related','Linked safety issue','Abstract controller'],
+    ['OS-03','SD-03',trace,trace,'Mission/Reliability','Service interruption','Abstract controller'],
+    ['OS-04','SD-04','','','Safety — Direct','Untraced assumption','Plan'],
+    ['OS-05','SD-05',trace,trace,'','Legacy issue','Abstract controller'],
+  ];
+  const onOpenHazardRow = jest.fn(), onRequestHazardDetails = jest.fn();
+  await mount('detailed', undefined, {reviewMode:true, rows:[{...rows[0],traceId}, rows[1]],
+    hazardProps:{hazardSourceId:'source',hazardSummary,onOpenHazardRow,onRequestHazardDetails}});
+  const target=host.querySelector(type==='node'?'[data-testid="rf__node-paint-a"]':'[data-testid="rf__edge-paint-command"] .react-flow__edge-path');
+  document.elementsFromPoint = () => [target];
+  await act(async()=>target.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true})));
+  expect(onRequestHazardDetails).toHaveBeenCalledTimes(1);
+  const section=label=>[...host.querySelectorAll('details')].find(d=>d.querySelector('summary')?.textContent.startsWith(label));
+  const hazards=section('Associated Hazard Analysis');
+  expect(hazards.textContent).toContain('2 results');
+  expect(hazards.textContent).toContain('OS-02 · SD-02 · Safety — Related · Linked safety issue');
+  expect(hazards.textContent).toContain('Legacy issue');
+  expect(hazards.textContent).not.toMatch(/Wrong repository|Untraced assumption|Service interruption/);
+  expect(section('Mission/Reliability').textContent).toContain('Service interruption');
+  act(()=>hazards.querySelector('button').click());
+  expect(onOpenHazardRow).toHaveBeenCalledWith(1);
 });

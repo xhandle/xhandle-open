@@ -80,3 +80,18 @@ test('partial corrections survive failure and continuation rechecks earlier sibl
  expect(correctedIds.some(id=>saved.includes(id))).toBe(false);
  expect((await store.manifest('run')).semanticReview).toMatchObject({status:'complete',pass:1});
 });
+
+test('a rejected consistency correction gets field-specific feedback before publication', async () => {
+ const review=async({entries})=>Object.fromEntries(entries.map(({source,assessment})=>[
+  source.id,assessment.uca==='Contradictory sibling claim'?['Correct the inconsistent claim.']:[]
+ ]));
+ const request=jest.fn()
+  .mockResolvedValueOnce([{...answer('STPA','HA-1'),softwareRequirement:'TBD',assessedAction:'Wrong action'}])
+  .mockResolvedValueOnce([answer('STPA','HA-1')]);
+ await reconcileBoundedHazards({store,id:'run',context:{},sourceAt,makeRow,review,request});
+ expect(request).toHaveBeenCalledTimes(2);
+ expect(request.mock.calls[1][0]).toContain('assessedAction must match the modeled action');
+ expect(JSON.parse(request.mock.calls[1][0].split('\n')[1])).toEqual([{id:'HA-1',assessedAction:'Apply torque',applicable:'Yes'}]);
+ expect(request.mock.calls[1][0]).toContain('Provide softwareRequirement');
+ expect((await store.manifest('run')).semanticReview.status).toBe('complete');
+});

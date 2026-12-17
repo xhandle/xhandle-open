@@ -98,6 +98,24 @@ describe("code architecture functional split view", () => {
     expect(host.querySelector('[data-testid="code-architecture-diagram"]')).toBeTruthy();
   });
 
+  it("shows only the detailed diagram scope when switching to Table", async () => {
+    const React = require("react");
+    const { act } = React;
+    const selected = {subsystem: "Synthetic system", csci: "Selected"};
+    const other = {subsystem: "Synthetic system", csci: "Other"};
+    const rows = [
+      {from: "Incoming source", to: "Selected destination", action: "Boundary relationship", fromArchitecture: other, toArchitecture: selected, architecture: other},
+      {from: "Unrelated source", to: "Other destination", action: "Unrelated relationship", architecture: other},
+    ];
+    await act(async () => root.render(<FunctionalDecompositionTable data={rows} repoId="scope-fixture" branch="main" />));
+    await act(async () => mockDiagramProps.at(-1).onScopeSelectionChange({scope: JSON.stringify([selected.subsystem, selected.csci]), page: 0}));
+    const tableButton = [...host.querySelectorAll("button")].find(button => button.textContent.trim() === "Table");
+    act(() => tableButton.click());
+    const table = host.querySelector('[aria-label="Code architecture functional decomposition table"]');
+    expect(table.textContent).toContain("Boundary relationship");
+    expect(table.textContent).not.toContain("Unrelated relationship");
+  });
+
   it("preserves saved CBA layout on ordinary opening without a focus target", () => {
     expect(mockDiagramProps.length).toBeGreaterThan(0);
     const props = mockDiagramProps.at(-1);

@@ -9,7 +9,7 @@ const hiddenHandleStyle = {
   background: 'transparent',
 };
 
-export default function GroupBoxNode({ data }) {
+export default function GroupBoxNode({ data, handles }) {
   const { label, groupKind, traceActive, systemElementColor, detailCanvas, commentCount = 0, onOpenComments } = data || {};
   const isFunctionGroup = groupKind === 'function';
   const palette = {
@@ -71,14 +71,16 @@ export default function GroupBoxNode({ data }) {
         pointerEvents: 'none',
       }}
     >
-      <Handle type="target" position={Position.Left} id="left-target-0" style={hiddenHandleStyle} />
-      <Handle type="source" position={Position.Left} id="left-source-0" style={hiddenHandleStyle} />
-      <Handle type="target" position={Position.Right} id="right-target-0" style={hiddenHandleStyle} />
-      <Handle type="source" position={Position.Right} id="right-source-0" style={hiddenHandleStyle} />
-      <Handle type="target" position={Position.Top} id="top-target-0" style={hiddenHandleStyle} />
-      <Handle type="source" position={Position.Top} id="top-source-0" style={hiddenHandleStyle} />
-      <Handle type="target" position={Position.Bottom} id="bottom-target-0" style={hiddenHandleStyle} />
-      <Handle type="source" position={Position.Bottom} id="bottom-source-0" style={hiddenHandleStyle} />
+      {handles ?? <>
+        <Handle type="target" position={Position.Left} id="left-target-0" style={hiddenHandleStyle} />
+        <Handle type="source" position={Position.Left} id="left-source-0" style={hiddenHandleStyle} />
+        <Handle type="target" position={Position.Right} id="right-target-0" style={hiddenHandleStyle} />
+        <Handle type="source" position={Position.Right} id="right-source-0" style={hiddenHandleStyle} />
+        <Handle type="target" position={Position.Top} id="top-target-0" style={hiddenHandleStyle} />
+        <Handle type="source" position={Position.Top} id="top-source-0" style={hiddenHandleStyle} />
+        <Handle type="target" position={Position.Bottom} id="bottom-target-0" style={hiddenHandleStyle} />
+        <Handle type="source" position={Position.Bottom} id="bottom-source-0" style={hiddenHandleStyle} />
+      </>}
       {commentCount > 0 && (
         <button
           type="button"

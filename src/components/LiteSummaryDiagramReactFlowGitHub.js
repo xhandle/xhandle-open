@@ -1,3 +1,5 @@
+import {createHazardAssociationMatcher} from '../features/code-architecture-hazard-analysis/hazardAssociationMatcher';
+import { compactArchBoxSize, stableColorForSystemElement } from './architectureNodeStyle';
 import { captureReportDiagramImages } from './utils/captureReportDiagramImages';
 import { diagramBackgroundColor } from './utils/diagramBackgroundColor';
 import requestHazardRows from '../features/code-architecture-hazard-analysis/requestHazardRows';
@@ -272,21 +274,6 @@ function bundleCodeArchitectureEdges(edges = [], aggregation = {}) {
   return bundleGroups(bidirectional, directionalEdgeKey, 'directional');
 }
 
-const SYSTEM_ELEMENT_COLORS = [
-  '#2D7DFE',
-  '#14B8A6',
-  '#A855F7',
-  '#F59E0B',
-  '#EF4444',
-  '#22C55E',
-  '#06B6D4',
-  '#EC4899',
-  '#6366F1',
-  '#84CC16',
-  '#F97316',
-  '#0EA5E9',
-];
-
 const THEME = {
   radius: 14,
   node: {
@@ -325,16 +312,6 @@ const rgba = (hex, alpha) => {
   const b = parseInt(hex.slice(5, 7), 16);
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 };
-
-function stableColorForSystemElement(value) {
-  const text = String(value || '').trim();
-  if (!text) return BRAND.blue;
-  let hash = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    hash = ((hash << 5) - hash + text.charCodeAt(i)) | 0;
-  }
-  return SYSTEM_ELEMENT_COLORS[Math.abs(hash) % SYSTEM_ELEMENT_COLORS.length];
-}
 
 function normalizeHexColor(value, fallback = '') {
   const text = String(value || '').trim();
@@ -810,13 +787,6 @@ export function buildArchitectureLayout(elkNodes, { colorSystemElements = false,
 function sourceFunctionKey(fn) {
   if (!fn) return '';
   return `${fn.filePath || ''}:${fn.functionName || ''}:${fn.startLine || ''}`;
-}
-
-function splitTraceCell(value) {
-  return String(value || '')
-    .split(/[,;|\n]+/)
-    .map((item) => item.trim())
-    .filter(Boolean);
 }
 
 function assuranceText(value) {
@@ -1603,17 +1573,6 @@ function buildArchitectureAggregateEdges({
   });
 }
 
-function compactArchBoxSize(label, kind) {
-  const textWidth = String(label || '').length * 7.5 + 72;
-  if (kind === 'subsystem') {
-    return { width: Math.min(520, Math.max(320, textWidth)), height: 128 };
-  }
-  if (kind === 'csci') {
-    return { width: Math.min(460, Math.max(280, textWidth)), height: 120 };
-  }
-  return { width: Math.min(360, Math.max(240, textWidth)), height: 104 };
-}
-
 export function buildCompactArchitectureViewNodes({ nodes, nodeVisibility, level, positionOverrides }) {
   const overrideFor = (nodeId, fallback) => positionOverrides?.get(`${level}:${nodeId}`) || fallback;
 
@@ -1978,6 +1937,7 @@ const DiagramBody = forwardRef(function DiagramBody(
     allowLayoutChanges = false,
     colorSystemElements = false,
     height = 600,
+    hazardSourceId,
     hazardSummary = null,
     hazardRunDescriptor,
     onRequestHazardDetails,
@@ -2403,7 +2363,11 @@ const DiagramBody = forwardRef(function DiagramBody(
   const nodeIdCounter = useRef(0);
   const [editModal, setEditModal] = useState(null);
   const editFunctionalTraceRows = useMemo(() => resolveDiagramDetailRows(rows, editModal), [rows, editModal]);
-  const editLinkTarget = useMemo(() => diagramDetailLinkTarget(editModal, editFunctionalTraceRows), [editModal, editFunctionalTraceRows]);
+  const editLinkTarget = useMemo(() => diagramDetailLinkTarget(editModal, editFunctionalTraceRows, hazardSourceId), [editModal, editFunctionalTraceRows, hazardSourceId]);
+  const detailsOpen = Boolean(editModal);
+  useEffect(() => {
+    if (detailsOpen) onRequestHazardDetails?.();
+  }, [detailsOpen, onRequestHazardDetails]);
   const [editModalExpanded, setEditModalExpanded] = useState(false);
   const [remoteHazards,setRemoteHazards]=useState(null);
   const [remoteHazardOffset,setRemoteHazardOffset]=useState(0);
@@ -2448,96 +2412,20 @@ const DiagramBody = forwardRef(function DiagramBody(
   }, [hazardHeaderIndexByName]);
   const getHazardCardTitle = useCallback((cells, sourceIndex) => {
     const value = String(cells?.[hazardTitleIndex] ?? '').trim();
-    return value || `Hazard ${sourceIndex + 1}`;
-  }, [hazardTitleIndex]);
-  const normalizeAssociationText = useCallback((value) => (
-    String(value || '').trim().toLowerCase().replace(/\s+/g, ' ')
-  ), []);
-  const getAssociatedHazardRows = useCallback((target) => {
-    if (!hazardDataRows.length || !target) return [];
-
-    const matchedIndexes = new Set();
-    const targetLabel = normalizeAssociationText(target.label);
-    const targetRowRefs = new Set(
-      [
-        ...(target.codeEvidence?.rowRefs || []),
-        ...(target.rowRefs || []),
-        target.rowRef,
-      ]
-        .filter((ref) => ref !== undefined && ref !== null && ref !== '')
-        .map((ref) => String(ref).trim())
-    );
-    const targetElementIds = new Set(Array.from(targetRowRefs).map((ref) => `cba-row-${ref}`));
-    if (target.id) targetElementIds.add(String(target.id));
-
-    const sourceSymbols = new Set(
-      (target.codeEvidence?.sourceFunctions || [])
-        .map((fn) => normalizeAssociationText(fn?.functionName))
-        .filter(Boolean)
-    );
-    if (targetLabel) sourceSymbols.add(targetLabel);
-
-    hazardDataRows.forEach((cells, idx) => {
-      const architectureRowRef = getHazardCell(cells, 'Architecture Row Ref');
-      const architectureElementId = getHazardCell(cells, 'Architecture Element ID');
-      const functionFrom = normalizeAssociationText(getHazardCell(cells, 'Function (From)'));
-      const controlAction = normalizeAssociationText(getHazardCell(cells, 'Control Action'));
-      const functionTo = normalizeAssociationText(getHazardCell(cells, 'Function (To)'));
-      const rowSymbols = splitTraceCell(getHazardCell(cells, 'Source Symbols')).map(normalizeAssociationText);
-
-      const architectureRowRefs = splitTraceCell(architectureRowRef).map((ref) => String(ref || '').trim());
-      if (architectureRowRefs.some((ref) => targetRowRefs.has(ref))) {
-        matchedIndexes.add(idx);
-        return;
-      }
-      const architectureElementIds = splitTraceCell(architectureElementId).map((ref) => String(ref || '').trim());
-      if (architectureElementIds.some((ref) => targetElementIds.has(ref))) {
-        matchedIndexes.add(idx);
-        return;
-      }
-
-      if (target.type === 'edge') {
-        const edgeFrom = normalizeAssociationText(target.fromFunction);
-        const edgeAction = normalizeAssociationText(target.controlAction || target.label);
-        const edgeTo = normalizeAssociationText(target.toFunction);
-        if (edgeFrom && edgeTo && functionFrom === edgeFrom && functionTo === edgeTo && (!edgeAction || controlAction === edgeAction)) {
-          matchedIndexes.add(idx);
-          return;
-        }
-      }
-
-      if (target.type === 'node' && targetLabel) {
-        if (functionFrom === targetLabel || functionTo === targetLabel || rowSymbols.some((symbol) => sourceSymbols.has(symbol))) {
-          matchedIndexes.add(idx);
-          return;
-        }
-      }
-
-      if (target.type === 'architectureBox') {
-        const arch = target.architecture || {};
-        const deepestArchPair = [
-          ['CSU', arch.csu],
-          ['CSC', arch.csc],
-          ['CSCI', arch.csci],
-          ['Subsystem', arch.subsystem],
-        ].find(([, value]) => normalizeAssociationText(value));
-        if (deepestArchPair && normalizeAssociationText(getHazardCell(cells, deepestArchPair[0])) === normalizeAssociationText(deepestArchPair[1])) {
-          matchedIndexes.add(idx);
-        }
-      }
+    const id = getHazardCell(cells, 'UCA / SD ID');
+    return id ? [getHazardCell(cells, 'Scenario ID'), id, getHazardCell(cells, 'Safety Significance'), value].filter(Boolean).join(' · ')
+      : value || `Hazard ${sourceIndex + 1}`;
+  }, [hazardTitleIndex, getHazardCell]);
+  const editHazardRows = useMemo(() => {
+    if (hazardRunDescriptor) return (remoteHazards?.rows || []).map((cells,i)=>({cells,sourceIndex:remoteHazards.rowIndices[i]}));
+    if (!editLinkTarget) return [];
+    const matches = createHazardAssociationMatcher(hazardHeaders, editLinkTarget);
+    const associated = [];
+    hazardDataRows.forEach((cells, sourceIndex) => {
+      if (Array.isArray(cells) && matches(cells)) associated.push({cells, sourceIndex});
     });
-
-    const associated = Array.from(matchedIndexes)
-      .sort((a, b) => a - b)
-      .map((idx) => ({ sourceIndex: idx, cells: hazardDataRows[idx] }))
-      .filter((entry) => Array.isArray(entry.cells));
-
     return associated;
-  }, [getHazardCell, hazardDataRows, normalizeAssociationText]);
-  const editHazardRows = useMemo(
-    () => hazardRunDescriptor ? (remoteHazards?.rows || []).map((cells,i)=>({cells,sourceIndex:remoteHazards.rowIndices[i]})) : getAssociatedHazardRows(editLinkTarget),
-    [editLinkTarget, getAssociatedHazardRows,hazardRunDescriptor,remoteHazards]
-  );
+  }, [editLinkTarget, hazardHeaders, hazardDataRows, hazardRunDescriptor, remoteHazards]);
   const assuranceArtifactGroups = useMemo(() => ([
     {
       key: 'software-requirements',
@@ -2589,9 +2477,10 @@ const DiagramBody = forwardRef(function DiagramBody(
   const editAnalysisGroups = useMemo(() => {
     const mission = [], hazards = [];
     editHazardRows.forEach(entry => {
-      const classification = getHazardCell(entry.cells, 'Safety Classification').toLowerCase().replace(/\s+/g, '');
+      const scenario = Boolean(getHazardCell(entry.cells, 'UCA / SD ID'));
+      const classification = (getHazardCell(entry.cells, 'Safety Significance') || getHazardCell(entry.cells, 'Safety Classification')).toLowerCase().replace(/\s+/g, '');
       if (classification === 'mission/reliability') mission.push(entry);
-      else if (/^safety[—–-](direct|related)$/.test(classification)) hazards.push(entry);
+      else if (scenario || /^safety[—–-](direct|related)$/.test(classification)) hazards.push(entry);
     });
     return [
       { key: 'hazards', label: 'Associated Hazard Analysis', rows: hazards },
@@ -4373,7 +4262,6 @@ useEffect(() => {
             // this node's details after the node handler has opened them.
             event.preventDefault();
             event.stopPropagation();
-            onRequestHazardDetails?.();
             if (node?.type === 'note') {
               setEditModal({
                 type: 'node',
@@ -4412,7 +4300,6 @@ useEffect(() => {
           }}
           
           onEdgeDoubleClick={(event, edge) => {
-            onRequestHazardDetails?.();
             event.preventDefault();
             event.stopPropagation();
             try {
@@ -5138,7 +5025,7 @@ useEffect(() => {
             </details>
           ))}
           {hazardRunDescriptor && <div role="status">
-            {remoteHazardError || (!remoteHazards ? 'Loading associated hazards…' : `${remoteHazardOffset+1}–${remoteHazards.nextOffset} of ${remoteHazards.total} associated hazards`)}
+            {remoteHazardError || (!remoteHazards ? 'Loading associated hazards…' : !remoteHazards.total ? '0 associated hazards' : `${remoteHazardOffset+1}–${remoteHazards.nextOffset} of ${remoteHazards.total} associated hazards`)}
             <button disabled={!remoteHazardOffset} onClick={()=>setRemoteHazardOffset(0)}>First hazards</button>
             <button disabled={!remoteHazards || remoteHazards.nextOffset>=remoteHazards.total} onClick={()=>setRemoteHazardOffset(remoteHazards.nextOffset)}>Next hazards</button>
           </div>}
@@ -5164,15 +5051,15 @@ useEffect(() => {
               <span style={{ fontSize: 14, fontWeight: 700, color: "var(--text)" }}>
                 {group.label}
               </span>
-              {hazardDataRows.length > 0 && (
+              {hazardHeaders.length > 0 && (
                 <span style={{ fontSize: 12, color: "var(--muted)" }}>
                   {group.rows.length} result{group.rows.length === 1 ? '' : 's'}
                 </span>
               )}
             </summary>
-            {!hazardDataRows.length ? (
+            {!hazardHeaders.length ? (
               <div style={{ fontSize: 13, color: "var(--muted)" }}>
-                Run hazard analysis to see linked results here.
+                {hazardRunDescriptor ? remoteHazardError || 'Loading associated hazards…' : 'No hazard analysis loaded for this selection.'}
               </div>
             ) : group.rows.length === 0 ? (
               <div style={{ fontSize: 13, color: "var(--muted)" }}>

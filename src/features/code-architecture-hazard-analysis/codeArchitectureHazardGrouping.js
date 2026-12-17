@@ -59,11 +59,17 @@ export function createCodeArchitectureHazardLayout(headers = [], {maxBytes = HAZ
   checkBudget();
   const describe = createCodeArchitectureHazardGroupDescriptor(headers, {bounded: true});
   const groups = [], groupsByKey = new Map(), indices = [];
+  // Count the whole saved selection during the scan. Virtualized rows only
+  // contain the current viewport and cannot describe the scenario mix.
+  const scenarioColumn = headers.indexOf('Scenario ID');
+  const scenarioCounts = new Map();
   return {
     addRow(rowIndex, row) {
       const descriptor = describe(row, rowIndex);
       let group = groupsByKey.get(descriptor.key);
-      const additional = 32 + (group ? 0 : 256 + descriptor.key.length * 2 + descriptor.label.length * 2);
+      const scenario = scenarioColumn<0 ? '' : clean(row[scenarioColumn]);
+      const scenarioBytes = scenario && !scenarioCounts.has(scenario) ? 160 + scenario.length*2 : 0;
+      const additional = 32 + scenarioBytes + (group ? 0 : 256 + descriptor.key.length * 2 + descriptor.label.length * 2);
       checkBudget(additional);
       metadataBytes += additional;
       if (!group) {
@@ -71,11 +77,13 @@ export function createCodeArchitectureHazardLayout(headers = [], {maxBytes = HAZ
         groupsByKey.set(group.key, group);
         groups.push(group);
       }
+      if (scenario) scenarioCounts.set(scenario,(scenarioCounts.get(scenario) || 0)+1);
       group.rowIndices.push(rowIndex);
       group.rowCount++;
       indices.push(rowIndex);
     },
-    finish() { return {headers, groups, indices, total: indices.length, metadataBytes}; },
+    finish() { return {headers, groups, indices, total: indices.length, metadataBytes,
+      ...(scenarioCounts.size ? {scenarioCounts:[...scenarioCounts]} : {})}; },
   };
 }
 

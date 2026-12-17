@@ -4,6 +4,7 @@ import '../../scenario-catalog/sourceSelectionTable.css';
 import { csciSoftwareArtifacts } from './codeCsciSources';
 import ScenarioSourcePicker from '../../scenario-catalog/ScenarioSourcePicker';
 import DesignDialogForm from '../../requirements/components/DesignDialogForm';
+import { DesignSaveProgress, useDesignSaveActivity } from './DesignSaveActivity';
 import { ProfileSelect } from '../traceability/TraceabilityProfilesDialog';
 import { defaultSelection } from '../traceability/traceabilityRepository';
 import { folderDestinations } from './folderDestinations';
@@ -42,6 +43,7 @@ export default function EngineeringProjectDialog({ activeFolderId, onClose, onCr
   const artifacts = documentItems.map(item => item.templateId === 'architecture' && !item.architectureKind ? { ...item, architectureKind: defaultArchitectureKind(architectureSources) } : item);
   const [error, setError] = useState(catalog.error || '');
   const [busy, setBusy] = useState(false);
+  const save = useDesignSaveActivity();
   const csciArtifacts = csciSoftwareArtifacts(architectureSources);
   const documentCount = csciArtifacts.length ? artifacts.filter(item => item.templateId !== 'software-spec').length + csciArtifacts.length : artifacts.length;
   const mode = requirementDerivationMode({ architectureSources, owners });
@@ -80,6 +82,7 @@ export default function EngineeringProjectDialog({ activeFolderId, onClose, onCr
   };
   const submit = async event => {
     event.preventDefault();
+    if (busy) return;
     const controls = step === 3 ? event.currentTarget : event.currentTarget.querySelector(`[data-setup-step="${step}"]`);
     const invalid = [...controls.querySelectorAll('input,select')].find(input => !input.checkValidity());
     if (invalid) { const documentType = invalid.closest('[data-document-type]')?.dataset.documentType; if (documentType) setDocumentPanel(documentType); setStep(Number(invalid.closest('[data-setup-step]')?.dataset.setupStep || 0)); setError('Complete the required fields before creating your project.'); return; }
@@ -87,7 +90,11 @@ export default function EngineeringProjectDialog({ activeFolderId, onClose, onCr
     if (step === 1 && sourcePanel === 'projects') { setSourcePanel('scope'); setError(''); return; }
     if (step < 3) { setError(''); setStep(step + 1); return; }
     setBusy(true); setError('');
-    try { const id = await createEngineeringProject({ name, system:systemName, folderId, owners, architectureSources, artifacts, traceabilityProfile }); onCreated(id); onClose(); }
+    try {
+      const id = await save.run({ title: 'Saving engineering project', name }, onProgress =>
+        createEngineeringProject({ name, system: systemName, folderId, owners, architectureSources, artifacts, traceabilityProfile }, { onProgress }));
+      if (id) { onCreated(id); onClose(); }
+    }
     catch (error) { setError(error.message); } finally { setBusy(false); }
   };
   const steps = ['Project', 'Sources', 'Documents', 'Review'];
@@ -95,7 +102,7 @@ export default function EngineeringProjectDialog({ activeFolderId, onClose, onCr
   return <div ref={dialogRef} className="artifact-modal" role="dialog" aria-modal="true" aria-label="Generate systems engineering project"><DesignDialogForm noValidate className="artifact-form engineering-setup" onSubmit={submit}
     header={<><div className="setup-heading"><div><span className="setup-eyebrow">DESIGN MANAGEMENT</span><h2>Create an engineering project</h2><p>Define your scope. Build a connected set of engineering documents.</p></div><button type="button" aria-label="Close setup" disabled={busy} onClick={onClose}>×</button></div>
       <nav className="setup-steps" aria-label="Project setup steps">{steps.map((label,index) => <button type="button" key={label} disabled={busy} aria-current={step === index ? 'step' : undefined} onClick={() => {setStep(index);setError('');}}><span>{index+1}</span>{label}</button>)}</nav></>}
-    footer={<div className="setup-footer"><span>{owners.length} projects · {csciArtifacts.length} CSCIs · {documentCount} documents</span><div className="artifact-actions"><button type="button" disabled={busy} onClick={onClose}>Cancel</button>{step > 0 && <button type="button" disabled={busy} onClick={() => setStep(step-1)}>Back</button>}<button type="submit" className="primary" hidden={step === 3}>{step === 1 && sourcePanel === 'projects' ? 'Configure sources →' : step === 2 ? 'Review project →' : 'Continue →'}</button><button className="primary" hidden={step !== 3} disabled={busy || !documentCount || documentCount > 24}>{busy ? 'Creating…' : 'Create systems engineering project'}</button></div></div>}>
+    footer={<><DesignSaveProgress save={save} /><div className="setup-footer"><span>{owners.length} projects · {csciArtifacts.length} CSCIs · {documentCount} documents</span><div className="artifact-actions"><button type="button" disabled={busy} onClick={onClose}>Cancel</button>{step > 0 && <button type="button" disabled={busy} onClick={() => setStep(step-1)}>Back</button>}<button type="submit" className="primary" hidden={step === 3}>{step === 1 && sourcePanel === 'projects' ? 'Configure sources →' : step === 2 ? 'Review project →' : 'Continue →'}</button><button className="primary" hidden={step !== 3} disabled={busy || !documentCount || documentCount > 24}>{busy ? 'Creating…' : 'Create systems engineering project'}</button></div></div></>}>
     {error && <p role="alert" className="artifact-error">{error}</p>}
     <section data-setup-step="0" hidden={step !== 0}><h3>Give your project a home</h3><p>Name the project and choose where its documents will live.</p>
     <label>Project name<input required maxLength={200} value={name} onChange={e => setName(e.target.value)} /></label>

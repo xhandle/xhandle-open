@@ -426,3 +426,12 @@ html.dark .report-graphical-diagram {
     background:#fff; color:#0b1220;
   }
 }
+
+/* Leave the entire table scrollable in narrow panes and split view. */
+.scenario-findings-scroll { container-type: inline-size; }
+@container (min-width: 860px) {
+  .scenario-findings-scroll .scenario-identity { position: sticky; left: var(--identity-left); z-index: 1; }
+  .scenario-findings-scroll td.scenario-identity { background-color: var(--panel, white); }
+  .scenario-findings-scroll tr.bg-amber-50 td.scenario-identity,
+  .scenario-findings-scroll tr.bg-blue-50 td.scenario-identity { background-color: inherit; }
+}

@@ -8,6 +8,9 @@ import { TextEncoder } from 'util';
 import { ARTIFACT_TEMPLATES, ENGINEERING_ARTIFACT_TYPES, validateSection } from './artifactModel';
 import { generateArtifact } from './artifactGeneration';
 import { ArtifactCreateDialog, ArtifactEditor } from './ArtifactWorkspace';
+import { ActivitiesButton, ActivityProvider } from '../../../components/activity/ActivityCenter';
+import * as artifactWorker from './requestArtifactWorker';
+import { captureSources } from './artifactSources';
 import { acceptProposal, checkpointJob, createArtifact, loadArtifact, openArtifactDatabase, saveObjects, startProposal } from './artifactRepository';
 import * as artifactExports from './artifactExport';
 import { saveProjectHazardAnalysisRecord } from '../../project-hazard-analysis/projectHazardAnalysisStorage';
@@ -52,6 +55,40 @@ beforeEach(() => {
   host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host);
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); jest.restoreAllMocks(); });
+
+test.each(['success', 'error'])('artifact save reports source progress and %s in Activities', async outcome => {
+  const originalWorker = global.Worker;
+  global.Worker = function Worker() {};
+  try {
+    let finish;
+    jest.spyOn(artifactWorker, 'requestArtifactWorker').mockImplementationOnce((_operation, { config: input }, { onProgress }) => {
+      onProgress({ stage: 'Reading saved code architecture', progressLabel: 'Diagram 1 of 1 · 50% read' });
+      return new Promise((resolve, reject) => { finish = () => outcome === 'success'
+        ? resolve(captureSources(input)) : reject(new Error('Source read failed.')); });
+    });
+    const created = jest.fn();
+    await act(async () => root.render(<ActivityProvider><ActivitiesButton /><ArtifactCreateDialog activeFolderId="f" onClose={() => {}} onCreated={created} /></ActivityProvider>));
+    await act(async () => { setField('Owning project', 'functional:p'); setField('System', 'Mission'); setField('Source notes', 'Example source notes.'); });
+    await act(async () => host.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+    const dialog = host.querySelector('[role="dialog"]');
+    const dialogActivities = [...dialog.querySelectorAll('button')].find(item => item.title === 'Activities');
+    expect(dialog.querySelector('[role="status"]').textContent).toMatch(/Diagram 1 of 1 · 50% read/);
+    await act(async () => dialogActivities.click());
+    const dropdown = () => document.getElementById(dialogActivities.getAttribute('aria-controls'));
+    expect(dropdown().textContent).toContain('Saving engineering artifact');
+    expect(dropdown().textContent).toContain('Reading saved code architecture');
+    expect(dropdown().querySelector('[role="progressbar"]').hasAttribute('aria-valuenow')).toBe(false);
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    await act(async () => finish());
+    await until(() => !host.querySelector('form [role="status"]'));
+    consoleError.mockRestore();
+    await act(async () => host.querySelector('[aria-controls="activities-dropdown"]').click());
+    expect(document.getElementById('activities-dropdown').textContent).toContain(outcome === 'success' ? 'ConOps saved.' : 'Source read failed.');
+    expect(created).toHaveBeenCalledTimes(outcome === 'success' ? 1 : 0);
+  } finally {
+    global.Worker = originalWorker;
+  }
+});
 
 test('the standalone generator chooses Software as the System source and System as the Hardware source for code projects', async () => {
   localStorage.setItem('xhandle.codeArchitectureProjects', JSON.stringify([{ id: 'code', name: 'Controller implementation', repos: [] }]));

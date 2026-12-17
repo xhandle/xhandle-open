@@ -74,7 +74,7 @@ export function architectureScenePage(rows, indices, requestedPage) {
   const pages = Math.max(1, Math.ceil(indices.length / ARCHITECTURE_PAGE_ROWS));
   const page = Math.min(Math.max(0, requestedPage), pages - 1);
   const selected = indices.slice(page * ARCHITECTURE_PAGE_ROWS, (page + 1) * ARCHITECTURE_PAGE_ROWS);
-  return {page, pages, rows: selected.map(index => {
+  return {page, pages, indices: selected, rows: selected.map(index => {
     const row = rows[index];
     const fromId = row.fromNodeId || `n:${row.fromFunction}`;
     const toId = row.toNodeId || `n:${row.toFunction}`;

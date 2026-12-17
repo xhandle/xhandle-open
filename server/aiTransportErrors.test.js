@@ -26,10 +26,12 @@ test('chat route returns a structured offline error and handles a subsequent req
     && n.expression.arguments[0].elements.some(e => e.value === '/api/chat'));
   const handler = route.expression.arguments.at(-1);
   let failure = Object.assign(new Error('DNS offline'), { code: 'ENOTFOUND' }), disposed = 0;
-  const context = { Buffer, ArrayBuffer, clearInterval, AI_PROVIDER_LONG_REQUEST_TIMEOUT_MS: 300000, classifyAITransportError,
+  const deadlines = [];
+  const context = { process:{env:{}}, setInterval, setSseHeaders:(_,ms)=>deadlines.push(ms),
+    streamClaudeChat: async ({timeoutMs}) => { deadlines.push(timeoutMs); }, Buffer, ArrayBuffer, clearInterval, AI_PROVIDER_LONG_REQUEST_TIMEOUT_MS: 300000, classifyAITransportError,
     withOrganizationPromptContext: require('./organizationPromptContext').withOrganizationPromptContext,
     ORGANIZATION_CONTEXT_HEADER: require('../src/lib/organizationPromptPolicy').ORGANIZATION_CONTEXT_HEADER,
-    createRequestCancellation: () => ({ signal: { aborted: false }, dispose: () => disposed++ }),
+    createRequestCancellation: (_,__,{timeoutMs}) => { deadlines.push(timeoutMs); return { signal: { aborted: false }, dispose: () => disposed++ }; },
     resolveAIConfigForRequest: async () => ({ provider: 'claude', apiKey: 'fixture', model: 'fixture' }),
     resolveAIRequestEffort: () => null, createAIRequestMetrics: () => ({ addOutput() {}, markProviderStarted() {}, finish() {} }),
     normalizeAIProvider: x => x, logger: { error() {} },
@@ -39,10 +41,10 @@ test('chat route returns a structured offline error and handles a subsequent req
   };
   vm.createContext(context); vm.runInContext(source.slice(fn.start, fn.end), context);
   const run = vm.runInContext(`(${source.slice(handler.start, handler.end)})`, context);
-  const send = async (architecture = false, workflow = 'code-architecture-functional-decomposition') => {
+  const send = async (architecture = false, workflow = 'code-architecture-functional-decomposition', options = {}) => {
     const result = { status: 200, headers:{} };
-    const response = { locals: architecture ? {architectureAIConfig:{provider:'claude',apiKey:'fixture',model:'fixture'}} : {}, setHeader(key,value){result.headers[key]=value;}, set() {}, status(code) { result.status = code; return this; }, json(body) { result.body = body; }, headersSent: false };
-    await run({ body: { prompt: 'fixture', ...(architecture ? {xhandleWorkflow:workflow} : {}) }, header: () => 'claude' }, response);
+    const response = { write() {}, locals: architecture ? {architectureAIConfig:{provider:'claude',apiKey:'fixture',model:'fixture'}} : {}, setHeader(key,value){result.headers[key]=value;}, set() {}, status(code) { result.status = code; return this; }, json(body) { result.body = body; }, headersSent: false };
+    await run({ body: { prompt: 'fixture', ...options, ...(architecture ? {xhandleWorkflow:workflow} : {}) }, header: () => 'claude' }, response);
     return result;
   };
   const offline = await send();
@@ -53,6 +55,11 @@ test('chat route returns a structured offline error and handles a subsequent req
   assert.equal(adaptive.headers['x-api-key'], undefined);
   for (const workflow of ['code-architecture-assurance', 'code-architecture-hazard-analysis']) {
     assert.equal((await send(true, workflow)).headers['anthropic-ratelimit-requests-remaining'], '42');
+  }
+  for (const [workflow,max_tokens,expected] of [['hazard-scenario-stpa-v6',48000,600000],['hazard-scenario-stpa-v6',32000,300000],['other',48000,300000]]) {
+    deadlines.length = 0;
+    await send(true,workflow,{stream:true,max_tokens});
+    assert.deepEqual(deadlines,[expected,expected,expected]);
   }
   failure = Object.assign(new Error('Synthetic throttling'), {response:{status:429,headers:{'retry-after':'120'},data:{error:{message:'Synthetic throttling'}}}});
   const throttled = await send(true); assert.equal(throttled.status, 429); assert.equal(throttled.headers['retry-after'], '120');

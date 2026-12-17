@@ -115,3 +115,40 @@ test('legacy callers retain string responses; compact successful responses also 
  expect(await fetchLLMResponse('assess',{},[],'',{workflow:'hazard-semantic-review'})).toBe('[]');
  expect(await fetchLLMResponse('assess',{},[],'',{})).toBe('[]');
 });
+
+describe('scenario STPA streaming through the hazard client', () => {
+  const previous = global.fetch;
+  afterEach(() => {global.fetch = previous;});
+  const stream = data => {
+    const bytes = Buffer.from(data, 'utf8');
+    let offset = 0;
+    const reader = {
+      async read() {
+        if (offset >= bytes.length) return {done:true};
+        const value = bytes.slice(offset,offset+3);
+        offset += value.length;
+        return {done:false,value};
+      },
+      cancel:jest.fn(), releaseLock:jest.fn(),
+    };
+    global.fetch = jest.fn().mockResolvedValue({ok:true,status:200,body:{getReader:()=>reader},
+      headers:{get:key=>key==='content-type'?'text/event-stream; charset=utf-8':null}});
+    return reader;
+  };
+  const opts = {workflow:'hazard-scenario-stpa',requireCompleteOutput:true,throwOnError:true,onStreamText:jest.fn()};
+  it('decodes fragmented UTF-8, ignores keepalives and requires completion metadata',async () => {
+    const reader = stream(': connected\n\ndata: "café"\n\n: waiting\n\ndata: " speed"\n\nevent: metadata\ndata: {"finish_reason":"stop"}\n\nevent: done\ndata: [DONE]\n\n');
+    await expect(fetchLLMResponse('test',{},[],'',opts)).resolves.toBe('café speed');
+    expect(JSON.parse(global.fetch.mock.calls[0][1].body).stream).toBe(true);
+    expect(opts.onStreamText).toHaveBeenCalledWith('café');
+    expect(reader.releaseLock).toHaveBeenCalled();
+  });
+  it.each([
+    ['data: "partial"\n\n','ended before completion'],
+    ['event: error\ndata: {"error":"Capacity unavailable"}\n\n','Capacity unavailable'],
+    ['event: metadata\ndata: {"finish_reason":"length"}\n\nevent: done\ndata: [DONE]\n\n','output limit'],
+  ])('propagates failed streams %#',async (data,message) => {
+    stream(data);
+    await expect(fetchLLMResponse('test',{},[],'',opts)).rejects.toThrow(message);
+  });
+});

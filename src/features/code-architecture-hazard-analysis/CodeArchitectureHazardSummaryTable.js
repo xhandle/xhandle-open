@@ -1,3 +1,5 @@
+import {SCENARIO_STPA} from './codeArchitectureHazardTypes';
+import HazardDiagramCell, {traceColumnType} from './HazardDiagramCell';
 import {createColumnDragAutoScroll} from '../../components/columnDragAutoScroll';
 import TablePreparationProgress from '../code-architecture-assurance/TablePreparationProgress';
 import {registerTableSearchProvider,modelTableSearchEntries} from '../../components/quickSearchUtils';
@@ -19,6 +21,24 @@ import {
 } from "./codeArchitectureHazardGrouping";
 export { STPA_DEFAULT_COLUMNS } from './stpaTableColumns';
 
+const SCENARIO_COLUMNS = [
+  'Scenario ID', 'UCA / SD ID', 'Safety Significance',
+  'Function (From)', 'Control Action', 'Function (To)', 'Guide Phrase',
+  'Unsafe Control Action', 'Hazard', 'Causal Scenario', 'Software Safety Requirement',
+];
+const SCENARIO_LABELS = new Map([
+  ['UCA / SD ID', 'Finding ID'],
+  ['Software Safety Requirement', 'Derived Safety Constraint'],
+]);
+const SCENARIO_DETAILS = new Map([
+  ['Scenario ID', ['Operational Scenario', 'Operational Mode', 'Operating Conditions', 'Context Assumptions']],
+  ['Safety Significance', ['Safety Significance Rationale']],
+  ['Control Action', ['Action Basis', 'Source Records (Header = 1)', 'Related Source File(s)', 'Source Line Ranges', 'Source Evidence']],
+  ['Guide Phrase', ['Guide Phrase Applicability Rationale']],
+  ['Unsafe Control Action', ['Context', 'Evidence Status']],
+  ['Hazard', ['Loss', 'Safety Constraint']],
+  ['Software Safety Requirement', ['Proposed Allocation', 'Verification Type', 'Verification', 'Verification Status']],
+]);
 const EMPTY_GROUPS = [];
 const EMPTY_LOADED_ROWS = new Map();
 
@@ -97,11 +117,13 @@ export default function CodeArchitectureHazardSummaryTable({
   const continuous = Boolean(remotePage?.continuous);
   const isRemote = Boolean(remotePage);
   const isStpa = /^STPA(?:[-_]TEXTBOOK(?:_APPROACH)?)?$/i.test(String(hazardMethod));
+  const isScenario = hazardMethod === SCENARIO_STPA;
+  const [expandedFindings,setExpandedFindings] = useState(()=>new Set());
   const isHara = String(hazardMethod).toUpperCase() === "HARA";
   const isFha = String(hazardMethod).toUpperCase() === "FHA";
-  const showCombinedContext = !isStpa && !isHara && !isFha;
+  const showCombinedContext = !isScenario && !isStpa && !isHara && !isFha;
   // New defaults apply once to existing tables; subsequent picker choices persist.
-  const visibilityStorageKey = `${storageKey}:hidden-columns${isStpa ? ":stpa-focused-v6" : isHara ? ":hara-focused-v3" : isFha ? ":fha-focused-v2" : ""}`;
+  const visibilityStorageKey = `${storageKey}:hidden-columns${isScenario ? ":scenario-focused-v1" : isStpa ? ":stpa-focused-v6" : isHara ? ":hara-focused-v3" : isFha ? ":fha-focused-v2" : ""}`;
   const searchTableRef = useRef(null);
   const scrollViewportRef = useRef(null);
   const columnAutoScroll = useMemo(() => createColumnDragAutoScroll(() => scrollViewportRef.current), []);
@@ -158,6 +180,7 @@ export default function CodeArchitectureHazardSummaryTable({
     return index >= 0 ? String(row?.[index] ?? "").trim() : "";
   }, [headerIndexByName]);
   const displayColumnLabel = React.useCallback(header => {
+    if (isScenario) return SCENARIO_LABELS.get(header) || header;
     if (isHara) return haraColumnLabel(header);
     if (isFha && header === "Mishap" && !headers.includes("Effect")) return "Effect";
     if (isStpa) {
@@ -165,7 +188,7 @@ export default function CodeArchitectureHazardSummaryTable({
       if (alias && !headers.includes(alias)) return alias;
     }
     return header;
-  }, [headers,isHara,isStpa,isFha]);
+  }, [headers,isHara,isStpa,isFha,isScenario]);
   const columnRows = isRemote ? EMPTY_GROUPS : rows;
   const columnOptions = React.useMemo(
     () => {
@@ -181,13 +204,14 @@ export default function CodeArchitectureHazardSummaryTable({
   );
   const defaultHiddenColumnKeys = React.useMemo(
     () => columnOptions
-      .filter(({ header }) => isStpa
+      .filter(({ header, index }) => isScenario ? !SCENARIO_COLUMNS.includes(headers[index])
+        : isStpa
         ? !(STPA_DEFAULT_COLUMN_SET.has(String(header || "").trim().toLowerCase()) || (!headers.includes('Operational Context') && ['Operational Scenario', 'Operational Mode', 'Operating Conditions'].includes(header)))
         : isHara ? !HARA_DEFAULT_COLUMN_SET.has(String(header || "").trim().toLowerCase())
         : isFha ? !FHA_DEFAULT_COLUMN_SET.has(String(header || "").trim().toLowerCase())
         : HIDDEN_SUMMARY_COLUMNS.has(String(header || "").trim().toLowerCase()))
       .map((column) => column.key),
-    [columnOptions, isStpa, isHara, isFha, headers]
+    [columnOptions, isStpa, isHara, isFha, isScenario, headers]
   );
   const [hiddenColumnKeys, setHiddenColumnKeys] = useState(() => {
     try {
@@ -222,9 +246,9 @@ export default function CodeArchitectureHazardSummaryTable({
   const hiddenColumnSet = React.useMemo(() => new Set(hiddenColumnKeys), [hiddenColumnKeys]);
   const visibleColumns = React.useMemo(() => {
     const visible = columnOptions.filter((column) => !hiddenColumnSet.has(column.key));
-    if (isHara || isFha || isStpa) visible.sort((a, b) => {
-      const defaults = isFha ? FHA_DEFAULT_COLUMNS : isStpa ? STPA_DEFAULT_COLUMNS : HARA_DEFAULT_COLUMNS;
-      const rank = column => { const index = defaults.indexOf(column.header); return index < 0 ? defaults.length : index; };
+    if (isHara || isFha || isStpa || isScenario) visible.sort((a, b) => {
+      const defaults = isScenario ? SCENARIO_COLUMNS : isFha ? FHA_DEFAULT_COLUMNS : isStpa ? STPA_DEFAULT_COLUMNS : HARA_DEFAULT_COLUMNS;
+      const rank = column => { const index = defaults.indexOf(isScenario ? headers[column.index] : column.header); return index < 0 ? defaults.length : index; };
       return rank(a) - rank(b);
     });
     if(columnOrder.key===orderStorageKey && columnOrder.values.length) {
@@ -232,7 +256,7 @@ export default function CodeArchitectureHazardSummaryTable({
       visible.sort((a,b)=>(rank.get(headers[a.index]) ?? rank.size)-(rank.get(headers[b.index]) ?? rank.size));
     }
     return visible.length ? visible : columnOptions.slice(0, 1);
-  }, [columnOptions, hiddenColumnSet, isHara, isFha, isStpa, columnOrder, orderStorageKey, headers]);
+  }, [columnOptions, hiddenColumnSet, isHara, isFha, isStpa, isScenario, columnOrder, orderStorageKey, headers]);
   // Filter identities are source-column indices, independent of visual ordering.
   const getFilterCell = React.useCallback((item, columnIndex) => item?.row?.[columnIndex] ?? "", []);
   const localFilterState = useColumnFilters(rowItems, getFilterCell);
@@ -282,6 +306,8 @@ export default function CodeArchitectureHazardSummaryTable({
   const defaultColumnWidths = useMemo(() => {
     const widthFor = (header) => {
       const text = String(header || "").toLowerCase();
+      if (isScenario && /^(scenario id|uca \/ sd id)$/.test(text)) return 135;
+      if (isScenario && ['unsafe control action','causal scenario','software safety requirement'].includes(text)) return 350;
       if (/details|rationale|cause|mitigation|requirement|hazardous event|description|effect|scenario/.test(text)) return 420;
       if (/related source|source symbols|source line|file/.test(text)) return 300;
       if (/function \(from\)|function \(to\)|control action|hazard|failure mode|risk/.test(text)) return 240;
@@ -289,7 +315,7 @@ export default function CodeArchitectureHazardSummaryTable({
       return 180;
     };
     return Object.fromEntries(headers.map((header, index) => [String(index), widthFor(header)]));
-  }, [headers]);
+  }, [headers,isScenario]);
   const [columnWidths, setColumnWidths] = useState(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(`${storageKey}:column-widths`) || "{}");
@@ -337,49 +363,25 @@ export default function CodeArchitectureHazardSummaryTable({
     document.addEventListener("mouseup", onMouseUp);
   }, [columnWidths, defaultColumnWidths, visibleColumns]);
   const actionsColumnWidth = onDeleteRow && !readOnly ? 110 : 0;
-  const showReview = !isStpa && SHOW_TABLE_REVIEW_COLUMNS && requestedShowReview;
+  const showReview = !isScenario && !isStpa && SHOW_TABLE_REVIEW_COLUMNS && requestedShowReview;
   const reviewColumnWidth = showReview && reviewItems.length > 0 ? 110 : 0;
   const operationalContextColumnWidth = showCombinedContext ? 220 : 0;
   const tablePixelWidth = visibleColumns.reduce(
     (sum, { key, index }) => sum + (columnWidths[key] || defaultColumnWidths[String(index)] || 180),
     actionsColumnWidth + reviewColumnWidth + operationalContextColumnWidth
   );
-  const traceLinkClass = "shrink-0 rounded p-1 text-blue-700 hover:bg-blue-100 hover:text-blue-700";
-  const traceColumnType = React.useCallback((header) => {
-    const normalized = String(header || "").trim().toLowerCase();
-    if (["function (from)", "function", "item / function"].includes(normalized)) return "from";
-    if (normalized === "control action") return "action";
-    if (normalized === "function (to)") return "to";
-    return "";
-  }, []);
-  const buildTraceTarget = React.useCallback((row, type) => {
-    const rowRefText = getCellByHeader(row, "Architecture Row Ref");
-    const rowRefNumber = Number(rowRefText);
-    const rowIndex = Number.isFinite(rowRefNumber) ? rowRefNumber - 1 : NaN;
-    const fromFunction = getCellByHeader(row, "Function (From)");
-    const controlAction = getCellByHeader(row, "Control Action");
-    const toFunction = getCellByHeader(row, "Function (To)");
-    const fromNodeId = getCellByHeader(row, "From Node ID");
-    const edgeId = getCellByHeader(row, "Control Edge ID");
-    const toNodeId = getCellByHeader(row, "To Node ID");
-    return {
-      type: type === "action" ? "edge" : "node",
-      mode: type === "from" ? "from" : type === "to" ? "to" : "edge",
-      rowIndex,
-      rowRef: rowRefText,
-      traceId: getCellByHeader(row, "Trace ID"),
-      nodeId: type === "from" ? fromNodeId : type === "to" ? toNodeId : "",
-      edgeId: type === "action" ? edgeId : "",
-      fromNodeId,
-      toNodeId,
-      functionName: type === "from" ? fromFunction : type === "to" ? toFunction : "",
-      fromFunction,
-      controlAction,
-      toFunction,
-      fromFile: getCellByHeader(row, "Related Source File(s)"),
-      toFile: getCellByHeader(row, "Related Source File(s)"),
-    };
-  }, [getCellByHeader]);
+  // Only pin the leading identity fields. Respect manual column reordering
+  // and leave space for scrolling when the user widens an identity field.
+  const pinnedOffsets = new Map();
+  if (isScenario) {
+    let left = 0;
+    for (const {key, index} of visibleColumns) {
+      const width = columnWidths[key] || defaultColumnWidths[key];
+      if (!SCENARIO_COLUMNS.slice(0, 3).includes(headers[index]) || left + width > 540) break;
+      pinnedOffsets.set(index, left);
+      left += width;
+    }
+  }
   const copySourceColumns = useMemo(() => {
     if (!isStpa) return visibleColumns;
     // The interface lives in a group heading on screen. Include that identity
@@ -401,6 +403,22 @@ export default function CodeArchitectureHazardSummaryTable({
       key: column.key, label: column.label, getValue: ({ row }) => row[column.index],
     })),
   ], [getCellByHeader, copySourceColumns, showCombinedContext]);
+  const scenarioColumn = isScenario ? headers.indexOf('Scenario ID') : -1;
+  const scenarioCounts = useMemo(()=>{
+    if (scenarioColumn<0) return [];
+    if (remotePage) return remotePage.scenarioCounts || [];
+    const counts=new Map();
+    for (const {row} of filterCodeArchitectureHazardRowsByContext(headers,rowItems,selectedOperationalContextId)) {
+      const id=String(row[scenarioColumn] ?? '').trim();
+      if (id) counts.set(id,(counts.get(id) || 0)+1);
+    }
+    return [...counts];
+  },[scenarioColumn,remotePage,headers,rowItems,selectedOperationalContextId]);
+  const activeScenarios = filterState.filters[scenarioColumn] || [];
+  const filterScenario = id=>{
+    filterState.setFilterValues(scenarioColumn,id ? [id] : []);
+    if (scrollViewportRef.current) scrollViewportRef.current.scrollTop=0;
+  };
   const filteredRowItems = filterState.filteredRows;
   const contextFilteredRowItems = useMemo(
     () => filterCodeArchitectureHazardRowsByContext(headers, filteredRowItems, selectedOperationalContextId),
@@ -513,6 +531,9 @@ export default function CodeArchitectureHazardSummaryTable({
     const rejected = reviewItem?.status === REVIEW_STATUSES.REJECTED;
     const highlighted = highlightedRowIndex === rowIndex;
     const rowId = getCellByHeader(row, "Raw Analysis Row ID") || getCellByHeader(row, "Trace ID") || `cba-hazard-row-${rowIndex + 1}`;
+    const findingId = getCellByHeader(row,'UCA / SD ID') || String(rowIndex+1);
+    const findingKey = JSON.stringify([storageKey,rowIndex,findingId]);
+    const compact = isScenario && !expandedFindings.has(findingKey);
     const operationalScenario = getCellByHeader(row, "Operational Scenario") || "Unspecified scenario";
     const operationalMode = getCellByHeader(row, "Operational Mode") || "Unspecified mode";
     const operatingConditions = getCellByHeader(row, "Operating Conditions");
@@ -601,38 +622,46 @@ export default function CodeArchitectureHazardSummaryTable({
             {operationalContextLabel}
           </span>
         </td>}
-        {visibleColumns.map(({ header, index: colIndex }) => {
+        {visibleColumns.map(({ header, index: colIndex }, visibleIndex) => {
+          const field = headers[colIndex];
+          const pinned = pinnedOffsets.has(colIndex);
+          const details = isScenario && !compact ? SCENARIO_DETAILS.get(field) : null;
           const traceType = traceColumnType(header);
           const value = String(row?.[colIndex] ?? "");
-          const diagramView = functionalTraceIds?.has(getCellByHeader(row, "Trace ID"))
-            ? "Functional" : "CSU";
           return (
             <td
               data-column-index={colIndex}
+              style={pinned ? {'--identity-left': pinnedOffsets.get(colIndex) + 'px'} : undefined}
+              title={isScenario && field === 'Scenario ID' ? operationalContextTitle : undefined}
               key={`${rowIndex}-${colIndex}`}
-              className={`whitespace-pre-wrap break-words px-3 py-2 text-slate-700 ${selectedCellKey === `${rowId}:${colIndex}` ? "bg-blue-100 ring-1 ring-inset ring-blue-400" : ""} ${rejected ? "text-rose-900 line-through decoration-rose-400" : ""}`}
+              className={`${pinned ? "scenario-identity" : ""} whitespace-pre-wrap break-words px-3 py-2 text-slate-700 ${selectedCellKey === `${rowId}:${colIndex}` ? "bg-blue-100 ring-1 ring-inset ring-blue-400" : ""} ${rejected ? "text-rose-900 line-through decoration-rose-400" : ""}`}
               onClick={(event) => {
                 event.stopPropagation();
                 selectForCollaborator({ index: colIndex, label: header || `Column ${colIndex + 1}` });
               }}
             >
               {traceType && value ? (
-                <div className="flex items-start gap-1">
-                  <span className="min-w-0 flex-1">{value}</span>
-                  <button
-                    type="button"
-                    className={traceLinkClass}
-                    title={`Open this trace in the ${diagramView} diagram view`}
-                    aria-label={`Open ${header} in the ${diagramView} diagram view`}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      onOpenArchitectureTarget?.(buildTraceTarget(row, traceType));
-                    }}
-                  >
-                    ↗
-                  </button>
-                </div>
-              ) : value}
+                <HazardDiagramCell header={header} value={value} read={name=>getCellByHeader(row,name)}
+                  functionalTraceIds={functionalTraceIds} onOpenArchitectureTarget={onOpenArchitectureTarget} compact={compact}/>
+              ) : compact ? <span className="line-clamp-3">{value}</span> : value}
+              {isScenario && visibleIndex === 0 && <button type="button" className="mt-1 block text-xs font-medium underline"
+                aria-expanded={!compact} aria-label={(compact?'Expand':'Collapse')+' finding '+findingId}
+                onClick={event=>{
+                  event.stopPropagation();
+                  setExpandedFindings(current=>{
+                    const next=new Set(current);
+                    if (next.has(findingKey)) next.delete(findingKey);
+                    else next.add(findingKey);
+                    return next;
+                  });
+                }}>{compact?'Show more':'Show less'}</button>}
+              {details?.map(name => {
+                const detail = getCellByHeader(row, name);
+                if (!detail || !hiddenColumnSet.has(String(headers.indexOf(name)))) return null;
+                return <div key={name} className="mt-2 text-xs">
+                  <strong className="block">{name}</strong>{detail}
+                </div>;
+              })}
             </td>
           );
         })}
@@ -659,6 +688,17 @@ export default function CodeArchitectureHazardSummaryTable({
     : Boolean(remotePage?.loading);
   return (
     <div className={`${className || "max-h-80"} flex min-h-0 flex-col overflow-hidden rounded-lg border border-slate-200 bg-white`}>
+      {scenarioCounts.length>0 && <div role="group" aria-label="Filter findings by scenario"
+        className="flex shrink-0 items-center gap-2 overflow-x-auto whitespace-nowrap border-b px-3 py-2 text-xs">
+        <span className="font-medium">Scenarios</span>
+        {[[null,0],...scenarioCounts].map(([id,count])=>{
+          const selected=id ? activeScenarios.includes(id) : !activeScenarios.length;
+          return <button key={id || ''} type="button" aria-pressed={selected}
+            title="Counts in the selected context and search before column filters"
+            className={'rounded border px-2 py-1 '+(selected?'bg-blue-700 text-white':'hover:bg-blue-50')}
+            onClick={()=>filterScenario(id)}>{id ? id+' · '+count : 'All'}</button>;
+        })}
+      </div>}
       <div className="flex shrink-0 items-center justify-end gap-2 border-b border-slate-100 bg-white px-3 py-2">
         <div className="mr-auto flex h-6 min-w-0 items-center whitespace-nowrap text-sm text-slate-600">
           <span role="status">{remotePage
@@ -678,7 +718,7 @@ export default function CodeArchitectureHazardSummaryTable({
         onDragOver={event=>{if(draggedColumn.current!=null){event.preventDefault();columnAutoScroll.update(event.clientX,event.clientY);}}}
         onDragLeave={event=>{if(!event.currentTarget.contains(event.relatedTarget))columnAutoScroll.stop();}}
         onDrop={()=>columnAutoScroll.stop()}
-        className="min-h-0 flex-1 overflow-auto" data-hazard-scroll={continuous ? "true" : undefined} style={continuous ? {overflowAnchor:"none"} : undefined}>
+        className={`min-h-0 flex-1 overflow-auto ${isScenario ? "scenario-findings-scroll" : ""}`} data-hazard-scroll={continuous ? "true" : undefined} style={continuous ? {overflowAnchor:"none"} : undefined}>
       <table data-hazard-total={remotePage?.total} data-hazard-cache-rows={remotePage?.cacheStats?.rows} data-hazard-cache-bytes={remotePage?.cacheStats?.bytes} aria-busy={viewportLoading || undefined} aria-rowcount={continuous ? rowWindow.totalEntries + 1 : undefined} ref={searchTableRef} aria-label="Code architecture hazard analysis" className="table-fixed text-left text-sm" style={{ width: tablePixelWidth, minWidth: tablePixelWidth }}>
         <colgroup>
           {onDeleteRow && !readOnly && <col style={{ width: actionsColumnWidth, minWidth: actionsColumnWidth }} />}
@@ -717,8 +757,10 @@ export default function CodeArchitectureHazardSummaryTable({
                 key={`${header}-${index}`}
                 label={header || `Column ${index + 1}`}
                 index={index}
-                className="border-b border-slate-200 bg-slate-50 px-3 py-2"
+                className={`border-b border-slate-200 bg-slate-50 px-3 py-2 ${pinnedOffsets.has(index) ? 'scenario-identity' : ''}`}
                 style={{
+                  '--identity-left': pinnedOffsets.has(index) ? pinnedOffsets.get(index) + 'px' : undefined,
+                  zIndex: isScenario && filterState.openIndex === index ? 3 : undefined,
                   width: columnWidths[key] || defaultColumnWidths[String(index)] || 180,
                   minWidth: 120,
                 }}

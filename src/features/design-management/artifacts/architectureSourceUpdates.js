@@ -10,7 +10,8 @@ import { requirementDerivationMode } from './requirementDerivation';
 
 // Update evidence selection without discarding accepted objects or historical links.
 // Invalidate old run tokens so late generation responses cannot publish old sources.
-export async function updateArchitectureSources(id, selections, {scenarioSources, scenarioSourcesByArtifact} = {}) {
+export async function updateArchitectureSources(id, selections, {scenarioSources, scenarioSourcesByArtifact, onProgress} = {}) {
+  onProgress?.({ stage: 'Checking the selected sources' });
   requireCsciSelections(selections);
   const initial = await readArtifactStorage(db => db.get('metadata', id));
   if (!initial || initial.deleted) throw new Error('This design item no longer exists.');
@@ -38,9 +39,10 @@ export async function updateArchitectureSources(id, selections, {scenarioSources
     const scope = item?.csciScope || meta.config.csciScope;
     const selectedScenarios = scenarioSourcesByArtifact?.[meta.id] ?? scenarioSources;
     const config = { ...meta.config, ...(item || {}), ...(selectedScenarios !== undefined && meta.templateId === 'conops' ? {scenarioSources: selectedScenarios} : {}), requirementDerivation: mode, architectureSources: isSafetyArtifact(meta.templateId) ? [] : (scope ? [scope] : selections).filter(source => meta.templateId !== 'architecture' || (source.workspaceType === 'code-architecture') === (meta.config.architectureKind === 'code-based')) };
-    try { validateConfig(config); assertOwner(config); return { meta, config, sources: isProgram ? null : await captureLiveSources(config) }; }
+    try { validateConfig(config); assertOwner(config); return { meta, config, sources: isProgram ? null : await captureLiveSources(config, localStorage, { onProgress, reportSaveStages: !!onProgress }) }; }
     catch (error) { throw new Error(`${config.title || meta.title || 'Document'}: ${error.message}`); }
   }));
+  onProgress?.({ stage: 'Saving the source selections' });
   return writeArtifactStorage(['metadata', 'jobs'], async tx => {
     const current = await tx.objectStore('metadata').get(id);
     if (!current || current.deleted || semanticHash(current) !== semanticHash(initial)) throw new Error('This design item changed. Reload before updating its sources.');

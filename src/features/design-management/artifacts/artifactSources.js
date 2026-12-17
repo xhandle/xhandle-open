@@ -42,9 +42,19 @@ export function checkedCapturedSources(config, sources, storage = localStorage) 
   return sources;
 }
 export async function captureLiveSources(config, storage = localStorage, options = {}) {
+  const { hashOnly = false, reportSaveStages = false, ...workerOptions } = options;
   const inputs = artifactStorageSnapshot(config, storage), configKey = JSON.stringify(config);
-  const result = typeof Worker === 'undefined' ? await captureLiveSourcesInline(config, storage, options)
-    : await requestArtifactWorker('sources', { config, storage: inputs }, options);
+  // Project setup persists fingerprints. Keep the full evidence in the worker
+  // when the caller only needs a validated identity.
+  let result;
+  if (typeof Worker === 'undefined') {
+    const sources = await captureLiveSourcesInline(config, storage, { ...workerOptions, reportSaveStages });
+    result = hashOnly ? { hash: sources.hash } : sources;
+  } else if (hashOnly) {
+    result = { hash: await requestArtifactWorker('source-hash', { config, storage: inputs, reportSaveStages }, workerOptions) };
+  } else {
+    result = await requestArtifactWorker('sources', { config, storage: inputs, reportSaveStages }, workerOptions);
+  }
   capturedInputs.set(result, { inputs, config: configKey });
   return checkedCapturedSources(config, result, storage);
 }

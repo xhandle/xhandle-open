@@ -14817,11 +14817,17 @@ Rules:
 
     const isCurrentRun = () => codeHazardScopeRef.current === runScope && codeHazardRunsRef.current.get(runScope)===record && !abortController.signal.aborted;
     const candidatePriorRun = codeArchitectureHazardRunRef.current;
+    let scenarioRecovery;
     const priorRunForPreprocessing = candidatePriorRun?.projectId === cbaProjectId && candidatePriorRun?.repoId === repoId ? candidatePriorRun : null;
     try {
       const run = await abortableHazardTask(()=>codeHazardRunsRef.current.track(runScope,record,()=>runCodeArchitectureHazardAnalysis({
         regenerate: Boolean(options.regenerate),
         previousRun: priorRunForPreprocessing,
+        scenarioRecovery: options.scenarioRecovery,
+        confirmScenarioRequests: ({remaining,scenarios,relationships}) => isCurrentRun() && window.confirm(
+          `This scope covers ${relationships.toLocaleString()} eligible relationships across ${scenarios} scenario(s). xHandle will send ${remaining} request(s) to the configured model in separate parts. Each request may incur charges. Review interactions across parts in the saved draft. Continue?`
+        ),
+        onScenarioRecovery: value => { scenarioRecovery = value; },
         cbaRows: projectScopedHazardRows,
         method: selectedMethod,
         repoMeta,
@@ -14848,7 +14854,7 @@ Rules:
           const message = nextProgress?.message
             || stepDescriptionsMap[selectedMethod]?.steps?.[step]
             || "Running code architecture hazard analysis...";
-          record.progress={step,total,message,...codeHazardActivityDetail(nextProgress)};
+          record.progress={step,total,message,...codeHazardActivityDetail(nextProgress),scenarioStages:nextProgress?.scenarioStages};
           if (isCurrentRun()) setCodeArchitectureHazardProgress(record.progress);
           reportUpdate(actId, {
             step,
@@ -14903,6 +14909,7 @@ Rules:
       if (codeHazardScopeRef.current === runScope && codeArchitectureHazardAbortRef.current === abortController) setCodeArchitectureHazardProgress((prev) => ({
         ...prev,
         error: true,
+        scenarioRecovery: canceled ? undefined : scenarioRecovery,
         message: canceled ? "Code architecture hazard analysis stopped." : (error?.message || "Code architecture hazard analysis failed."),
       }));
       reportFinish(
@@ -18275,6 +18282,7 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
                   highlightedRowIndex={codeArchitectureRowFocusScopeRef.current.functional == null || codeArchitectureRowFocusScopeRef.current.functional === activeCodeArchitectureRowsKey ? highlightedCodeArchitectureFunctionalRowIndex : null}
                   onRowFocusResolved={handleCodeArchitectureFunctionalFocusResolved}
                   onRequestHazardDetails={() => setDiagramHazardRequestedScope(activeCodeArchitectureRowsKey)}
+                  hazardSourceId={activeCodeArchitectureRepo?.id}
                   hazardSummary={codeArchitectureHazardRun?.generatedSheets?.Summary}
                   hazardRunDescriptor={codeArchitectureHazardRun?.[PAGED_HAZARD] ? codeArchitectureHazardRun : undefined}
                   assuranceArtifacts={diagramAssuranceArtifacts}
@@ -18447,7 +18455,8 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
                           onRequestCreateProject={handleCreateProjectFromSelection}
                           collaboratorSelection={activeCodeArchitectureSelection}
                           onCollaboratorSelectionChange={setActiveCodeArchitectureSelection}
-                          hazardSummary={codeArchitectureHazardRun?.generatedSheets?.Summary}
+                          hazardSourceId={activeCodeArchitectureRepo?.id}
+                  hazardSummary={codeArchitectureHazardRun?.generatedSheets?.Summary}
                   hazardRunDescriptor={codeArchitectureHazardRun?.[PAGED_HAZARD] ? codeArchitectureHazardRun : undefined}
                           onOpenHazardRow={handleOpenCodeArchitectureHazardSummaryRow}
                           focusTarget={pendingCodeArchitectureDiagramTarget?.__scope === activeCodeArchitectureRowsKey ? pendingCodeArchitectureDiagramTarget : null}

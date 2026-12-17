@@ -4,6 +4,12 @@ export function createHazardAssociationMatcher(headers,target){
  if(!target)return ()=>false;
  const indexes=new Map(headers.map((header,index)=>[String(header).trim().toLowerCase(),index]));
  const getHazardCell=(cells,name)=>String(cells[indexes.get(name.toLowerCase())] ?? '').trim();
+    // Project analyses qualify each stable ID with the connection ID. Compare
+    // the complete serialized pair, including commas inside either component.
+    const traces = new Set(target.traceIds || []);
+    if (target.hazardSourceId) {
+      for (const id of target.traceIds || []) traces.add(JSON.stringify([target.hazardSourceId, String(id)]));
+    }
     const targetLabel = normalizeAssociationText(target.label);
     const targetRowRefs = new Set(
       [
@@ -25,6 +31,13 @@ export function createHazardAssociationMatcher(headers,target){
     if (targetLabel) sourceSymbols.add(targetLabel);
 
     return cells => {
+      const trace = getHazardCell(cells, 'Trace ID');
+      if (trace && traces.has(trace)) return true;
+      if (getHazardCell(cells, 'UCA / SD ID')) {
+        // Scenario-first labels are abstractions. Only the actual cited
+        // relationships link a finding to a diagram, including multi-source rows.
+        return getHazardCell(cells, 'Source Trace IDs').split(/;\s*/).some(id => traces.has(id));
+      }
       const architectureRowRef = getHazardCell(cells, 'Architecture Row Ref');
       const architectureElementId = getHazardCell(cells, 'Architecture Element ID');
       const functionFrom = normalizeAssociationText(getHazardCell(cells, 'Function (From)'));

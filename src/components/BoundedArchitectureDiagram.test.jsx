@@ -2,6 +2,9 @@ import React, {forwardRef, useImperativeHandle} from 'react';
 import {act} from 'react-dom/test-utils';
 import {createRoot} from 'react-dom/client';
 import BoundedArchitectureDiagram from './BoundedArchitectureDiagram';
+jest.mock('./CsciOverviewDiagram', () => function Overview({groups, choose}) {
+  return <button onClick={() => choose(groups[0].key)}>Open overview CSCI</button>;
+});
 const calls = [];
 const focus = jest.fn(() => true);
 const Canvas = forwardRef((props, ref) => {
@@ -107,4 +110,39 @@ test('shared CSCI selection survives an abstraction canvas remount', async () =>
   expect(calls.at(-1).architectureAbstraction).toBe('csci');
   expect(calls.at(-1).rows[0].architecture.csci).toBe('Item 0');
   click('Back to CSCIs');await settle();expect(host.querySelector('.architecture-explorer__cards')).toBeTruthy();
+});
+
+test.each(['detailed', 'subsystem', 'csci', 'csc', 'functional'])('overview diagram opens Functional from %s and Back restores the original diagram', async initial => {
+  function Workspace() {
+    const [selection, setSelection] = React.useState({scope:null, page:0});
+    const [abstraction, setAbstraction] = React.useState(initial);
+    const functional = abstraction === 'functional';
+    return <div data-level={abstraction}><BoundedArchitectureDiagram key={abstraction} Canvas={Canvas} rows={rows}
+      scopeSelection={selection} onScopeSelectionChange={setSelection}
+      functionalPresentation={functional} architectureAbstraction={functional ? 'detailed' : abstraction}
+      onReturnAbstraction={functional ? setAbstraction : undefined}
+      onNavigateAbstraction={functional ? undefined : setAbstraction}/></div>;
+  }
+  act(() => root.render(<Workspace/>));await settle();
+  click('Diagram');await settle();click('Open overview CSCI');await settle();
+  expect(calls.at(-1).functionalPresentation).toBe(true);
+  expect(calls.at(-1).rows).toHaveLength(200);
+  expect(calls.at(-1).rows.every(row => row.architecture.csci === 'Item 0')).toBe(true);
+  expect(host.querySelector('[data-testid="canvas"]')).toBeTruthy();
+  click('Next diagram page');await settle();
+  click('Back to CSCIs');await settle();
+  expect(host.querySelector('[data-level]').dataset.level).toBe(initial);
+  expect(host.querySelector('[aria-pressed="true"]').textContent).toBe('Diagram');
+  expect(host.textContent).toContain('Open overview CSCI');
+});
+
+test('Back keeps the CSCI diagram page separate from the detail page', async () => {
+  const many = Array.from({length:30}, (_, i) => ({...rows[0], architecture:{csci:'Item '+i}}));
+  act(() => root.render(<BoundedArchitectureDiagram Canvas={Canvas} rows={many}/>));await settle();
+  click('Diagram');await settle();click('Next CSCIs');
+  click('Open overview CSCI');await settle();
+  expect(calls.at(-1).rows[0].architecture.csci).toBe('Item 24');
+  click('Back to CSCIs');await settle();
+  expect(host.textContent).toContain('2 / 2');
+  expect(host.textContent).toContain('Open overview CSCI');
 });

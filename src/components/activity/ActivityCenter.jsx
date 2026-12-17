@@ -92,9 +92,9 @@ export function ActivityProvider({ children }) {
   return <ActivityContext.Provider value={value}>{children}</ActivityContext.Provider>;
 }
 
-export function useActivityCenter() {
+export function useActivityCenter({ optional = false } = {}) {
   const ctx = useContext(ActivityContext);
-  if (!ctx) throw new Error("useActivityCenter must be used within <ActivityProvider />");
+  if (!ctx && !optional) throw new Error("useActivityCenter must be used within <ActivityProvider />");
   return ctx;
 }
 
@@ -107,7 +107,7 @@ function ProgressBar({ step, total, indeterminate, label }) {
   );
 }
 
-export function ActivitiesButton({ onOpenProject } = {}) {
+export function ActivitiesButton({ onOpenProject, dropdownId = "activities-dropdown" } = {}) {
   const { activities } = useActivityCenter();
   const visibleActivities = visibleActivityEntries(activities);
   const running = visibleActivities.some(([, activity]) => activity.status === "running");
@@ -157,7 +157,7 @@ export function ActivitiesButton({ onOpenProject } = {}) {
   const dropdown = open && typeof document !== "undefined" ? createPortal(
     <div
       ref={dropdownRef}
-      id="activities-dropdown"
+      id={dropdownId}
       className="fixed z-[2147483000] w-96 max-w-[90vw] rounded-xl border bg-white p-2 shadow-xl"
       style={{ ...dropdownPosition, maxHeight: "min(70vh, 560px)", overflowY: "auto" }}
       role="status"
@@ -202,13 +202,14 @@ export function ActivitiesButton({ onOpenProject } = {}) {
   return (
     <div className="relative">
       <button
+        type="button"
         ref={buttonRef}
         onClick={() => setOpen(o => !o)}
         className="relative inline-flex items-center gap-2 px-3 py-1.5 text-sm rounded-lg border bg-white hover:bg-neutral-50"
         title="Activities"
         aria-haspopup="true"
         aria-expanded={open}
-        aria-controls="activities-dropdown"
+        aria-controls={dropdownId}
       >
         <span className="relative flex h-2.5 w-2.5">
           {running ? (

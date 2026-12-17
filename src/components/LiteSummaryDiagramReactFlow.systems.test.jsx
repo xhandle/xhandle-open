@@ -1173,3 +1173,36 @@ test.each(['subsystem', 'csci', 'csc'])('code artifact hydration preserves the c
   await act(async () => root.render(<CodeArtifact diagram={{ ...diagram, presentation }} editable />));
   await tick(); checkGeometry();
 });
+
+test('subsystem overview renders standalone architecture boxes with routable interfaces and drill-down', async () => {
+  const inspect = jest.fn();
+  const links = [
+    {fromFunction:'Source', toFunction:'Sink', controlAction:'Samples'},
+    {fromFunction:'Clock', toFunction:'Sink', controlAction:'Time'},
+  ];
+  act(() => root.render(<Diagram rows={links} storageKey="overview-boxes" layoutOnly subsystemEndpoints onInspectElement={inspect}/>));
+  await tick();
+  const {nodes, edges, nodeTypes, onNodeClick} = mockFlowProps;
+  expect(nodes).toHaveLength(3);
+  for (const node of nodes) {
+    expect(node).toMatchObject({type:'groupBox', data:{groupKind:'subsystem', elementType:'subsystem'}});
+    expect(node.style).toMatchObject({width:320,height:128});
+    expect(node.data.systemElementColor).toMatch(/^#[0-9a-f]{6}$/i);
+    expect(node.parentNode).toBeFalsy();
+  }
+  expect(new Set(nodes.map(node=>node.data.systemElementColor)).size).toBe(3);
+  expect(edges.map(e=>[e.source,e.target,e.label])).toEqual([
+    ['n:Source','n:Sink','Samples'], ['n:Clock','n:Sink','Time'],
+  ]);
+  const sink = nodes.find(node=>node.id==='n:Sink');
+  act(() => onNodeClick({},sink));
+  expect(inspect).toHaveBeenCalledWith({type:'node',id:sink.id});
+  const Box = nodeTypes.groupBox;
+  act(() => root.render(<Box data={{...sink.data,resizable:false}}/>));
+  expect(container.querySelector('[data-diagram-label]').textContent).toBe('Sink');
+  expect(container.querySelector('.x-node')).toBeNull();
+  for (const edge of edges) {
+    expect(container.querySelector(`[data-handle="${edge.sourceHandle}"]`)).toBeTruthy();
+    expect(container.querySelector(`[data-handle="${edge.targetHandle}"]`)).toBeTruthy();
+  }
+});

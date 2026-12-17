@@ -22,8 +22,9 @@ export function resolveDiagramDetailRows(rows = [], target) {
   return entries.filter(({ row, ref }) => refs.has(ref) || (row.traceId && refs.has(text(row.traceId))));
 }
 
-export function diagramDetailLinkTarget(target, entries) {
+export function diagramDetailLinkTarget(target, entries, hazardSourceId) {
   if (!target) return target;
   const rowRefs = [...new Set(entries.flatMap(({ row, ref }) => [ref, row.traceId, ...(row.functionalModel?.sourceTraceIds || [])]).filter(Boolean))];
-  return { ...target, rowRefs, rowRef: entries[0]?.ref || '', codeEvidence: { ...target.codeEvidence, rowRefs } };
+  const traceIds = [...new Set(entries.flatMap(({row}) => [row.traceId, ...(row.functionalModel?.sourceTraceIds || [])]).filter(Boolean))];
+  return { ...target, traceIds, hazardSourceId, rowRefs, rowRef: entries[0]?.ref || '', codeEvidence: { ...target.codeEvidence, rowRefs } };
 }

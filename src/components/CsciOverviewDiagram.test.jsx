@@ -1,17 +1,72 @@
-import React from 'react';
+import React, {act} from 'react';
 import {createRoot} from 'react-dom/client';
-import {act} from 'react';
 import CsciOverviewDiagram from './CsciOverviewDiagram';
-let captured;
-jest.mock('./LiteSummaryDiagramReactFlow',()=>function Canvas(props){captured=props;return <button onClick={()=>props.onInspectElement({type:'node',id:`n:${props.rows[0].fromFunction}`})}>Open overview node</button>;});
-test('uses the shared grouped canvas with distinct CSCI identities and no fabricated isolated interfaces',()=>{
- const groups=[{key:JSON.stringify(['Subsystem A','Shared']),label:'Shared',count:3},{key:JSON.stringify(['Subsystem B','Shared']),label:'Shared',count:3},{key:JSON.stringify(['Subsystem C','Isolated']),label:'Isolated',count:1}];
- const edge={key:'link',source:groups[0].key,target:groups[1].key,count:3,examples:[]};const choose=jest.fn();
- const host=document.createElement('div');document.body.appendChild(host);const root=createRoot(host);act(()=>root.render(<CsciOverviewDiagram groups={groups} allGroups={groups} interfaces={[edge]} choose={choose} storageKey="synthetic"/>));
- expect(captured.layoutOnly).toBe(true);
- expect(captured.rows.filter(row=>row.toFunction)).toHaveLength(1);
- expect(captured.autoCategories.categories).toHaveLength(3);
- expect(captured.nodeLabels[`n:${groups[1].key}`]).toBe('Shared');
- expect(captured.storageKey).toContain('synthetic:csci-overview:');
- act(()=>host.querySelector('button').click());expect(choose).toHaveBeenCalledWith(groups[0].key);act(()=>root.unmount());host.remove();
+import {scanCsciOverview} from './csciOverview';
+
+let captured, host, root;
+const previousActEnvironment = globalThis.IS_REACT_ACT_ENVIRONMENT;
+beforeAll(() => { globalThis.IS_REACT_ACT_ENVIRONMENT = true; });
+afterAll(() => { globalThis.IS_REACT_ACT_ENVIRONMENT = previousActEnvironment; });
+jest.mock('./LiteSummaryDiagramReactFlow', () => function Canvas(props) {
+  captured = props;
+  return null;
+});
+beforeEach(() => {
+  host = document.createElement('div');
+  root = createRoot(host);
+});
+afterEach(() => act(() => root.unmount()));
+
+const a = {subsystem:'Example', csci:'Acquisition'};
+const b = {subsystem:'Example', csci:'Analysis'};
+const key = item => JSON.stringify([item.subsystem, item.csci]);
+const edge = (source, target, action) => ({
+  fromNodeId:'producer', toNodeId:'consumer', fromFunction:'Collect', toFunction:'Evaluate',
+  fromArchitecture:source, toArchitecture:target, controlAction:action, functionalModel:{kind:'data'},
+});
+async function render(rows, choose, limit) {
+  const overview = await scanCsciOverview(rows);
+  act(() => root.render(<CsciOverviewDiagram {...overview} groups={overview.groups.slice(0, limit)}
+    allGroups={overview.groups} choose={choose} storageKey="synthetic"/>));
+}
+
+test('keeps one node per CSCI and only the directed interfaces between them', async () => {
+  const choose = jest.fn();
+  const rows = [edge(a,a,'Samples'), edge(a,b,'Observations'), edge(b,b,'Results'), edge(b,a,'Acknowledgement')];
+  await render(rows, choose);
+  expect(captured.layoutOnly).toBe(true);
+  expect(captured.subsystemEndpoints).toBe(true);
+  expect(captured.storageKey).toContain('synthetic:csci-overview:interfaces:');
+  expect(captured.autoCategories).toBeUndefined();
+  expect(captured.nodeLabels).toEqual({['n:'+key(a)]:'Acquisition', ['n:'+key(b)]:'Analysis'});
+  expect(captured.rows).toEqual([
+    expect.objectContaining({fromFunction:key(a), toFunction:key(b), controlAction:'Observations'}),
+    expect.objectContaining({fromFunction:key(b), toFunction:key(a), controlAction:'Acknowledgement'}),
+  ]);
+  captured.onInspectElement({type:'edge',id:'n:'+key(a)});
+  captured.onInspectElement({type:'node',id:'n:'+key(b)});
+  expect(choose.mock.calls).toEqual([[key(b)]]);
+  expect(rows).toHaveLength(4);
+});
+
+test('retains named exchanges and keeps disconnected nodes without internal edges', async () => {
+  const c = {subsystem:'Example', csci:'Independent'};
+  await render([edge(a,b,'Observations'), edge(a,b,'Time tags'), edge(c,c,'Process')]);
+  expect(captured.rows).toHaveLength(2);
+  expect(captured.rows[0].controlAction).toBe('Observations · Time tags');
+  expect(captured.rows[1]).toMatchObject({fromFunction:key(c), toFunction:''});
+  await render([edge(a,a,'Process')]);
+  expect(host.textContent).toContain('No interfaces between CSCIs');
+  expect(captured.rows.some(row => row.toFunction)).toBe(false);
+});
+
+test('distinguishes duplicate CSCI names across pages and reports off-page connections', async () => {
+  const other = {...a, subsystem:'Second'};
+  const rows = [edge(a,other,'Forward')];
+  await render(rows);
+  expect(Object.values(captured.nodeLabels)).toEqual(['Acquisition · Example','Acquisition · Second']);
+  await render(rows, undefined, 1);
+  expect(captured.nodeLabels['n:'+key(a)]).toBe('Acquisition · Example');
+  expect(captured.rows).toEqual([{fromFunction:key(a), toFunction:'', controlAction:''}]);
+  expect(host.textContent).toContain('1 off-page interface.');
 });

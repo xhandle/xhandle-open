@@ -6,8 +6,11 @@ export const CODE_ARCHITECTURE_HAZARD_REVIEW_STATUSES = {
   SUPERSEDED: "superseded",
 };
 
+export const SCENARIO_STPA = "STPA-Scenario";
+
 export const CODE_ARCHITECTURE_HAZARD_METHOD_OPTIONS = [
   { value: "STPA-Textbook", label: "STPA" },
+  { value: SCENARIO_STPA, label: "STPA – Scenario-first" },
   { value: "HARA", label: "HARA" },
 ];
 

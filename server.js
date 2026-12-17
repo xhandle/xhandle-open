@@ -1505,12 +1505,12 @@ function toOpenAICompatibleResponse({ provider, model, text, raw, finishReason =
   };
 }
 
-function setSseHeaders(res) {
+function setSseHeaders(res, timeoutMs = AI_PROVIDER_LONG_REQUEST_TIMEOUT_MS) {
   if(res.headersSent)return;
   res.setHeader("Content-Type", "text/event-stream");
   res.setHeader("Cache-Control", "no-cache, no-transform");
   res.setHeader("Connection", "keep-alive");
-  res.setHeader("X-AI-Request-Timeout-Ms", String(AI_PROVIDER_LONG_REQUEST_TIMEOUT_MS));
+  res.setHeader("X-AI-Request-Timeout-Ms", String(timeoutMs));
 }
 
 
@@ -1555,7 +1555,7 @@ async function callClaudeChat({ apiKey, body, messages, model, signal, onRespons
   }), xhandleCompletion: { maxOutputTokens: payload.max_tokens, providerAttempts: attempt + 1 } };
 }
 
-async function streamClaudeChat({ apiKey, body, messages, model, signal, res, onText, completionMetadata }) {
+async function streamClaudeChat({ apiKey, body, messages, model, signal, res, onText, completionMetadata, timeoutMs = AI_PROVIDER_LONG_REQUEST_TIMEOUT_MS }) {
   const { system, conversation } = splitSystemMessages(messages);
   let payload = buildClaudeRequestPayload({ body, model, system, conversation });
   let result, attempt = 0;
@@ -1565,7 +1565,7 @@ async function streamClaudeChat({ apiKey, body, messages, model, signal, res, on
       axiosClient: axios,
       apiKey,
       payload,
-      timeoutMs: AI_PROVIDER_LONG_REQUEST_TIMEOUT_MS,
+      timeoutMs,
       signal,
       executeWithCompatibility: executeProviderRequestWithCompatibility,
       onRetry: logProviderCompatibilityRetry,
@@ -2340,9 +2340,12 @@ app.post("/api/audio/speech", llmLimiter, async (req, res) => {
 
 /* ----------------------------- Secure AI chat proxy ----------------------------- */
 app.post(["/api/chat", "/api/chatgpt", "/chat"], architectureChatLimiter, async (req, res) => {
-  const requestCancellation = createRequestCancellation(req, res, {
-    timeoutMs: AI_PROVIDER_LONG_REQUEST_TIMEOUT_MS,
-  });
+  // Extended reasoning counts toward the same output ceiling as the draft.
+  const largeScenario = req.body?.xhandleWorkflow === 'hazard-scenario-stpa-v6'
+    && req.body.stream === true && Number(req.body.max_tokens) >= 48000;
+  const requestTimeoutMs = largeScenario && !Number(process.env.AI_PROVIDER_LONG_REQUEST_TIMEOUT_MS)
+    ? 600_000 : AI_PROVIDER_LONG_REQUEST_TIMEOUT_MS;
+  const requestCancellation = createRequestCancellation(req, res, { timeoutMs: requestTimeoutMs });
   let requestMetrics = null;
   const routeStartedAt=Date.now();
   let heartbeat;
@@ -2393,12 +2396,13 @@ app.post(["/api/chat", "/api/chatgpt", "/chat"], architectureChatLimiter, async 
 
     requestMetrics.markProviderStarted();
     if(stream){
-      setSseHeaders(res);res.flushHeaders?.();res.write(': connected\n\n');
+      setSseHeaders(res, requestTimeoutMs);res.flushHeaders?.();res.write(': connected\n\n');
       heartbeat=setInterval(()=>{if(!res.destroyed&&!res.writableEnded&&!res.writableNeedDrain)res.write(': waiting\n\n');},15000);heartbeat.unref?.();
     }
     if (provider === "claude") {
       if (stream) {
         const streamResult = await streamClaudeChat({
+          timeoutMs: requestTimeoutMs,
           apiKey: resolved.apiKey,
           body: { temperature: 0.2, ...body },
           messages,
@@ -2519,7 +2523,7 @@ app.post(["/api/chat", "/api/chatgpt", "/chat"], architectureChatLimiter, async 
     const extracted = requestCancellation.timedOut
       ? {
           status: 504,
-          message: `AI provider request timed out after ${Math.round(AI_PROVIDER_LONG_REQUEST_TIMEOUT_MS / 1000)} seconds.`,
+          message: `AI provider request timed out after ${Math.round(requestTimeoutMs / 1000)} seconds.`,
           details: "The end-to-end AI request deadline was reached.",
         }
       : (classifyAITransportError(err) || extractProviderErrorMessage(err));

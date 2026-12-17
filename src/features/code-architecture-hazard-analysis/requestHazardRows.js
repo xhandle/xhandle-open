@@ -29,7 +29,7 @@ export default async function requestHazardRows(run,options={}){
  if(key && Number.isFinite(result.metadataBytes) && result.metadataBytes>=0 && result.metadataBytes<=MAX_BYTES){
   // Copy only the outline fields. In particular, never retain a worker payload
   // containing row bodies through a future extension to its response format.
-  const outline={headers:result.headers,groups:result.groups,indices:result.indices,total:result.total,metadataBytes:result.metadataBytes,optionIndex:result.optionIndex};
+  const outline={headers:result.headers,groups:result.groups,indices:result.indices,total:result.total,metadataBytes:result.metadataBytes,optionIndex:result.optionIndex,scenarioCounts:result.scenarioCounts};
   layouts.delete(key);layouts.set(key,outline);
   let bytes=[...layouts.values()].reduce((sum,value)=>sum+value.metadataBytes,0);
   while(layouts.size>MAX_ENTRIES||bytes>MAX_BYTES){const oldest=layouts.keys().next().value;bytes-=layouts.get(oldest).metadataBytes;layouts.delete(oldest);}

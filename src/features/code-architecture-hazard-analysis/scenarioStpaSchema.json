@@ -1,0 +1,212 @@
+{
+  "type": "object",
+  "properties": {
+    "scenario": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^OS-01(?:-[A-Za-z0-9]+)*$"
+        },
+        "title": {
+          "type": "string"
+        },
+        "context": {
+          "type": "string"
+        },
+        "boundary": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "context",
+        "boundary"
+      ],
+      "additionalProperties": false
+    },
+    "losses": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "description"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "hazards": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "lossIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "systemConstraint": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "description",
+          "lossIds",
+          "systemConstraint"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "controlActions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "controller": {
+            "type": "string"
+          },
+          "controlledProcess": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "analysisLevel": {
+            "type": "string"
+          },
+          "evidenceStatus": {
+            "type": "string"
+          },
+          "anchorRowIds": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "guideApplicability": {
+            "type": "string"
+          },
+          "durationApplicable": {
+            "type": "boolean"
+          },
+          "allowAnchorFallback": {
+            "type": "boolean"
+          },
+          "noEvidenceStatus": {
+            "type": "string"
+          },
+          "boundaryReviewNote": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "controller",
+          "controlledProcess",
+          "action",
+          "analysisLevel",
+          "evidenceStatus",
+          "anchorRowIds",
+          "guideApplicability",
+          "durationApplicable",
+          "allowAnchorFallback",
+          "noEvidenceStatus",
+          "boundaryReviewNote"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "records": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "controlActionId": {
+            "type": "string"
+          },
+          "guide": {
+            "type": "string",
+            "enum": [
+              "NP",
+              "P",
+              "T",
+              "D"
+            ]
+          },
+          "context": {
+            "type": "string"
+          },
+          "unsafeAction": {
+            "type": "string"
+          },
+          "hazardIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "causalScenario": {
+            "type": "string"
+          },
+          "derivedConstraint": {
+            "type": "string"
+          },
+          "verification": {
+            "type": "string"
+          },
+          "sourceRowIds": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "allocation": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "controlActionId",
+          "guide",
+          "context",
+          "unsafeAction",
+          "hazardIds",
+          "causalScenario",
+          "derivedConstraint",
+          "verification",
+          "sourceRowIds",
+          "allocation"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "scenario",
+    "losses",
+    "hazards",
+    "controlActions",
+    "records"
+  ],
+  "additionalProperties": false
+}

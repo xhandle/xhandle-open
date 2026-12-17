@@ -118,11 +118,15 @@ export default function PagedHazardPanel(props){
   let position=0;
   do{const result=await requestHazardRows(run,{partial,offset:position,indices,signal});await callback(result);position=result.nextOffset;if(position>=result.total)break;}while(true);
  };
- const exportCsv=()=>perform(async signal=>{
+ const exportCsv=project=>perform(async signal=>{
   const sink=await createDiskArchiveSink(`${run.repoName||'analysis'}-${partial?'partial-':''}hazards.csv`,{signal});let first=true;
   const encode=row=>row.map(value=>'"'+String(value??'').replace(/"/g,'""')+'"').join(',')+'\r\n';
   try{
-   await visit(async result=>{if(first){await sink.write('\uFEFF'+encode(result.headers));first=false;}for(const row of result.rows)await sink.write(encode(row));},signal);
+   await visit(async result=>{
+    const [headers,...rows]=typeof project==='function' ? project([result.headers,...result.rows]) : [result.headers,...result.rows];
+    if(first){await sink.write('\uFEFF'+encode(headers));first=false;}
+    for(const row of rows)await sink.write(encode(row));
+   },signal);
    const file=await sink.finish();const anchor=document.createElement('a');anchor.href=file.url;anchor.download=file.name;document.body.appendChild(anchor);anchor.click();anchor.remove();
   }catch(err){await sink.abort().catch(()=>{});throw err;}
  }).catch(()=>{});
@@ -148,7 +152,7 @@ export default function PagedHazardPanel(props){
   {partial && <p>Viewing the incomplete attempt. Export CSV includes its matching rows. Published results remain unchanged.</p>}
  </div>;
  const loadState={status:activeLayout?'ready':error?'failed':'preparing',progress:layoutProgress};
- const tablePage={...page,continuous:true,queryKey:displayQueryKey,layout:activeLayout,loadState,rowError:rowCache.error,rowsByIndex:rowCache.rowsByIndex,requestRows,cacheStats:rowCache.cacheStats,loading:busy||rowCache.loading,partial,hasCsvUndo:!partial && descriptor.details?.includes('csvImportPreviousSummary'),loadUndo:()=>perform(async signal=>(await requestHazardRows(run,{operation:'detail',field:'csvImportPreviousSummary',signal})).value),filters,options,optionsLoading,optionsError,optionsTruncated,optionsRequest,optionsSourceKey,getPreparedOptions,setFilter,requestOptions,cancelOptions,clearFilters:()=>{setFilters({});setSearch('');},copy,exportCsv,loadSummary,controls,unfilteredTotal:partial?descriptor.partialCount:descriptor.total};
+ const tablePage={...page,scenarioCounts:baseLayout?.scenarioCounts,continuous:true,queryKey:displayQueryKey,layout:activeLayout,loadState,rowError:rowCache.error,rowsByIndex:rowCache.rowsByIndex,requestRows,cacheStats:rowCache.cacheStats,loading:busy||rowCache.loading,partial,hasCsvUndo:!partial && descriptor.details?.includes('csvImportPreviousSummary'),loadUndo:()=>perform(async signal=>(await requestHazardRows(run,{operation:'detail',field:'csvImportPreviousSummary',signal})).value),filters,options,optionsLoading,optionsError,optionsTruncated,optionsRequest,optionsSourceKey,getPreparedOptions,setFilter,requestOptions,cancelOptions,clearFilters:()=>{setFilters({});setSearch('');},copy,exportCsv,loadSummary,controls,unfilteredTotal:partial?descriptor.partialCount:descriptor.total};
  // A viewport fill is not a new editable summary revision (e.g. during CSV validation).
  const summarySheet=useMemo(()=>[activeLayout?.headers || descriptor.headers], [activeLayout?.headers,descriptor.headers]);
  const functionalReady=useMemo(()=>functionalModelIsReady(cbaRows),[cbaRows]);

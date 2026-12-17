@@ -11,6 +11,7 @@ import { maskPython } from '../code-architecture-context/codeRelationshipEvidenc
 import {
   CODE_ARCHITECTURE_HAZARD_REVIEW_STATUSES,
   CODE_ARCHITECTURE_HAZARD_SOURCE_TYPE,
+  SCENARIO_STPA,
 } from "./codeArchitectureHazardTypes";
 import {
   buildHazardOperationalContextPrompt,
@@ -23,19 +24,13 @@ import {
   summarizeCodeArchitectureHazardEligibility,
 } from "./codeArchitectureHazardEligibility";
 
-export const CODE_ARCHITECTURE_STPA_GUIDE_PHRASES = Object.freeze([
-  "Not providing the control action causes a hazard",
-  "Providing the control action causes a hazard",
-  "The control action is provided too early",
-  "The control action is provided too late",
-  "The control action is provided in the wrong order",
-  "The control action is stopped too soon",
-  "The control action is applied too long",
-]);
+import {scenarioGuides} from './scenarioStpaGuides';
+
+export const CODE_ARCHITECTURE_STPA_GUIDE_PHRASES = Object.freeze(Object.values(scenarioGuides));
 
 export function getCodeArchitectureHazardGuidePhrases(method = "STPA-Textbook") {
   const normalized = String(method || "").trim().toUpperCase();
-  return ["STPA", "STPA-TEXTBOOK", "STPA_TEXTBOOK", "HARA", "FHA"].includes(normalized)
+  return [SCENARIO_STPA.toUpperCase(), "STPA", "STPA-TEXTBOOK", "STPA_TEXTBOOK", "HARA", "FHA"].includes(normalized)
     ? CODE_ARCHITECTURE_STPA_GUIDE_PHRASES
     : [""];
 }

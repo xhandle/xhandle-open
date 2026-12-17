@@ -13,9 +13,10 @@ export async function adaptiveHazardCorrection({entries,makePrompt,request,valid
  signal,checkSettings=()=>{},onProgress=()=>{},onDiagnostic=()=>{}}) {
  const progress=safeHazardObserver(onProgress),diagnostic=safeHazardObserver(onDiagnostic);
  const check=()=>{if(signal?.aborted)throw new DOMException('Hazard correction stopped.','AbortError');checkSettings();};
- const visit=async(batch,retry=0)=>{
+ const visit=async(batch,retry=0,feedback=[])=>{
   check();let values,failure;
-  const prompt=makePrompt(batch)+(retry?'\nThe preceding correction could not be accepted. Return complete concise JSON for only the supplied IDs. Keep required causal links, evidence qualifications and all required fields; omit commentary and repetition.':'');
+  const prompt=makePrompt(batch)+(retry?'\nThe preceding correction could not be accepted. Return complete concise JSON for only the supplied IDs. Keep required causal links, evidence qualifications and all required fields; omit commentary and repetition. Return a JSON array even for one assessment.'+
+   (feedback.length?' Fix these validation failures: '+JSON.stringify(feedback):''):'');
   try{
    assertHazardPromptFits(prompt,{stage:'Hazard consistency correction',maxTokens});
    diagnostic({stage:'consistency-correction',event:'started',rows:batch.length,maxTokens,retry,inputChars:prompt.length});
@@ -27,11 +28,13 @@ export async function adaptiveHazardCorrection({entries,makePrompt,request,valid
    if(!Array.isArray(values) || values.some(value=>!ids.has(value?.id)))throw new SyntaxError('Correction returned invalid assessment identities.');
   }catch(error){check();if(!recoverable(error))throw error;failure=error;}
   let pending=batch;
+  const issues=new Map();
   if(!failure){
    const accepted=[];pending=[];
    for(const entry of batch){
     const matches=values.filter(value=>value.id===entry.source.id);
-    const value=matches.length===1?validate(entry,matches[0]):null;
+    const value=matches.length===1?validate(entry,matches[0],messages=>issues.set(entry,messages)):null;
+    if(matches.length!==1)issues.set(entry,['Return exactly one record with the supplied id']);
     if(value)accepted.push({entry,value});else pending.push(entry);
    }
    if(accepted.length){check();await commit(accepted);check();diagnostic({stage:'consistency-correction',event:'saved',rows:accepted.length});}
@@ -50,10 +53,11 @@ export async function adaptiveHazardCorrection({entries,makePrompt,request,valid
   }else if(!retry && reason!=='input-limit'){
    diagnostic({stage:'consistency-correction',event:'retry',rows:1,reason});
    progress({message:'Retrying one unfinished consistency correction with concise output. Saved assessments retained.'});
-   await visit(pending,1);
+   await visit(pending,1,issues.get(pending[0]));
   }else{
    diagnostic({stage:'consistency-correction',event:'incomplete',rows:1,reason});
-   const error=new Error(`One consistency correction could not finish (${reason}) after bounded recovery. Saved assessments and successful corrections are retained; Continue resumes review of unfinished work.`);
+   const details=issues.get(pending[0])?.join('; ');
+   const error=new Error(`One consistency correction could not finish (${reason}) after bounded recovery. ${details ? details+'. ' : ''}Saved assessments and successful corrections are retained; Continue resumes review of unfinished work.`);
    error.code='HAZARD_CORRECTION_INCOMPLETE';error.cause=failure;throw error;
   }
  };

@@ -81,3 +81,11 @@ describe("code architecture hazard grouping", () => {
     }
   });
 });
+
+it('counts saved scenario IDs once per finding during layout, including non-adjacent matches',()=>{
+ const layout=require('./codeArchitectureHazardGrouping').createCodeArchitectureHazardLayout(['Scenario ID','Control Action']);
+ layout.addRow(0,['OS-01','Update']);
+ layout.addRow(210,['OS-02','Update']);
+ layout.addRow(460,['OS-01','Update']);
+ expect(layout.finish().scenarioCounts).toEqual([['OS-01',2],['OS-02',1]]);
+});

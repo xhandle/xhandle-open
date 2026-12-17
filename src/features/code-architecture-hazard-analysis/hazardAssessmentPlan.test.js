@@ -22,7 +22,7 @@ it('represents the full product without allocating assessment rows; keeps exact 
  expect(()=>plan.read(0,6776000)).toThrow(RangeError);
  expect(()=>assertEagerHazardCapacity(plan.total)).toThrow(expect.objectContaining({code:'HAZARD_CAPACITY_UNSUPPORTED',totalAssessments:6776000}));
 });
-it.each(['STPA-Textbook','HARA'])('bounded production preparation matches legacy sheets, trace identities and scenario order for %s',async method=>{
+it.each(['STPA-Textbook','STPA-Scenario','HARA'])('bounded production preparation matches legacy sheets, trace identities and scenario order for %s',async method=>{
  const options={cbaRows:[source(0),source(1)],operationalContexts:contexts,method};
  const legacy=buildCodeArchitectureHazardInput(options);
  const compact=buildCodeArchitectureHazardInput({...options,materialize:false});

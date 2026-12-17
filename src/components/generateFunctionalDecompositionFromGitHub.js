@@ -23,6 +23,8 @@ import { functionalHierarchyIsReady } from '../features/code-architecture-contex
 import { createFunctionalRequestRuntime, createValidatedFunctionalCache } from '../features/code-architecture-context/functionalRequestRuntime';
 import { SHOW_TABLE_REVIEW_COLUMNS } from "./tablePresentation";
 import { ArchitectureWorkspace, ArchitectureDivider, ArchitectureTablePane, useArchitectureColumnWidths, diagramFocusView, architectureHeaderClass, architectureCellClass, architectureLinkClass } from './ArchitectureWorkspace';
+import { architectureScenePage } from './architectureSceneScope';
+import useArchitectureScopeIndices from './useArchitectureScopeIndices';
 import VirtualTableBody from './VirtualTableBody';
 import { buildFunctionalModelRows, processFunctionalModel, appendFunctionalModels, functionalModelIsReady, immutableFunctionalRows } from '../features/code-architecture-context/functionalModel';
 import { functionalWorkRevision } from '../features/code-architecture-context/functionalWorkRevision';
@@ -3909,6 +3911,7 @@ export const FunctionalDecompositionTable = ({
   forceTableOpenKey,
   onRowFocusResolved,
   highlightedRowIndex = null,
+  hazardSourceId,
   hazardSummary = null,
   hazardRunDescriptor,
   onRequestHazardDetails,
@@ -4161,6 +4164,11 @@ const repoName = useMemo(() => {
   }, [rowsWithTraceIds]);
 
   const diagramRows = useMemo(() => immutableFunctionalRows(diagramReferenceRows.filter(row => row.lineage?.status !== "historical")), [diagramReferenceRows]);
+  const scoped = architectureAbstraction !== "functional" && scopeSelection.scope !== null;
+  const scopeIndices = useArchitectureScopeIndices(diagramRows, scoped ? scopeSelection.scope : null);
+  const diagramPage = useMemo(() => scopeIndices ? architectureScenePage(diagramRows, scopeIndices, scopeSelection.page) : null,
+    [diagramRows, scopeIndices, scopeSelection.page]);
+  const scopePending = scoped && !diagramPage;
 
   const hasArchitecture = useMemo(
     () => diagramRows.some((row) => row.architecture?.subsystem || row.architecture?.csci || row.architecture?.csc || row.architecture?.csu),
@@ -4293,7 +4301,16 @@ React.useEffect(() => {
       columnIndex,
     }));
   }, [onCollaboratorSelectionChange, projectId, tableColumns]);
-	  const sourceTableRows = useMemo(() => tableRowsWithTraceIds, [tableRowsWithTraceIds]);
+  const sourceTableRows = useMemo(() => {
+    if (!scoped) return tableRowsWithTraceIds;
+    if (!diagramPage) return [];
+    const pageIds = new Set(diagramPage.rows.map(row => row.traceId));
+    const pageRows = tableRowsWithTraceIds.filter(({row}) => pageIds.has(row.traceId));
+    if (highlightedRowIndex == null || pageRows.some(item => item.sourceIndex === Number(highlightedRowIndex))) return pageRows;
+    // A direct link to an original or historical relationship can target another page.
+    const focused = tableRowsWithTraceIds.find(item => item.sourceIndex === Number(highlightedRowIndex));
+    return focused ? [focused] : pageRows;
+  }, [diagramPage, highlightedRowIndex, scoped, tableRowsWithTraceIds]);
   const getTableFilterCell = React.useCallback((item, columnIndex) => {
     const column = tableColumns[columnIndex];
     return column ? column.getValue(item.row) : "";
@@ -4339,9 +4356,9 @@ React.useEffect(() => {
       view === 'table' ? tableFilterState.filteredRows.length : diagramRows.length) } }));
   React.useEffect(() => {
     if (architectureAbstraction === "functional") return;
-    onExportTableChange?.(rowsWithTraceIds.length && !tableFilterState.filtering && !tableFilterState.filterError ? exportRowsToCsv : null);
+    onExportTableChange?.(rowsWithTraceIds.length && !scopePending && !tableFilterState.filtering && !tableFilterState.filterError ? exportRowsToCsv : null);
     return () => onExportTableChange?.(null);
-  }, [architectureAbstraction, onExportTableChange, rowsWithTraceIds.length, exportRowsToCsv, tableFilterState.filtering, tableFilterState.filterError]);
+  }, [architectureAbstraction, onExportTableChange, rowsWithTraceIds.length, exportRowsToCsv, tableFilterState.filtering, tableFilterState.filterError, scopePending]);
   const focusHandledRef = useRef(onFocusTargetHandled);
   focusHandledRef.current = onFocusTargetHandled;
   const externalFocusRef = useRef(focusTarget);
@@ -4566,6 +4583,7 @@ React.useEffect(() => {
         >
       {architectureAbstraction === "functional" ? (
           <FunctionalArchitectureDiagram
+            hazardSourceId={hazardSourceId}
             hazardSummary={hazardSummary}
             hazardRunDescriptor={hazardRunDescriptor}
             onRequestHazardDetails={onRequestHazardDetails}
@@ -4590,6 +4608,7 @@ React.useEffect(() => {
             abstractionHeader={abstractionHeader}
             scopeSelection={scopeSelection}
             onScopeSelectionChange={onScopeSelectionChange}
+            onReturnAbstraction={setArchitectureAbstraction}
             splitPercent={splitDiagramPercent}
             onSplitPercentChange={setSplitDiagramPercent}
             projectId={projectId}
@@ -4671,10 +4690,12 @@ React.useEffect(() => {
           architectureMode={view === "architecture" || view === "split"}
           scopeSelection={scopeSelection}
           onScopeSelectionChange={onScopeSelectionChange}
+          scopeIndices={scopeIndices}
           architectureAbstraction={architectureAbstraction}
           onNavigateAbstraction={setArchitectureAbstraction}
           colorSystemElements={colorSystemElements}
-          hazardSummary={hazardSummary}
+          hazardSourceId={hazardSourceId}
+            hazardSummary={hazardSummary}
             hazardRunDescriptor={hazardRunDescriptor}
             onRequestHazardDetails={onRequestHazardDetails}
           assuranceArtifacts={assuranceArtifacts}
@@ -4692,9 +4713,9 @@ React.useEffect(() => {
       {view !== "architecture" && architectureAbstraction !== "functional" && (
 
           <ArchitectureTablePane label="Code architecture functional decomposition table" basis={view === "split" ? `${100 - splitDiagramPercent}%` : "100%"} toolbar={<>
-              <span role="status" className="mr-auto text-sm text-slate-600">{tableFilterState.filterError || (tableFilterState.filtering ? "Filtering relationships…" : `${tableFilterState.filteredRows.length.toLocaleString()} of ${sourceTableRows.length.toLocaleString()} rows match filters`)}</span>
+              <span role="status" className="mr-auto text-sm text-slate-600">{tableFilterState.filterError || (scopePending ? "Loading diagram rows…" : tableFilterState.filtering ? "Filtering relationships…" : `${tableFilterState.filteredRows.length.toLocaleString()} of ${sourceTableRows.length.toLocaleString()} rows match filters`)}</span>
               {tableFilterState.activeFilterCount > 0 && <button type="button" className="text-sm text-blue-600" onClick={tableFilterState.clearAllFilters}>Clear filters</button>}
-              {historicalRowCount > 0 && <button type="button" aria-pressed={showArchitectureHistory} onClick={() => setShowArchitectureHistory(value => !value)} className="mr-3 text-sm text-slate-600">{showArchitectureHistory ? "Hide" : "Show"} history ({historicalRowCount})</button>}
+              {!scoped && historicalRowCount > 0 && <button type="button" aria-pressed={showArchitectureHistory} onClick={() => setShowArchitectureHistory(value => !value)} className="mr-3 text-sm text-slate-600">{showArchitectureHistory ? "Hide" : "Show"} history ({historicalRowCount})</button>}
               {navigationNotice && <span role="status" className="text-sm text-amber-800">{navigationNotice}</span>}
               <CopyTableButton label="Copy code architecture functional decomposition table" columns={copyTableColumns} rows={tableFilterState.filteredRows} />
             </>}>
@@ -4844,7 +4865,7 @@ React.useEffect(() => {
                   </tr>
                 )}}
               </VirtualTableBody>
-                {tableFilterState.filteredRows.length === 0 && (
+                {!scopePending && tableFilterState.filteredRows.length === 0 && (
                   <tbody>
                   <tr>
                     <td className="px-3 py-8 text-center text-sm text-slate-500" colSpan={tableColumns.length + (SHOW_TABLE_REVIEW_COLUMNS && reviewItems.length > 0 ? 1 : 0)}>

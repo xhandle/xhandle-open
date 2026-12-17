@@ -111,3 +111,29 @@ test('filtered counts use the full source total and remain visible while viewpor
  remote={...remote,total:10346,queryKey:'cleared'};
  render();expect(host.textContent).toContain('10,346 of 10,346 rows match filters');
 });
+
+test('scenario filters include offscreen findings and preserve other column filters',()=>{
+ remote={...remote,filters:{1:['Keep']},scenarioCounts:[['OS-01',400],['OS-02',1600]]};
+ render({hazardMethod:'STPA-Scenario',summarySheet:[['Scenario ID','Control Action']]});
+ const buttons=host.querySelectorAll('[aria-label="Filter findings by scenario"] button');
+ expect(buttons[2].textContent).toBe('OS-02 · 1600');
+ act(()=>buttons[2].click());
+ expect(remote.setFilter).toHaveBeenCalledWith(0,['OS-02']);
+ act(()=>buttons[0].click());
+ expect(remote.setFilter).toHaveBeenLastCalledWith(0,[]);
+ expect(remote.clearFilters).not.toHaveBeenCalled();
+});
+
+test('paged scenario findings keep the three diagram columns while hiding trace metadata',()=>{
+ const fields=['Trace ID','Function (To)','Control Action','Function (From)','Scenario ID','UCA / SD ID','Safety Significance','Verification'];
+ const values=['functional-relationship:a','Display','Send','Publisher','OS-01','SD-01','Safety — Related','Example verification'];
+ remote={...remote,rowsByIndex:new Map([[0,values]])};
+ const open=jest.fn();
+ render({hazardMethod:'STPA-Scenario',summarySheet:[fields],onOpenArchitectureTarget:open});
+ const target=host.querySelector('#cba-hazard-row-0');
+ expect([...target.cells].map(cell=>cell.dataset.columnIndex)).toEqual(['4','5','6','3','2','1']);
+ expect(target.textContent).not.toContain('Example verification');
+ expect(target.querySelectorAll('button[aria-label*="Functional diagram view"]')).toHaveLength(3);
+ act(()=>target.querySelector('[aria-label="Open Function (To) in the Functional diagram view"]').click());
+ expect(open).toHaveBeenCalledWith(expect.objectContaining({mode:'to',traceId:values[0]}));
+});

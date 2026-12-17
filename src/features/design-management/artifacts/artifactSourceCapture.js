@@ -89,15 +89,27 @@ export function captureSources(config, storage = localStorage, architectureEntri
 // Read external stores before opening an artifact write transaction.
 export async function captureLiveSourcesInline(config, storage = localStorage, options = {}) {
   validateConfig(config); assertOwner(config, storage);
-  const safety = await captureSavedSafetyRequirementSources(hazardRequirementOwners(config), storage, {...options, architectureSources:config.csciScope ? [config.csciScope] : config.architectureSources});
+  const report = options.reportSaveStages ? options.onProgress : undefined;
+  const hazardProgress = report && (progress => report({
+    stage: 'Reading saved hazard analysis',
+    progressLabel: progress.total ? `${progress.completed} of ${progress.total} rows read` : undefined,
+  }));
+  const hazardOptions = { ...options, onProgress: options.reportSaveStages ? hazardProgress : options.onProgress };
+  const diagramOptions = { signal: options.signal, onProgress: report };
+  const hazardOwners = hazardRequirementOwners(config);
+  if (hazardOwners.length) report?.({ stage: 'Reading saved safety evidence' });
+  const safety = await captureSavedSafetyRequirementSources(hazardOwners, storage, {...hazardOptions, architectureSources:config.csciScope ? [config.csciScope] : config.architectureSources});
   if (upstreamRequirementTemplate(config)) {
+    report?.({ stage: 'Reading upstream requirement evidence' });
     const entries = config.programId ? [] : await captureRequirementSources(config);
     const direct = { ...config, sources: [], architectureSources: requirementDiagramSources(config), notes: '', projectNotes: {} };
-    const architecture = direct.architectureSources.length ? await captureArchitectureSources(direct, storage) : [];
+    const architecture = direct.architectureSources.length ? await captureArchitectureSources(direct, storage, diagramOptions) : [];
+    report?.({ stage: 'Checking source evidence' });
     return captureSources(direct, storage, [...entries, ...architecture, ...safety]);
   }
   const architecture = config.templateId === 'safety-requirements'
     ? config.programId ? [] : await captureConsolidatedHazardSources(config)
-    : isSafetyArtifact(config.templateId) ? await captureHazardAnalysisSources(configOwners(config), storage, { ...options, templateId: config.templateId }) : await captureArchitectureSources({ ...config, architectureSources: requirementDiagramSources(config) }, storage);
+    : isSafetyArtifact(config.templateId) ? await captureHazardAnalysisSources(configOwners(config), storage, { ...hazardOptions, templateId: config.templateId }) : await captureArchitectureSources({ ...config, architectureSources: requirementDiagramSources(config) }, storage, diagramOptions);
+  report?.({ stage: 'Checking source evidence' });
   return captureSources(config.templateId === 'safety-requirements' ? { ...config, sources: [], architectureSources: [], notes: '', projectNotes: {} } : config, storage, [...architecture, ...safety]);
 }

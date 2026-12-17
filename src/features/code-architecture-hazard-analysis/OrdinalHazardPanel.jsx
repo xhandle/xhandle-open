@@ -1,8 +1,11 @@
+import ScenarioStpaRecovery from './ScenarioStpaRecovery';
+import ScenarioStpaProgress from './ScenarioStpaProgress';
 import {Settings,Sparkles,X,Download,Trash2,PanelLeftOpen,ChevronsDown,ChevronsUp} from 'lucide-react';
 import FunctionalDiagramWorkspace from '../../components/FunctionalDiagramWorkspace';
 import ProjectTabSideToolbar,{ProjectTabToolbarSection,ProjectTabToolbarField,ProjectTabToolbarButton,ProjectTabToolbarStatus} from '../../components/ProjectTabSideToolbar';
 import {beginArtifactStorageWork} from '../code-architecture-assurance/artifactUtils';
 import useOrdinalHazardFreshness from './useOrdinalHazardFreshness';
+import {CODE_ARCHITECTURE_HAZARD_METHOD_OPTIONS,SCENARIO_STPA} from './codeArchitectureHazardTypes';
 import React,{useEffect,useMemo,useState,useRef} from 'react';
 import CodeArchitectureHazardSummaryTable from './CodeArchitectureHazardSummaryTable';
 import {openBoundedHazardStore} from './boundedHazardStore';
@@ -55,8 +58,9 @@ export default function OrdinalHazardPanel(props){
     {collapsed && <ProjectTabToolbarButton icon={<Settings size={17}/>} label="Show analysis setup" collapsed onClick={()=>props.onToolbarCollapsedChange?.(false)}/>}
     {!collapsed && <fieldset disabled={props.isRunning || props.reviewMode}>{props.analysisScopeControl}</fieldset>}
     <ProjectTabToolbarField label="Method" collapsed={collapsed}>
-     <select className={`${controlClass} w-full`} aria-label="Hazard method" disabled={props.isRunning || props.reviewMode} value={props.method || 'STPA-Textbook'} onChange={e=>props.onMethodChange?.(e.target.value)}><option value="STPA-Textbook">STPA</option><option value="HARA">HARA</option></select>
+     <select className={`${controlClass} w-full`} aria-label="Hazard method" disabled={props.isRunning || props.reviewMode} value={props.method || 'STPA-Textbook'} onChange={e=>props.onMethodChange?.(e.target.value)}>{CODE_ARCHITECTURE_HAZARD_METHOD_OPTIONS.map(({value,label})=><option key={value} value={value}>{label}</option>)}</select>
     </ProjectTabToolbarField>
+    {props.method===SCENARIO_STPA && !collapsed && <p className="text-xs">Scenario-first v6 · Seven guide phrases per control action. Large scenarios use multiple requests with local validation.</p>}
     <ProjectTabToolbarField label="Project scenario" collapsed={collapsed}>
      <select className={`${controlClass} w-full`} aria-label="Operational context" disabled={props.isRunning || props.reviewMode} value={context} onChange={e=>props.onSelectedOperationalContextChange?.(e.target.value)}><option value="all">All contexts</option>{(props.operationalContexts || []).map(item=><option key={item.id} value={item.id}>{item.scenario}</option>)}</select>
     </ProjectTabToolbarField>
@@ -64,8 +68,8 @@ export default function OrdinalHazardPanel(props){
    </ProjectTabToolbarSection>
    <ProjectTabToolbarSection title="Actions" collapsed={collapsed}>
     {!props.reviewMode && <>
-     <ProjectTabToolbarButton icon={<Sparkles size={17}/>} label="Continue hazard analysis" tone="primary" collapsed={collapsed} disabled={props.isRunning || props.analysisBlocked || !props.onRunAnalysis} onClick={()=>props.onRunAnalysis?.(props.method)}/>
-     <ProjectTabToolbarButton icon={<Sparkles size={17}/>} label="Regenerate hazard analysis" collapsed={collapsed} disabled={props.isRunning || props.analysisBlocked || !props.onRunAnalysis} onClick={()=>props.onRunAnalysis?.(props.method,{regenerate:true})}/>
+     <ProjectTabToolbarButton icon={<Sparkles size={17}/>} label={props.method===SCENARIO_STPA?'Run scenario-first STPA':'Continue hazard analysis'} tone="primary" collapsed={collapsed} disabled={props.isRunning || props.analysisBlocked || !props.onRunAnalysis} onClick={()=>props.onRunAnalysis?.(props.method)}/>
+     {props.method!==SCENARIO_STPA && <ProjectTabToolbarButton icon={<Sparkles size={17}/>} label="Regenerate hazard analysis" collapsed={collapsed} disabled={props.isRunning || props.analysisBlocked || !props.onRunAnalysis} onClick={()=>props.onRunAnalysis?.(props.method,{regenerate:true})}/>}
      {props.isRunning && <ProjectTabToolbarButton icon={<X size={17}/>} label="Stop analysis" tone="danger" collapsed={collapsed} disabled={!props.onCancelAnalysis} onClick={props.onCancelAnalysis}/>}
     </>}
     {props.diagram && <ProjectTabToolbarButton icon={<PanelLeftOpen size={17}/>} label={props.splitView?'Table only':'Split view'} collapsed={collapsed} onClick={()=>props.onSplitViewChange?.(!props.splitView)}/>}
@@ -80,8 +84,13 @@ export default function OrdinalHazardPanel(props){
   {!props.analysisBlocked && freshness.checking && <p role="status" className="p-3">Checking saved source freshness…</p>}
   {props.sourceFreshnessUnknown && <p className="p-3">Saved scope results. Freshness against the current architecture has not been checked.</p>}
   {!props.analysisBlocked && !props.sourceFreshnessUnknown && freshness.stale && <p role="alert" className="p-3">Saved results refer to earlier source or context inputs. Generate current assessments before using them downstream. {freshness.error}</p>}
-  {props.isRunning && <p role="status">{props.progress?.message}</p>}
+  {props.isRunning && (props.method === SCENARIO_STPA
+    ? <ScenarioStpaProgress progress={props.progress} />
+    : <p role="status">{props.progress?.message}</p>)}
   {props.progress?.error && <p role="alert">{props.progress.message}</p>}
+  {!props.isRunning && props.method === SCENARIO_STPA && !props.reviewMode &&
+    <ScenarioStpaRecovery projectId={props.csvProjectId} repoId={props.csvRepoId} contextId={props.selectedOperationalContextId}
+      recovery={props.progress?.scenarioRecovery} onRunAnalysis={props.onRunAnalysis} disabled={props.analysisBlocked || !props.onRunAnalysis} />}
   {run.pendingAttempt && <p role="status">An incomplete replacement is saved. Published results remain authoritative.</p>}
   <div className="flex flex-wrap items-center gap-2 p-3">
    <input className={controlClass} aria-label="Search all saved hazard rows" placeholder="Search all saved rows" value={search} onChange={e=>setSearch(e.target.value)}/>

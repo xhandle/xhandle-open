@@ -1,3 +1,5 @@
+import { compactArchBoxSize, stableColorForSystemElement } from './architectureNodeStyle';
+import ArchitectureGroupBox from './GroupBoxNode';
 import { withCsuVisibleHandles } from './csuVisibleHandles';
 import { OrthogonalFunctionEdge as OrthogonalFallbackEdge } from './OrthogonalFunctionEdge';
 import { applyTableContainerDetails, rowsWithDiagramDetails } from './functionalDiagramTableDetails';
@@ -324,7 +326,7 @@ const ELK_DEFAULTS = {
   'elk.edgeRouting': 'ORTHOGONAL',
 };
 
-function toElkGraph({ nodes, edges }) {
+function toElkGraph({ nodes, edges, subsystemEndpoints }) {
   const nodeIds = new Set(nodes.map((node) => node.id));
   const layoutEdges = edges.filter((edge) => (
     nodeIds.has(edge.source) && nodeIds.has(edge.target)
@@ -334,8 +336,9 @@ function toElkGraph({ nodes, edges }) {
     layoutOptions: ELK_DEFAULTS,
     children: nodes.map((n) => ({
       id: n.id,
-      width: THEME.node.w,
-      height: THEME.node.h,
+      ...(subsystemEndpoints
+        ? { ...compactArchBoxSize(n.data.label, 'subsystem'), ...n.data.customSize }
+        : { width: THEME.node.w, height: THEME.node.h }),
     })),
     edges: layoutEdges.map((e) => ({
       id: e.id,
@@ -345,9 +348,9 @@ function toElkGraph({ nodes, edges }) {
   };
 }
 
-async function runElkLayoutOnce({ nodes, edges }) {
+async function runElkLayoutOnce({ nodes, edges, subsystemEndpoints }) {
   if (!nodes.length) return nodes;
-  const graph = toElkGraph({ nodes, edges });
+  const graph = toElkGraph({ nodes, edges, subsystemEndpoints });
   try {
     const laidOut = await elk.layout(graph);
     const posById = new Map(
@@ -921,7 +924,26 @@ const BidirectionalNode = React.memo(({ id, data, selected }) => {
   );
 });
 
+// Standalone subsystem boxes terminate interfaces on the same ports used by
+// the project canvas router. Nested architecture boxes use centered ports.
+const subsystemHandles = [Position.Top, Position.Bottom, Position.Left, Position.Right].flatMap(side => {
+  const horizontal = side === Position.Top || side === Position.Bottom;
+  return (horizontal ? TOP_BOTTOM_PCTS : LEFT_RIGHT_PCTS).flatMap((percent, index) =>
+    ['source', 'target'].map(type => {
+      const id = `${side}-${type}-${index}`;
+      return <Handle key={id} id={id} type={type} position={side}
+        style={{ ...portBase, opacity: 0, [horizontal ? 'left' : 'top']: `${percent}%` }}/>;
+    }));
+});
+
 const GroupBoxNode = React.memo(({ data, selected }) => {
+  if (data.groupKind === 'subsystem') {
+    return <>
+      <ArchitectureGroupBox data={data} handles={subsystemHandles}/>
+      {data.resizable && <NodeResizer isVisible={selected} minWidth={120} minHeight={60}
+        onResizeStart={() => data.onStartElementResize?.()} onResize={(_, size) => data.onResizeElement?.(size)} />}
+    </>;
+  }
   const brandColor = data.brandColor || BRAND.purple;
   return (
     <div
@@ -2162,7 +2184,7 @@ function diagramPersistence(storage) {
   };
 }
 const DiagramBody = forwardRef(function DiagramBody(
-    { rows = [], nodeLabels = null, boundaryNodeIds = null, onUpdateRows: updateRows, storageKey = 'diagram:positions:v1', cleanOnceKey = null, onCleanApplied, fitAfterClean = true, autoCategories = null, hazardSummary = null, hazardRowSourceIndexes = [], riskRegister = [], onOpenHazardRow, onOpenFunctionalRow, onOpenSafetyIssue, onCanvasSelectionChange, storage = window.localStorage, readOnly = false, layoutOnly = false, preserveSnapshotGeometry = false, exclusiveEdgeAggregation = false, onInspectElement },
+    { rows = [], nodeLabels = null, subsystemEndpoints = false, boundaryNodeIds = null, onUpdateRows: updateRows, storageKey = 'diagram:positions:v1', cleanOnceKey = null, onCleanApplied, fitAfterClean = true, autoCategories = null, hazardSummary = null, hazardRowSourceIndexes = [], riskRegister = [], onOpenHazardRow, onOpenFunctionalRow, onOpenSafetyIssue, onCanvasSelectionChange, storage = window.localStorage, readOnly = false, layoutOnly = false, preserveSnapshotGeometry = false, exclusiveEdgeAggregation = false, onInspectElement },
     ref
 ) {
   const onUpdateRows = readOnly || layoutOnly ? undefined : updateRows;
@@ -2330,14 +2352,20 @@ const DiagramBody = forwardRef(function DiagramBody(
   const presentNode = useMemo(() => createPresentationCache((n, key) => {
     const highlighted = Boolean(key & 1);
     const selectedGroup = Boolean(key & 2);
+    const subsystem = subsystemEndpoints && n.type === 'bidirectional';
       const commentCount = commentsForDiagramTarget(comments, 'node', n.id).length;
       return {
         ...n,
+        ...(subsystem ? { type: 'groupBox' } : {}),
         ...(readOnly || layoutOnly ? { draggable: !readOnly, connectable: false, deletable: false } : {}),
         ...(elementSizes[n.id] ? { style: { ...n.style, ...elementSizes[n.id] }, width: elementSizes[n.id].width, height: elementSizes[n.id].height } : {}),
         zIndex: selectedGroup ? 4 : n.zIndex,
         data: {
           ...(n.data || {}),
+          ...(subsystem ? {
+            groupKind: 'subsystem', groupKey: n.id, elementType: 'subsystem',
+            systemElementColor: stableColorForSystemElement(n.data.label),
+          } : {}),
           readOnly,
           resizable: layoutOnly && !readOnly,
           onResizeElement: size => resizeElement(n.id, size),
@@ -2351,9 +2379,9 @@ const DiagramBody = forwardRef(function DiagramBody(
             draft: '',
           }) : null,
         },
-        style: { ...n.style, ...elementSizes[n.id], ...(highlighted ? { filter: 'drop-shadow(0 0 14px rgba(122,55,255,0.8))' } : {}) },
+        style: { ...n.style, ...(subsystem ? compactArchBoxSize(n.data.label, 'subsystem') : {}), ...elementSizes[n.id], ...(highlighted ? { filter: 'drop-shadow(0 0 14px rgba(122,55,255,0.8))' } : {}) },
       };
-  }), [comments, readOnly, layoutOnly, elementSizes, resizeElement, startElementResize]);
+  }), [comments, readOnly, layoutOnly, elementSizes, resizeElement, startElementResize, subsystemEndpoints]);
   const nodesByParent = useMemo(() => indexNodesByParent(nodes), [nodes]);
   const viewNodes = useMemo(() => {
     const active = edges.find(edge => edge.id === highlightedEdgeId);
@@ -4041,8 +4069,9 @@ useEffect(() => {
       }
     }
 
-    const movableNodes = layoutNodes.filter((n) => n.type !== 'groupBox' && !n.parentNode);
-    const elkNodes = movableNodes.length ? await runElkLayoutOnce({ nodes: movableNodes, edges }) : [];
+    // The overview's subsystem boxes are standalone endpoints, not layout containers.
+    const movableNodes = layoutNodes.filter(n => (subsystemEndpoints || n.type !== 'groupBox') && !n.parentNode);
+    const elkNodes = movableNodes.length ? await runElkLayoutOnce({ nodes: movableNodes, edges, subsystemEndpoints }) : [];
     setNodes((nds) => {
       const laidById = new Map(elkNodes.map((n) => [n.id, n.position]));
       return nds.map((n) => {
@@ -4062,7 +4091,7 @@ useEffect(() => {
     );
     setEdges(buildEdgesFromRaw(rawEdges, absolutePositions, edgeAggregationRef.current, edgeRoutingRef.current));
     if (fitAfterClean) setTimeout(() => fitView({ padding: 0.2, duration: initialRender ? 0 : 600, includeHiddenNodes: true }), 0);
-  }, [nodes, getNodes, captureDiagramHistoryCheckpoint, groupBoxes, autoCategories, edges, setNodes, persistSoon, savePositions, storageKey, rows, setEdges, fitAfterClean, saveEdgeAggregationState, saveEdgeRoutingState, saveGroupBoxes, fitView]);
+  }, [subsystemEndpoints, nodes, getNodes, captureDiagramHistoryCheckpoint, groupBoxes, autoCategories, edges, setNodes, persistSoon, savePositions, storageKey, rows, setEdges, fitAfterClean, saveEdgeAggregationState, saveEdgeRoutingState, saveGroupBoxes, fitView]);
 
   const canvasSpawnPosition = useCallback((offset = { x: 96, y: 108 }) => {
     const local = { x: offset.x, y: offset.y };

@@ -1,24 +1,71 @@
-import React,{useMemo} from 'react';
+import React, {useMemo} from 'react';
 import ProjectDiagram from './LiteSummaryDiagramReactFlow';
 
-export default function CsciOverviewDiagram({groups,interfaces,choose,storageKey}) {
-  const model=useMemo(()=>{
-    const ids=new Set(groups.map(group=>group.key));
-    const connections=interfaces.filter(edge=>ids.has(edge.source)&&ids.has(edge.target));
-    const boundary=interfaces.filter(edge=>ids.has(edge.source)!==ids.has(edge.target));
-    const labels=Object.fromEntries(groups.map(group=>[`n:${group.key}`,JSON.parse(group.key)[1]]));
-    const allocation=key=>({subsystem:JSON.parse(key)[0]});
-    const rows=connections.map(edge=>({fromFunction:edge.source,toFunction:edge.target,controlAction:`${edge.count} relationships`,...allocation(edge.source)}));
-    // Include isolated CSCIs without inventing an interface.
-    groups.forEach(group=>rows.push({fromFunction:group.key,toFunction:'',controlAction:'',...allocation(group.key)}));
-    const categories=new Map();
-    groups.forEach(group=>{const parent=JSON.parse(group.key)[0];if(!categories.has(parent)) categories.set(parent,[]);categories.get(parent).push(group.key);});
-    return {boundary,connections,rows,labels,categories:{source:'table-subsystems',categories:[...categories].map(([name,functions])=>({name,functions}))}};
-  },[groups,interfaces,choose]);
+function compact(text, limit) {
+  const value = text.replace(/\s+/g, ' ').trim();
+  return value.length > limit ? value.slice(0, limit - 1).trimEnd() + '…' : value;
+}
+
+function interfaceLabel({examples, count}) {
+  const total = count === 1 ? '1 relationship' : count + ' relationships';
+  if (!examples?.length) return total;
+  if (examples.length === 1) return compact(examples[0], 44) + (count > 1 ? ' ×' + count : '');
+  const combined = examples.join(' · ');
+  return combined.length <= 48 && examples.length === count
+    ? combined
+    : compact(examples[0], 32) + ' +' + (count - 1);
+}
+
+export default function CsciOverviewDiagram({groups, allGroups = groups, interfaces, choose, storageKey}) {
+  const model = useMemo(() => {
+    const visible = new Set(groups.map(group => group.key));
+    const names = new Map();
+    for (const {key} of allGroups) {
+      const name = JSON.parse(key)[1];
+      names.set(name, (names.get(name) || 0) + 1);
+    }
+    const labels = Object.fromEntries(groups.map(({key}) => {
+      const [parent, name] = JSON.parse(key);
+      return ['n:' + key, names.get(name) > 1 ? name + ' · ' + parent : name];
+    }));
+
+    // The overview owns one node per CSCI. Keep the detailed graph intact
+    // for drill-down and give this projection its own saved layout.
+    const rows = [];
+    const isolated = new Set(visible);
+    let boundary = 0;
+    for (const edge of interfaces) {
+      const from = visible.has(edge.source), to = visible.has(edge.target);
+      if (from !== to) boundary++;
+      if (!from || !to || edge.source === edge.target) continue;
+      rows.push({
+        fromFunction: edge.source, toFunction: edge.target,
+        controlAction: interfaceLabel(edge), controlDetails: edge.examples?.join('\n'),
+      });
+      isolated.delete(edge.source);
+      isolated.delete(edge.target);
+    }
+    for (const key of isolated) rows.push({fromFunction: key, toFunction: '', controlAction: ''});
+    return {boundary, rows, labels, visible};
+  }, [groups, allGroups, interfaces]);
   return <>
-    {model.boundary.length>0 && <span className="csci-overview-boundary">{model.boundary.length} interfaces connect to CSCIs on other pages.</span>}
+    {groups.length > 0 && <span className="csci-overview-boundary">
+      {interfaces.length === 0
+        ? 'No interfaces between CSCIs are recorded.'
+        : 'Arrows show exchanges between CSCIs.'}
+      {model.boundary > 0 && ` ${model.boundary} off-page interface${model.boundary === 1 ? '' : 's'}.`}
+      {' Select a CSCI to see its functions.'}
+    </span>}
     <div className="csci-overview-graph" aria-label="CSCI interface diagram">
-      <ProjectDiagram key={groups.map(group=>group.key).join('|')} rows={model.rows} nodeLabels={model.labels} autoCategories={model.categories} storageKey={`${storageKey || 'diagram'}:csci-overview:${groups[0]?.key || 'empty'}`} cleanOnceKey="initial-csci-overview-v1" layoutOnly onInspectElement={element=>{if(element.type==='node' && element.id.startsWith('n:')) choose(element.id.slice(2));}}/>
+      <ProjectDiagram key={JSON.stringify([...model.visible])}
+        rows={model.rows} nodeLabels={model.labels} subsystemEndpoints
+        storageKey={`${storageKey || 'diagram'}:csci-overview:interfaces:${groups[0]?.key || 'empty'}`}
+        cleanOnceKey="initial-csci-overview-v1" layoutOnly
+        onInspectElement={element => {
+          if (element.type !== 'node' || !element.id.startsWith('n:')) return;
+          const key = element.id.slice(2);
+          if (model.visible.has(key)) choose(key);
+        }}/>
     </div>
   </>;
 }

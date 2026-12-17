@@ -368,3 +368,101 @@ it('reorders columns and cells without moving filters to another field, and rest
   expect(host.textContent).toContain('Constraint B');
  }finally{act(()=>root.unmount());host.remove();localStorage.clear();}
 });
+
+it('offers individual diagram records for multiple citations and no link for a boundary assumption',()=>{
+  const Cell=require('./HazardDiagramCell').default;
+  const host=document.createElement('div'), root=createRoot(host), open=jest.fn();
+  const ids=[2,7].map(n=>JSON.stringify(['repo','functional-relationship:'+n]));
+  const fields={'UCA / SD ID':'SD-001','Source Trace IDs':ids.join('; '),'Source Records (Header = 1)':'2; 7'};
+  const render=()=>act(()=>root.render(<Cell header="Control Action" value="Publish" read={name=>fields[name] || ''} onOpenArchitectureTarget={open}/>));
+  try {
+    render();
+    act(()=>host.querySelector('button').click());
+    expect(open).not.toHaveBeenCalled();
+    act(()=>host.querySelectorAll('[role="group"] button')[1].click());
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({traceId:ids[1],type:'edge'}));
+    fields['Source Trace IDs']='';
+    render();
+    expect(host.querySelector('button')).toBeNull();
+  } finally {act(()=>root.unmount());}
+});
+
+it('shows counts for the whole scenario selection and drills down without losing finding identity',()=>{
+  const host=document.createElement('div'), root=createRoot(host);
+  document.body.appendChild(host);
+  const summarySheet=[['Scenario ID','Operational Context ID','UCA / SD ID','Unsafe Control Action','Scenario Scope','Safety Significance'],
+    ['OS-01','a','SD-001','Missing update','A long scenario','Safety — Related'],
+    ['OS-01','a','SD-002','Late update','A long scenario','Safety — Related'],
+    ['OS-02','b','SD-003','Incorrect update','A second scenario','Mission/Reliability']];
+  try {
+    act(()=>root.render(<CodeArchitectureHazardSummaryTable summarySheet={summarySheet} hazardMethod="STPA-Scenario"
+      storageKey="test:findings-by-scenario" showReview={false}/>));
+    const buttons=()=>[...host.querySelectorAll('[aria-label="Filter findings by scenario"] button')];
+    expect(buttons().map(b=>b.textContent)).toEqual(['All','OS-01 · 2','OS-02 · 1']);
+    act(()=>buttons()[2].click());
+    expect(host.querySelector('tbody').textContent).not.toContain('SD-001');
+    const row=host.querySelector('#cba-hazard-row-2');
+    expect(row.textContent).toContain('SD-003');
+    expect(row.textContent).toContain('Mission/Reliability');
+    const labels = host.querySelector('thead').textContent;
+    expect(labels).toContain('Safety Significance');
+    expect(labels.indexOf('Safety Significance')).toBeLessThan(labels.indexOf('Unsafe Control Action'));
+    expect(row.querySelector('.line-clamp-3')).not.toBeNull();
+    act(()=>row.querySelector('[aria-label="Expand finding SD-003"]').click());
+    expect(row.querySelector('.line-clamp-3')).toBeNull();
+    act(()=>buttons()[0].click());
+    expect(host.querySelectorAll('tr[data-hazard-row-index]')).toHaveLength(3);
+  } finally {act(()=>root.unmount());host.remove();}
+});
+
+it('keeps eleven scenario data columns, diagram links, expanded evidence and the complete export sheet', () => {
+  const storageKey = 'test:scenario-columns';
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  let root = createRoot(host);
+  const open = jest.fn(), exportSheet = jest.fn();
+  const sheet = [
+    ['Scenario ID','Operational Scenario','Function (From)','Control Action','Function (To)','Guide Phrase',
+      'UCA / SD ID','Unsafe Control Action','Hazard','Causal Scenario','Software Safety Requirement',
+      'Verification','Trace ID','Safety Significance','Source Evidence','Raw Analysis Row ID'],
+    ['OS-01','Display startup','Publisher','Send update','Display','Too late','SD-01','Update delayed',
+      'Stale display','Queue blocked','Display shall reject stale updates','Check timestamp','functional-relationship:a',
+      'Safety — Related','Example evidence','raw-a'],
+  ];
+  const render = () => root.render(<CodeArchitectureHazardSummaryTable summarySheet={sheet}
+    storageKey={storageKey} hazardMethod="STPA-Scenario" onVisibleSummaryChange={exportSheet}
+    onOpenArchitectureTarget={open}/>);
+  const labels = () => [...host.querySelectorAll('thead button[title^="Filter "]')].map(button=>button.title.slice(7));
+  const expected = ['Scenario ID','Finding ID','Safety Significance','Function (From)','Control Action','Function (To)',
+    'Guide Phrase','Unsafe Control Action','Hazard','Causal Scenario','Derived Safety Constraint'];
+  try {
+    localStorage.setItem(storageKey+':hidden-columns', '[]');
+    act(render);
+    expect(labels()).toEqual(expected);
+    expect(host.querySelectorAll('thead th')).toHaveLength(11);
+    const row = host.querySelector('#cba-hazard-row-0');
+    expect(row.cells[10].textContent).toBe('Display shall reject stale updates');
+    expect(row.querySelectorAll('.scenario-identity')).toHaveLength(3);
+    expect(row.textContent).not.toContain('Example evidence');
+    for (const [i,mode] of ['from','edge','to'].entries()) {
+      act(()=>row.cells[i+3].querySelector('button').click());
+      expect(open).toHaveBeenLastCalledWith(expect.objectContaining({mode, traceId:'functional-relationship:a'}));
+    }
+    act(()=>row.querySelector('[aria-label="Expand finding SD-01"]').click());
+    expect(row.textContent).toContain('Example evidence');
+    expect(row.textContent).toContain('Check timestamp');
+    expect(row.textContent).toContain('Display startup');
+    expect(exportSheet).toHaveBeenLastCalledWith(sheet);
+    act(()=>host.querySelector('button[title="Show or hide table columns"]').click());
+    act(()=>[...host.querySelectorAll('label')].find(label=>label.textContent==='Verification').querySelector('input').click());
+    act(()=>root.unmount());
+    root = createRoot(host);
+    act(render);
+    expect(labels()).toEqual([...expected,'Verification']);
+    expect(exportSheet).toHaveBeenLastCalledWith(sheet);
+  } finally {
+    act(()=>root.unmount());
+    host.remove();
+    for (const suffix of [':hidden-columns',':hidden-columns:scenario-focused-v1',':column-widths']) localStorage.removeItem(storageKey+suffix);
+  }
+});

@@ -71,6 +71,34 @@ test('controlled menu modes show the Functional table and diagram together or se
   expect(host.querySelector('[aria-label="Functional model diagram"]')).not.toBeNull();
 });
 
+test('switching to Table keeps the selected Functional diagram page and its boundary relationships', async () => {
+  const { default: Diagram } = require('./FunctionalArchitectureDiagram');
+  const { adoptProjectFunctionalRows } = require('../features/code-architecture-context/functionalModel');
+  const { ARCHITECTURE_PAGE_ROWS } = require('./architectureSceneScope');
+  const selected = {subsystem: 'Synthetic system', csci: 'Selected'};
+  const other = {subsystem: 'Synthetic system', csci: 'Other'};
+  const row = (index, fromArchitecture, toArchitecture, action) => ({
+    traceId: `synthetic-${index}`, from: `Producer ${index}`, to: `Consumer ${index}`, action,
+    fromArchitecture, toArchitecture, functionalModel: {sourceIndices: [index]},
+  });
+  const rows = adoptProjectFunctionalRows([
+    ...Array.from({length: ARCHITECTURE_PAGE_ROWS}, (_, index) => row(index, selected, selected, 'First page relationship')),
+    row(ARCHITECTURE_PAGE_ROWS, other, selected, 'Incoming relationship'),
+    row(ARCHITECTURE_PAGE_ROWS + 1, other, other, 'Unrelated relationship'),
+  ]);
+  const scopeSelection = {scope: JSON.stringify([selected.subsystem, selected.csci]), page: 1};
+  const render = viewMode => act(async () => root.render(<Diagram rows={rows} ready viewMode={viewMode} scopeSelection={scopeSelection} />));
+  await render('architecture');
+  await render('table');
+  expect(host.textContent).toContain('Diagram page 2 · 1 of 1');
+  expect(host.textContent).toContain('Incoming relationship');
+  expect(host.textContent).not.toContain('First page relationship');
+  expect(host.textContent).not.toContain('Unrelated relationship');
+  await render('split');
+  expect(host.textContent).toContain('Incoming relationship');
+  expect(host.textContent).not.toContain('Unrelated relationship');
+});
+
 
 test('table links focus exact Functional nodes and interactions and split divider resizes', async () => {
   const { default: Diagram } = require('./FunctionalArchitectureDiagram');

@@ -1,3 +1,5 @@
+import {SCENARIO_STPA} from './codeArchitectureHazardTypes';
+import {runScenarioStpa} from './scenarioStpa';
 import {needsBoundedStpa} from './hazardExecutionBudget';
 import {runFastCodeArchitectureHazardAnalysis} from './fastHazardRunner';
 import {isClaudeCodeEnabled} from '../../lib/claudeCodeConnection';
@@ -26,6 +28,7 @@ import {
 
 // Keep the legacy implementation callable for comparison and rollback.
 export async function runCodeArchitectureHazardAnalysis(options = {}) {
+  if (options.method === SCENARIO_STPA) return runScenarioStpa(options);
   const stpa=fastMethod(options.method || 'STPA-Textbook')==='STPA';
   if(stpa && !options.boundedPipeline && await needsBoundedStpa(options))options={...options,boundedPipeline:options.boundedPipeline || {}};
   if(options.boundedPipeline){

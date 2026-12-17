@@ -9,6 +9,8 @@ import React, { forwardRef, useCallback, useEffect, useMemo, useRef, useState } 
 import LiteSummaryDiagramReactFlowGitHub from './LiteSummaryDiagramReactFlowGitHub';
 import CopyTableButton from './CopyTableButton';
 import { buildFunctionalModelRows, functionalModelLabel } from '../features/code-architecture-context/functionalModel';
+import { architectureScenePage } from './architectureSceneScope';
+import useArchitectureScopeIndices from './useArchitectureScopeIndices';
 
 export function FunctionalRelationshipInspector({ selection, rows, onClose, onOpenRow, onOpenCsu }) {
   const [page, setPage] = useState(0);
@@ -79,10 +81,22 @@ export function functionalTableCsv(rows) {
 
 const FunctionalCanvas = React.memo(LiteSummaryDiagramReactFlowGitHub);
 
-export default forwardRef(function FunctionalArchitectureDiagram({ rows, storageKey, repoName, height, abstractionHeader, scopeSelection, onScopeSelectionChange, splitPercent: controlledPercent, onSplitPercentChange, projectId, collaboratorSelection, onCollaboratorSelectionChange,
-  hazardSummary, hazardRunDescriptor, onRequestHazardDetails, assuranceArtifacts, onOpenHazardRow, onOpenAssuranceArtifactRow,
+export default forwardRef(function FunctionalArchitectureDiagram({ rows, storageKey, repoName, height, abstractionHeader, scopeSelection, onScopeSelectionChange, onReturnAbstraction, splitPercent: controlledPercent, onSplitPercentChange, projectId, collaboratorSelection, onCollaboratorSelectionChange,
+  hazardSourceId, hazardSummary, hazardRunDescriptor, onRequestHazardDetails, assuranceArtifacts, onOpenHazardRow, onOpenAssuranceArtifactRow,
   onOpenRow, onOpenCsu, reviewMode, ready, progress, error, onProcess, onCancel, viewMode, onViewModeChange, onExportCsvChange, focusTarget, onFocusTargetHandled }, ref) {
   const modelRows = useMemo(() => buildFunctionalModelRows(rows), [rows]);
+  const [localScopeSelection, setLocalScopeSelection] = useState({scope: null, page: 0});
+  const diagramSelection = scopeSelection || localScopeSelection;
+  const setDiagramSelection = onScopeSelectionChange || setLocalScopeSelection;
+  const scopeIndices = useArchitectureScopeIndices(modelRows, ready ? diagramSelection.scope : null);
+  const scoped = diagramSelection.scope !== null;
+  const diagramPage = useMemo(() => scopeIndices ? architectureScenePage(modelRows, scopeIndices, diagramSelection.page) : null,
+    [modelRows, scopeIndices, diagramSelection.page]);
+  const tableRows = useMemo(() => {
+    if (!scoped) return modelRows;
+    return diagramPage ? diagramPage.indices.map(index => modelRows[index]) : [];
+  }, [modelRows, scoped, diagramPage]);
+  const scopePending = scoped && !diagramPage;
   const hierarchyReady = useMemo(() => functionalHierarchyIsReady(rows), [rows]);
   const diagramRef = useRef(null);
   const workspaceRef = useRef(null);
@@ -107,7 +121,7 @@ export default forwardRef(function FunctionalArchitectureDiagram({ rows, storage
     const column = tableColumns[index];
     return column.getValue ? column.getValue(row) : row[column.key];
   }, [tableColumns]);
-  const filters = useColumnFilters(modelRows, getCell, {scalable: true});
+  const filters = useColumnFilters(tableRows, getCell, {scalable: true});
   const visibleRows = filters.filteredRows;
   const attachDiagram = useCallback(value => {
     diagramRef.current = value;
@@ -178,9 +192,9 @@ export default forwardRef(function FunctionalArchitectureDiagram({ rows, storage
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }, [visibleRows, repoName]);
   useEffect(() => {
-    onExportCsvChange?.(ready && !filters.filtering && !filters.filterError ? exportCsv : null);
+    onExportCsvChange?.(ready && !scopePending && !filters.filtering && !filters.filterError ? exportCsv : null);
     return () => onExportCsvChange?.(null);
-  }, [ready, view, exportCsv, onExportCsvChange, filters.filtering, filters.filterError]);
+  }, [ready, view, exportCsv, onExportCsvChange, filters.filtering, filters.filterError, scopePending]);
   return <div className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col">
     {!ready && <div className="flex flex-wrap items-center gap-3 border-b px-3 py-2 text-sm">
       <p>Process the detailed CSU results into functional responsibilities and meaningful interactions.</p>
@@ -201,10 +215,13 @@ export default forwardRef(function FunctionalArchitectureDiagram({ rows, storage
       key={`functional-v4:${storageKey}:${hierarchyRevision}`}
       ref={attachDiagram}
       rows={modelRows}
-      scopeSelection={scopeSelection}
-      onScopeSelectionChange={onScopeSelectionChange}
+      scopeSelection={diagramSelection}
+      onScopeSelectionChange={setDiagramSelection}
+      onReturnAbstraction={onReturnAbstraction}
+      scopeIndices={scopeIndices}
+      hazardSourceId={hazardSourceId}
       hazardSummary={hazardSummary}
-            hazardRunDescriptor={hazardRunDescriptor}
+      hazardRunDescriptor={hazardRunDescriptor}
       onRequestHazardDetails={onRequestHazardDetails}
       assuranceArtifacts={assuranceArtifacts}
       onOpenHazardRow={onOpenHazardRow}
@@ -223,7 +240,7 @@ export default forwardRef(function FunctionalArchitectureDiagram({ rows, storage
     /></div></div></section>}
     <ArchitectureDivider view={view} scope={storageKey} workspaceRef={workspaceRef} percent={splitPercent} onChange={setSplitPercent} onFit={() => diagramRef.current?.fitViewToDiagram?.()} />
     {view !== 'architecture' && <ArchitectureTablePane label="Functional model table" basis={view === 'split' ? `${100 - splitPercent}%` : '100%'} toolbar={<>
-        <span role="status" className="mr-auto text-sm text-slate-600">{filters.filterError || (filters.filtering ? 'Filtering relationships…' : `${visibleRows.length.toLocaleString()} of ${modelRows.length.toLocaleString()} rows match filters`)}</span>
+        <span role="status" className="mr-auto text-sm text-slate-600">{filters.filterError || (scopePending ? 'Loading diagram rows…' : filters.filtering ? 'Filtering relationships…' : `${diagramPage ? `Diagram page ${diagramPage.page + 1} · ` : ''}${visibleRows.length.toLocaleString()} of ${tableRows.length.toLocaleString()} rows match filters`)}</span>
         {navigationNotice && <span role="status">{navigationNotice}</span>}
         <button className="text-sm text-blue-600" onClick={filters.clearAllFilters}>Clear filters</button>
         <CopyTableButton label="Copy functional model" columns={exportColumns} rows={visibleRows} />
@@ -237,7 +254,7 @@ export default forwardRef(function FunctionalArchitectureDiagram({ rows, storage
           </td>)}
         </tr>}</VirtualTableBody>
       </table>
-      {!visibleRows.length && <p className="p-4 text-slate-500">{filters.filterError || (filters.filtering ? "Filtering relationships…" : "No rows match the selected filters.")}</p>}
+      {!visibleRows.length && !scopePending && <p className="p-4 text-slate-500">{filters.filterError || (filters.filtering ? "Filtering relationships…" : "No rows match the selected filters.")}</p>}
     </ArchitectureTablePane>}
 
     </ArchitectureWorkspace>}
