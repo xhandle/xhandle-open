@@ -1,3 +1,4 @@
+import {compactSchema} from './semanticStpa';
 import {hazardPromptBytes} from './fastHazardBudgets';
 import {scenarioGuides} from './scenarioStpaGuides';
 import {directory} from './scenarioStpaEvidence';
@@ -10,7 +11,7 @@ const partInstruction = 'This is one part of a larger scenario. Use only this pa
 
 // A request carries its own evidence and citation allow-list, but relationship
 // numbers always refer to the original, complete saved source inventory.
-export async function scenarioRequests({data,yieldTask,groups,records,selection,version,instructions,budget,namedLosses,numberedHazards,governed,concise}) {
+export async function scenarioRequests({data,yieldTask,groups,records,selection,version,instructions,budget,namedLosses,numberedHazards,governed,concise,semantic=false,compactDecisions=false,sharedText=false}) {
   const selected = new Set(selection.ids);
   const callers = groups.map(group=>({...group,rows:group.rows.filter(id=>selected.has(id))})).filter(g=>g.rows.length);
   const checklist=governed || concise ? {
@@ -23,14 +24,25 @@ export async function scenarioRequests({data,yieldTask,groups,records,selection,
       (governed ? ' Choose one significance with its basis and one verificationType from the listed options for every finding.' : ''),
   } : null;
   const proposed = data.context.id === UNSPECIFIED_HAZARD_CONTEXT_ID;
-  const render = (part,scenario) => {
-    const prefix = instructions + JSON.stringify(scenarioGenerationSchema(part.ids,version,namedLosses,numberedHazards,governed));
+  const render = (part,scenario,feedback,baseline) => {
+    const schema=scenarioGenerationSchema(part.ids,version,namedLosses,numberedHazards,governed);
+    const referenceRules=sharedText ? 'Optionally put repeated literal text in a top-level shared array of [field key,text] pairs. Only finding c (context), a (allocation) and d (identical constraint) may use {"ref":1} for a matching one-based entry. Never combine distinct constraints. ' : '';
+    const rules=compactDecisions ? 'For each guide decision use a for applicable, r for rationale and f for findings. Group by controller responsibility and observable effect. Reuse exact shared hazard wording and constraints only for equivalent states and losses. Trace feedback loss or stale state through the decision to its effect. Specify an observable pass condition for each test. Preserve distinct modes and mechanisms.\n' : '';
+    const wire=semantic ? compactSchema(schema,compactDecisions,sharedText) : schema;
+    if (baseline) {
+      const finding=wire.$defs.finding;
+      const literal=['u','d','a'];
+      finding.properties.base={type:'integer',minimum:1,maximum:baseline.rows.length};
+      finding.required=finding.required.filter(key=>!literal.includes(key));
+      finding.oneOf=[{required:literal},{required:['base']}];
+    }
+    const prefix = instructions + referenceRules + rules + JSON.stringify(wire);
     const samples = part.details ? directory(part.groups,records,new Set(part.samples)) : part.samples;
     return prefix+'\n'+JSON.stringify({...data,selectionRationale:selection.rationale,
       ...(part.parts>1 ? {partition:partInstruction,part:part.part,parts:part.parts,sharedScenario:scenario} : {}),
       ...(part.details ? {samples} : {sampleRelationshipIds:samples}),format,
       evidence:directory(part.groups,records,new Set(part.ids),part.details),
-      ...(checklist ? {checklist} : {})});
+      ...(checklist ? {checklist:feedback ? {...checklist,responseStyle:feedback} : checklist} : {})});
   };
 
   const makePart = (slice,details=false) => {
@@ -121,6 +133,6 @@ export async function scenarioRequests({data,yieldTask,groups,records,selection,
   return parts.map(part=>({
     selection:{...selection,ids:part.ids,samples:part.samples,details:part.details,
       groupIds:part.groups.map(g=>g.id),part:part.part,parts:part.parts},
-    prompt:scenario=>render(part,scenario),
+    prompt:(scenario,feedback,baseline)=>render(part,scenario,feedback,baseline),
   }));
 }

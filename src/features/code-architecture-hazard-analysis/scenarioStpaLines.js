@@ -31,17 +31,16 @@ const sectionPattern = new RegExp('"('+Object.keys(sections).join('|')+')"\\s*:'
 // Count only complete lines. Never expose the streamed engineering text in activity logs.
 export function createScenarioMeter() {
   const counts = {LOSS:0, HAZARD:0, GROUP:0, FINDING:0};
-  let buffer = '';
+  let buffer = '', json = false;
   let partial = '', label = 'Waiting for model output', size = 0;
   return {
     add(delta) {
-      const previous = label;
       size += delta.length;
       buffer += delta;
-      if (/^\s*(?:```json\s*)?\{/.test(buffer)) {
-        const section = [...buffer.matchAll(sectionPattern)].pop();
-        label = section ? types[sections[section[1]]][0] : types.SCENARIO[0];
-        return previous !== label;
+      // Never flatten and rescan a growing JSON response per network delta.
+      if (json || /^\s*(?:```json\s*)?\{/.test(buffer)) {
+        json=true;
+        return;
       }
       const lines = (partial + delta).split('\n');
       partial = lines.pop();
@@ -54,14 +53,15 @@ export function createScenarioMeter() {
         const expected = isLocalFinding(fields[0].trim()) ? 9 : types[type][1];
         if (Object.hasOwn(counts,type) && (fields.length === expected || combinedFinding(fields))) counts[type]++;
       }
-      return previous !== label;
     },
     snapshot() {
-      if (/^\s*(?:```json\s*)?\{/.test(buffer)) {
+      if (json) {
+        const section = [...buffer.matchAll(sectionPattern)].pop();
+        label = section ? types[sections[section[1]]][0] : types.SCENARIO[0];
         counts.LOSS = (buffer.match(/"id"\s*:\s*"L-\d+"|"code"\s*:\s*"[A-Z_]+"/g)||[]).length;
         counts.HAZARD = (buffer.match(/"systemConstraint"\s*:/g)||[]).length;
         counts.GROUP = (buffer.match(/"controller"\s*:/g)||[]).length;
-        counts.FINDING = (buffer.match(/"unsafeAction"\s*:/g)||[]).length;
+        counts.FINDING = (buffer.match(/"(?:unsafeAction|u)"\s*:/g)||[]).length;
       }
       return {label, detail:size
         ? [countLabel(counts.LOSS,'loss','losses'),countLabel(counts.HAZARD,'hazard'),

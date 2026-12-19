@@ -195,3 +195,27 @@ test('unindexed fallback preserves the displayed table and ignores an obsolete f
  expect(mockPanel.tablePage.layout.indices).toEqual([2]);
  act(()=>mockPanel.tablePage.clearFilters());expect(mockPanel.tablePage.layout).toBe(initial);
 });
+
+test('large saved scenario runs show real viewport rows before the grouping scan completes',async()=>{
+ const saved={...run,hazardMethod:'STPA-Scenario',[PAGED_HAZARD]:{...run[PAGED_HAZARD],generation:'saved'}};
+ const original=requestHazardRows.getMockImplementation();
+ let finish;
+ requestHazardRows.mockImplementation((source,options)=>options.operation==='layout'
+  ?new Promise(resolve=>{finish=()=>resolve(original(source,options));})
+  :original(source,options));
+ await act(async()=>root.render(<PagedHazardPanel latestRun={saved}/>));await flush();
+ expect(mockPanel.tablePage.preferFindings).toBe(true);
+ expect(mockPanel.tablePage.rowsByIndex.get(0)).toEqual(['saved 0']);
+ expect(mockPanel.tablePage.layout.groups[0].key).toBe('saved-order');
+ await act(async()=>finish());await flush();
+ expect(mockPanel.tablePage.layout.groups[0].key).toBe('all');
+ expect(mockPanel.tablePage.rowsByIndex.get(0)).toEqual(['saved 0']);
+});
+
+test('a restricted scenario never flashes unrelated findings during preparation',async()=>{
+ const saved={...run,hazardMethod:'STPA-Scenario',[PAGED_HAZARD]:{...run[PAGED_HAZARD],generation:'saved'}};
+ requestHazardRows.mockImplementation(()=>new Promise(()=>{}));
+ await act(async()=>root.render(<PagedHazardPanel latestRun={saved} selectedOperationalContextId="other"/>));await flush();
+ expect(mockPanel.tablePage.layout).toBeFalsy();
+ expect(mockPanel.tablePage.rowsByIndex.size).toBe(0);
+});

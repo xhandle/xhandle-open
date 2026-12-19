@@ -1,13 +1,14 @@
 import {legacyVisibleAfterOrdinalReset} from './boundedHazardRunAdapter';
 import {assertBoundedHazardsIdle} from './boundedHazardActivity';
 import {isOrdinalHazard,readOrdinalRun,latestOrdinalRun,listOrdinalRuns,deleteOrdinalRuns} from './boundedHazardRunAdapter';
+import {deferAutomaticBackups} from '../../lib/localBackupEvents';
+import {SCENARIO_STPA} from './codeArchitectureHazardTypes';
 import {beginDiagnosticOperation} from '../../lib/diagnosticOperations';
 import {sha256} from 'hash.js';
 import {hazardChunkKey,hazardChunkDigest,validateHazardDescriptor} from './hazardRunChunks';
 import {incompleteHazardSource} from './hazardSourceIntegrity';
 import {PAGED_HAZARD,validateHazardRowIndex} from './hazardRowIndex';
 import { WORKING_SET, compactHazardRun, restoreDeferredHazardFields } from './hazardWorkingSet';
-import {validateHazardTableIndex} from './hazardTableIndex';
 import {deleteWorkingSets} from './hazardWorkingSetCache';
 import { beginHazardLoadDiagnostic } from './hazardLoadDiagnostics';
 import { readHazardTransaction } from './readHazardTransaction';
@@ -222,15 +223,19 @@ export async function getLatestCodeArchitectureHazardRun(filters = {}, options =
       }
       loadedRevisions.set(result,latest.storageRevision);return result;
     }
-    let paths=[];
-    if(useWorkingSet && isChunkedHazardRun(root)){
-      try{paths=validateHazardTableIndex(root.payload).paths;}
-      catch(error){await requireUpgradeableSource(db, root, options);throw Object.assign(new Error('This analysis needs a one-time table storage upgrade before its first fast opening. Original results are unchanged.'),{code:'HAZARD_TABLE_UPGRADE_REQUIRED',runId:root.id});}
-    }
+    let paths=[],result;
     diagnostic.phase(useWorkingSet ? 'read-indexed-table' : 'hydrate-and-verify');
-    let result=latest ? await hydrateHazardRun(db,root,{...options,tableOnly:useWorkingSet,onProgress:progress=>{
-      diagnostic.progress(progress);options.onProgress?.(progress);
-    }}) : memory || null;
+    try {
+      // Take deferred paths from the same verified transaction as the table.
+      result=latest ? await hydrateHazardRun(db,root,{...options,tableOnly:useWorkingSet,
+        onTablePaths:value=>{paths=value;},
+        onProgress:progress=>{diagnostic.progress(progress);options.onProgress?.(progress);}
+      }) : memory || null;
+    } catch(error) {
+      if(!useWorkingSet || error.code!=='HAZARD_TABLE_INDEX_INVALID')throw error;
+      await requireUpgradeableSource(db,root,options);
+      throw Object.assign(new Error('This analysis needs a one-time table storage upgrade before its first fast opening. Original results are unchanged.'),{code:'HAZARD_TABLE_UPGRADE_REQUIRED',runId:root.id});
+    }
     if(useWorkingSet && result && !isChunkedHazardRun(root))result=compactHazardRun(result,paths);
     checkRead(signal);
     diagnostic.phase('revalidate-revision');
@@ -319,12 +324,15 @@ function publishSaveState(run) {
   try { window.dispatchEvent(new CustomEvent('xhandle:hazard-save-state', {detail:{run}})); } catch {}
 }
 const transientSaveError = error => ['AbortError', 'TransactionInactiveError', 'InvalidStateError', 'UnknownError'].includes(error?.name);
-export async function saveCodeArchitectureHazardRun(run, { notify = true, onSaveState = () => {} } = {}) {
+export async function saveCodeArchitectureHazardRun(run, { notify = true, onSaveState = () => {}, beforeChunk, onSaveProgress, signal } = {}) {
   if(isOrdinalHazard(run))throw Error('Paged hazard edits must use the transactional row editor; the complete run is never rewritten.');
   if (cleaningHazardScopes.has(hazardStorageScope(run?.projectId,run?.repoId))) throw new Error('Hazard cleanup is in progress. Retry saving later.');
 
   if(run?.[PAGED_HAZARD])throw new Error('Resolve the saved analysis before editing it. A paged table descriptor cannot be saved.');
   if (!run?.id) throw new Error("Cannot save code architecture hazard analysis without an id.");
+  const checkCanceled = () => {
+    if (signal?.aborted) throw new DOMException('Hazard save canceled.', 'AbortError');
+  };
   const checkAttempt = () => {
     if (!isCurrentHazardSaveAttempt(run)) throw Object.assign(new Error('Hazard save superseded by a newer analysis attempt.'), {name:'AbortError', code:'HAZARD_SAVE_SUPERSEDED'});
   };
@@ -358,8 +366,12 @@ export async function saveCodeArchitectureHazardRun(run, { notify = true, onSave
     checkDeleted();
     const sourceRevision=run[HAZARD_EDIT_REVISION] || run[WORKING_SET]?.revision;
     let persisted;
+    // Keep automatic workspace snapshots out of the staged write. Release on
+    // every exit so pending changes can be backed up after publication or failure.
+    const resumeBackups=run.hazardMethod===SCENARIO_STPA ? deferAutomaticBackups() : null;
     const slow = setTimeout(() => state('slow'), 5000);
     try {
+      checkCanceled();
       const complete=await resolveCodeArchitectureHazardRun(run);
       checkDeleted();
       persisted = {...complete, finalSavePending:false, finalSaveStatus:'saved', saveFailureMessage:''};
@@ -368,10 +380,19 @@ export async function saveCodeArchitectureHazardRun(run, { notify = true, onSave
         try {
           db = await openCodeArchitectureHazardDB();
           checkDeleted();
+          checkCanceled();
           if (db) {
-            staged=await stageHazardRun(db,persisted,checkDeleted);
+            staged=await stageHazardRun(db,persisted,checkDeleted,{
+              signal,
+              beforeChunk,
+              onProgress(progress){
+                diagnostic.progress(progress);
+                try { onSaveProgress?.(progress); } catch {}
+              },
+            });
             checkDeleted();
-            const storageRevision=await publishHazardRun(db,staged,metadata(persisted),checkDeleted,undefined,sourceRevision);
+            checkCanceled();
+            const storageRevision=await publishHazardRun(db,staged,metadata(persisted),checkDeleted,undefined,sourceRevision,signal);
             const saved={...metadata(persisted),storageRevision};
             if(saved?.storageRevision){
               if(run[HAZARD_EDIT_REVISION]) { run[HAZARD_EDIT_REVISION]=saved.storageRevision; persisted[HAZARD_EDIT_REVISION]=saved.storageRevision; }
@@ -388,11 +409,13 @@ export async function saveCodeArchitectureHazardRun(run, { notify = true, onSave
           if (tx) await tx.done.catch(() => {});
           if(isChunkedHazardRun(staged))await removeHazardGeneration(db,staged.payload.generation).catch(()=>{});
           checkDeleted();
+          checkCanceled();
           console.warn('[hazard-final-save]', {event:'failed-attempt', attempt:attempt+1, errorName:error?.name, message:error?.message});
           if (error.code === 'HAZARD_SAVE_DELETED' || !transientSaveError(error) || attempt >= 2) throw error;
           state('retrying', error.message);
           await new Promise(resolve => setTimeout(resolve, [1000, 3000][attempt]));
           checkDeleted();
+          checkCanceled();
           state('saving');
         } finally { db?.close(); }
       }
@@ -405,7 +428,7 @@ export async function saveCodeArchitectureHazardRun(run, { notify = true, onSave
       }
       return run;
     } catch (error) {
-      if(error.code==='HAZARD_REVISION_CONFLICT'){
+      if(signal?.aborted || error.code==='HAZARD_REVISION_CONFLICT'){
         if(current()){
           unsavedRuns.delete(run.id);
           if(notify)emitChanged({storeName:STORE_NAME,projectId:run.projectId,repoId:run.repoId,runId:run.id});
@@ -414,6 +437,7 @@ export async function saveCodeArchitectureHazardRun(run, { notify = true, onSave
       throw error;
     } finally {
       clearTimeout(slow);
+      resumeBackups?.();
     }
   })();
   saveQueues.set(run.id, work);

@@ -1,3 +1,4 @@
+import { ORGANIZATION_CONTEXT_HEADER } from '../lib/organizationPromptPolicy';
 import {isExcludedArchitecturePath,architectureRows as applicationRows} from '../features/code-architecture-context/architectureSourceScope';
 import {preserveExplicitAllocations} from '../features/continuous-assurance/scopedArchitectureAllocations';
 import { sharedRepositoryUnderstanding } from '../features/continuous-assurance/sharedRepositoryUnderstanding';
@@ -26,7 +27,8 @@ import { ArchitectureWorkspace, ArchitectureDivider, ArchitectureTablePane, useA
 import { architectureScenePage } from './architectureSceneScope';
 import useArchitectureScopeIndices from './useArchitectureScopeIndices';
 import VirtualTableBody from './VirtualTableBody';
-import { buildFunctionalModelRows, processFunctionalModel, appendFunctionalModels, functionalModelIsReady, immutableFunctionalRows } from '../features/code-architecture-context/functionalModel';
+import { semanticGenerationEnabled } from '../features/semantic-experiment/generationPolicy';
+import { restoreFunctionalCsvSnapshot, buildFunctionalModelRows, processFunctionalModel, appendFunctionalModels, functionalModelIsReady, immutableFunctionalRows } from '../features/code-architecture-context/functionalModel';
 import { functionalWorkRevision } from '../features/code-architecture-context/functionalWorkRevision';
 import { writeCbaRowsToIndexedDB, readCbaRowsRevision, flushArchitectureWrites } from '../features/code-architecture-assurance/codeArchitectureStorage';
 import { writeAnalysisSourceRecord as idbPut, readAnalysisSourceRecord as idbGet, analysisStorageError } from '../features/code-architecture-context/analysisSourceStorage';
@@ -2009,7 +2011,7 @@ function sleep(ms, signal = null) {
 const standardAnalysisPacer = createAnalysisPacer();
 const isClaudeProvider = provider => /^(claude|anthropic)$/i.test(String(provider || ''));
 
-async function requestOpenAIProxyWithRetry({ prompt, bearer, label, attempts = 3, signal = null, runGuard, maxTokens = FUNCTIONAL_OUTPUT_TOKENS, jsonMode = false, onAttempt, onCapacityStatus }) {
+async function requestOpenAIProxyWithRetry({ prompt, bearer, label, experimentProfileHeader, attempts = 3, signal = null, runGuard, maxTokens = FUNCTIONAL_OUTPUT_TOKENS, jsonMode = false, onAttempt, onCapacityStatus }) {
   const settings = runGuard?.settings || settingsFromAuth(buildAIAuthOpts());
   const adaptive = isClaudeProvider(settings.provider);
   const dispatcher = adaptive ? getClaudeWorkflowDispatcher(settings.provider) : null;
@@ -2020,10 +2022,13 @@ async function requestOpenAIProxyWithRetry({ prompt, bearer, label, attempts = 3
     if (!adaptive) await standardAnalysisPacer(signal);
     const perform = async requestSignal => {
       throwIfAborted(requestSignal); runGuard?.check();
+      runGuard?.beforeRequest?.();
       onAttempt?.({ queueMs: performance.now() - queuedAt });
       const response = await fetch(`${backendURL}/api/chat`, {
         method: "POST",
         ...buildAIAuthOpts({ "Content-Type": "application/json", "x-account-id": ACCOUNT_ID,
+          ...(experimentProfileHeader === undefined ? {} : { [ORGANIZATION_CONTEXT_HEADER]: experimentProfileHeader }),
+          ...(runGuard?.experimentModel ? { 'x-ai-model': settings.model, 'x-ai-effort': settings.effort } : {}),
           ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}) }),
         body: JSON.stringify({ prompt, model: BULK_ANALYSIS_MODEL, temperature: 0.2, max_tokens: maxTokens,
           ...(jsonMode ? { response_format: { type: "json_object" } } : {}),
@@ -2110,6 +2115,31 @@ export async function requestFunctionalFileImpact(prompt,{signal}={}) {
   const {result}=await requestOpenAIProxyJsonWithMetrics({prompt,signal,runGuard,bearer:getLocalAccessToken(),
     label:'Scoped file impact assessment',jsonMode:true,maxTokens:1024,attempts:2});
   return result;
+}
+
+export function createSemanticTransport(beforeRequest, production) {
+  const guard = production?.guard || createRunGuard(() => settingsFromAuth(buildAIAuthOpts()));
+  if (beforeRequest) guard.beforeRequest = beforeRequest;
+  let routine;
+  const send = async (prompt, signal, { kind, route, experimentProfileHeader }) => {
+    guard.check();
+    if (route === 'sonnet' && !routine) {
+      if (!isClaudeProvider(guard.settings.provider)) throw Error('Mixed routing requires Claude.');
+      routine = createRunGuard(() => {
+        guard.check();
+        return { ...guard.settings, model: 'claude-sonnet-5', effort: 'medium' };
+      });
+      routine.experimentModel = true;
+      routine.beforeRequest = beforeRequest;
+    }
+    const runGuard = route === 'sonnet' ? routine : guard;
+    const { result } = await requestOpenAIProxyJsonWithMetrics({
+      prompt, signal, runGuard, experimentProfileHeader, bearer: getLocalAccessToken(),
+      metricsRun: production?.metricsRun, label: (production ? 'Architecture ' : 'Architecture experiment ') + kind, maxTokens: ['capabilities', 'global-review', 'screening','module','hierarchy','critique','repair'].includes(kind) ? 16000 : 6000, jsonMode: true,
+    });
+    return result;
+  };
+  return { guard, send, routes: () => ({ configured: guard.actual, sonnet: routine?.actual }) };
 }
 
 async function processResumableFunctionalModel(rows, { scope, bearer, metricsRun, ...options }) {
@@ -3062,7 +3092,7 @@ export const generateFunctionalDecompositionFromGitHub = async (
       owner,
       repo,
     });
-    const runGuard = createRunGuard(() => settingsFromAuth(buildAIAuthOpts()));
+    const runGuard = (process.env.REACT_APP_SEMANTIC_EXPERIMENT === "true" && opts.experimentGuard) || createRunGuard(() => settingsFromAuth(buildAIAuthOpts()));
     if (metricsRun) {
       analysisRunGuards.set(metricsRun, runGuard);
       analysisRecoveryReporters.set(metricsRun, message => opts?.onProgress?.({ phase: 'recovery', message }));
@@ -3188,18 +3218,44 @@ export const generateFunctionalDecompositionFromGitHub = async (
     });
 
     const bearer = getLocalAccessToken();
-    // Hash a bounded number of verified inputs concurrently; retain only digests.
+    // Resolve the engine once, before any checkpoint or cached work is reused.
+    const semantic = semanticGenerationEnabled(opts, filterFiles);
+    const engine = semantic ? await import('../features/semantic-experiment/production') : null;
+    const profile = engine?.profileExperiment('project',opts.projectId);
+    const engineIdentity = semantic ? {generation:'indexed-semantic-v1',profileRevision:profile.revision} : {};
+    const units = [];
+    let indexedFiles = 0;
     const readSourceFile = (file, signal) => retryAnalysisOperation(requestSignal => sourceProvider
       ? sourceProvider.readText({ path:file.path, signal:requestSignal })
       : fetchGitHubFileSmart({owner,repo,token,ref,path:file.path,sha:file.sha,signal:requestSignal,onProgress:opts.onProgress}),
       {signal,requestHandlesDeadline:!sourceProvider,onRetry:message => opts?.onProgress?.({phase:"fetch",currentFile:file.path,message:`${file.path}: ${message}`})});
     const inputManifest = await mapAnalysisWork(validFiles, async (file, index, signal) => {
       const read = await readSourceFile(file, signal);
+      if (semantic) {
+        throwIfAborted(signal);
+        if (!read.ok || typeof read.content !== 'string') throw Error('Cannot index '+file.path);
+        const sha = read.textDigest || await digestText(read.content);
+        units[index] = engine.inspectUnit(file.path,read.content,sha);
+        await indexSourceFileToIDB({owner,repo,path:file.path,content:read.content,
+          branch:displayBranch,commitSha,...codeSourceProvenance(source)});
+        throwIfAborted(signal);
+        indexedFiles++;
+        opts.onProgress?.({phase:'fetch',completedFiles:indexedFiles,totalFiles:validFiles.length,
+          currentFile:file.path,message:'Indexing source '+indexedFiles+' of '+validFiles.length});
+      }
       return { path: file.path, blobSha: file.sha || null, entryKind: file.entryKind || "file", size: read.size ?? file.size, contentDigest: read.contentDigest || null, textDigest: read.textDigest || await digestText(read.content), decoding: read.decoding || "utf8-fatal-v1", disposition: "selected" };
     }, { concurrency: 4, signal: opts.signal });
+    // Read only matching text-protobuf metadata for referenced channel fields.
+    // Keep these citations separate from the user-selected source manifest.
+    const configs = semantic ? await mapAnalysisWork(engine.supportingConfigs(units,candidates),async (file,index,signal)=>{
+      const read=await readSourceFile(file,signal);
+      if(!read.ok || typeof read.content!=='string')throw Error('Cannot verify channel configuration '+file.path);
+      return engine.inspectUnit(file.path,read.content,read.textDigest||await digestText(read.content));
+    },{concurrency:4,signal:opts.signal}) : [];
+    if(semantic)engineIdentity.configurationInputs=configs.map(({path,sha})=>({path,sha}));
     const inputManifestByPath = new Map(inputManifest.map(entry=>[entry.path,entry]));
     const planSignature = functionalAnalysisPlanSignature(validFiles);
-    const fingerprintInputs = { ...(opts.functionScope ? {functionScope:opts.functionScope} : {}), snapshot: local ? source.snapshotId : commitSha, planSignature, inputManifest: inputManifest.map(({ blobSha, ...entry }) => entry), context: userAnalysisContext, repoContext, settings: runGuard.settings, grounding: FUNCTIONAL_GROUNDING_VERSION, ...(opts.explicitAllocations ? {explicitAllocations:opts.explicitAllocations} : {}), ...(append ? { analysisMode, baseIdentity, integrationVersion: APPEND_INTEGRATION_VERSION } : {}) };
+    const fingerprintInputs = { ...engineIdentity, ...(opts.functionScope ? {functionScope:opts.functionScope} : {}), snapshot: local ? source.snapshotId : commitSha, planSignature, inputManifest: inputManifest.map(({ blobSha, ...entry }) => entry), context: userAnalysisContext, repoContext, settings: runGuard.settings, grounding: FUNCTIONAL_GROUNDING_VERSION, ...(opts.explicitAllocations ? {explicitAllocations:opts.explicitAllocations} : {}), ...(append ? { analysisMode, baseIdentity, integrationVersion: APPEND_INTEGRATION_VERSION } : {}) };
     const fingerprint = await runFingerprint(fingerprintInputs);
     if (opts.priorExtraction && !resume && !append && !local && validFiles.length===1) {
       const saved = await readPublishedArchitectureState(opts.priorExtraction.key, {signal:opts.signal});
@@ -3542,7 +3598,25 @@ Rules:
           await sleep(0);
         }
     };
-    for (let recoveryPass = 0; recoveryPass < FUNCTIONAL_FILE_PASSES; recoveryPass++) {
+    if (semantic) {
+      const {send} = createSemanticTransport(null,{guard:runGuard,metricsRun});
+      const generated = await engine.generateFromUnits(units,{
+        scope:outputStorageKey,revision:fingerprint,settings:runGuard.settings,profile,send,configs,
+        context:systemUnderstanding,signal:opts.signal,onProgress:opts.onProgress,
+        read:key=>idbGet(IDB_STORES.cba,key,{signal:opts.signal}),
+        write:(key,value)=>idbPut(IDB_STORES.cba,key,value),
+      });
+      throwIfAborted(opts.signal);
+      runGuard.check();
+      allTableData=generated.rows;
+      engineIdentity.configurationEvidence=generated.support;
+      for(const file of validFiles){
+        completedPathSet.add(file.path);
+        relationshipLedger[file.path]=generated.ledger[file.path];
+      }
+      completedFiles=validFiles.length;
+      units.length=0;
+    } else for (let recoveryPass = 0; recoveryPass < FUNCTIONAL_FILE_PASSES; recoveryPass++) {
       if (recoveryPass > 0) {
         const retryable = failedFiles.filter(file => file.retryable);
         if (!retryable.length) break;
@@ -3614,8 +3688,8 @@ Rules:
       }
     }
     await persistCheckpoint("classification");
-    allTableData = dedupeEvidenceRows(reconcileSourceProposals(allTableData, pythonModuleIndex));
-    const decompositionRows = scopeFunctionalDecomposition([...allTableData, ...(integrationResult?.rows || [])], relationshipLedger);
+    if (!semantic) allTableData = dedupeEvidenceRows(reconcileSourceProposals(allTableData, pythonModuleIndex));
+    const decompositionRows = semantic ? allTableData : scopeFunctionalDecomposition([...allTableData, ...(integrationResult?.rows || [])], relationshipLedger);
     // The extraction checkpoint is durable. Finalization now owns scoped rows;
     // obsolete checkpoint roots must not keep every extraction representation alive.
     allTableData = [];
@@ -3630,8 +3704,13 @@ Rules:
       currentFile: "",
       message: `Classifying architecture from ${completedFiles} analyzed files...`,
     });
-    const architectureRows = await ensureCodeArchitectureTraceIdsCooperative(await classifyArchitectureRows({
-      rows: decompositionRows,
+    const projected = semantic ? await buildCodeEvidenceForRows({
+      rows:decompositionRows,owner,repo,signal:opts.signal,...codeSourceProvenance(source),
+      onBatch:({completed,total})=>opts.onProgress?.({phase:'evidence',message:'Preparing evidence '+completed+' of '+total}),
+    }) : [];
+    const bridgeRows = semantic ? integrationResult?.rows || [] : decompositionRows;
+    const allocated = bridgeRows.length ? await classifyArchitectureRows({
+      rows: bridgeRows,
       relationshipLedger,
       ...codeSourceProvenance(source),
       owner,
@@ -3641,12 +3720,13 @@ Rules:
       metricsRun,
       signal:opts.signal,
       onProgress:opts.onProgress,
-    }), opts.signal);
+    }) : [];
+    const architectureRows = await ensureCodeArchitectureTraceIdsCooperative([...projected,...allocated],opts.signal);
 
     throwIfAborted(opts.signal);
     runGuard.check();
     const publicationFingerprint = await runFingerprint({ requestFingerprint: fingerprint, effectiveSettings: runGuard.actual });
-    const comparisonFingerprint = await runFingerprint({ files: inputManifest.map(({path,contentDigest,textDigest,decoding})=>({path,contentDigest,textDigest,decoding})), ...(append ? { parentFingerprint: base.run?.fingerprint || baseIdentity } : {}), context: userAnalysisContext, readme: repoContext.readmeText || "", generationSettings: runGuard.settings, effectiveSettings: runGuard.actual });
+    const comparisonFingerprint = await runFingerprint({ ...engineIdentity, files: inputManifest.map(({path,contentDigest,textDigest,decoding})=>({path,contentDigest,textDigest,decoding})), ...(append ? { parentFingerprint: base.run?.fingerprint || baseIdentity } : {}), context: userAnalysisContext, readme: repoContext.readmeText || "", generationSettings: runGuard.settings, effectiveSettings: runGuard.actual });
     updatePublishedProposalCounts(relationshipLedger, architectureRows);
     await flushArchitectureWrites(outputStorageKey);
     // Publication checks the full original record for concurrent writes.
@@ -3663,15 +3743,36 @@ Rules:
         scope: outputStorageKey, bearer, metricsRun, signal: opts.signal,
         onProgress: progress => opts?.onProgress?.({ phase: 'functional', completedFiles, totalFiles: validFiles.length, ...progress }),
       });
-      if (append) {
+      if (semantic) {
+        // Recompute model keys after lineage reconciliation, excluding historical rows.
+        const start=append ? previousRows.length : 0;
+        const incoming=classifiedArchitectureRows.slice(start);
+        const active=incoming.filter(row=>row.lineage?.status!=='historical');
+        const restored=restoreFunctionalCsvSnapshot(active.filter(row=>row.functionalCsvSnapshot));
+        const bridges=active.filter(row=>!row.functionalCsvSnapshot);
+        let ready=restored;
+        if(bridges.length)ready=appendFunctionalModels(restored,await processModel(bridges));
+        if(append && ready)ready=appendFunctionalModels(classifiedArchitectureRows.slice(0,start),ready);
+        if(!ready || !functionalModelIsReady(ready) || !functionalHierarchyIsReady(ready))
+          throw Error('The generated hierarchy could not be verified. Existing results are preserved.');
+        classifiedArchitectureRows=[...ready,...incoming.filter(row=>row.lineage?.status==='historical')];
+      } else if (append) {
         const oldRows = classifiedArchitectureRows.slice(0, previousRows.length);
         const processed = await processModel(classifiedArchitectureRows.slice(previousRows.length));
         classifiedArchitectureRows = appendFunctionalModels(oldRows, processed) || await processModel([...oldRows, ...processed]);
       } else classifiedArchitectureRows = await processModel(classifiedArchitectureRows);
     } catch (error) {
-      if (opts.signal?.aborted || append) throw error;
+      if (opts.signal?.aborted || append || semantic) throw error;
       functionalProcessingError = error.message;
       console.warn('Detailed analysis retained; functional processing did not complete.', error);
+    }
+    if(semantic){
+      // Reconciliation may keep a historical row ID or issue a new one.
+      const publishedIds=new Map(classifiedArchitectureRows.filter(row=>row.lineage?.status!=='historical')
+        .map(row=>[row.canonicalRelationshipId,row.traceId]));
+      for(const file of [...Object.values(relationshipLedger),...Object.values(engineIdentity.configurationEvidence)]){
+        for(const item of file.relationships)item.interactions=item.interactions.map(id=>publishedIds.get(id)).filter(Boolean);
+      }
     }
     const combined = append ? mergeArchitectureManifests(base, inputManifest, relationshipLedger, codeSourceProvenance(source)) : { inputManifest, relationshipLedger };
     const publishedManifest = combined.inputManifest, publishedLedger = combined.relationshipLedger;
@@ -3681,7 +3782,7 @@ Rules:
     const selectablePaths = new Set(candidates.map(file => file.path));
     const selectionManifest = inventory.map(file => ({ path: file.path, entryKind: file.entryKind || "file", size: file.size, disposition: selectedPaths.has(file.path) ? "analyzed" : requestedPaths.has(file.path) ? "skipped-limit" : selectablePaths.has(file.path) ? "not-selected" : "excluded-by-policy-or-entry-kind" })).sort((a,b)=>compareSourcePaths(a.path,b.path));
     const coverage = { ...summarizeCodeAnalysisCoverage(publishedLedger, publishedManifest), ...(combined.legacyCoverageUnknown ? { legacyCoverageUnknown: true } : {}) };
-    const runRecord = { historySessionId:historyObserver?.id, historyStartedAt:historyObserver?.startedAt, coverage, version: 1, analysisVersion: ANALYSIS_VERSION, recoveryPolicy: FUNCTIONAL_RECOVERY_POLICY, generationSettings: runGuard.settings, publishedAt: new Date().toISOString(), sourceFileTypes, selectionManifest, adapterExclusions: sourceProvider?.skipped || [], fingerprint: publicationFingerprint, comparisonFingerprint, inputManifest: publishedManifest, relationshipLedger: publishedLedger,
+    const runRecord = { ...engineIdentity, historySessionId:historyObserver?.id, historyStartedAt:historyObserver?.startedAt, coverage, version: 1, analysisVersion: ANALYSIS_VERSION, recoveryPolicy: FUNCTIONAL_RECOVERY_POLICY, generationSettings: runGuard.settings, publishedAt: new Date().toISOString(), sourceFileTypes, selectionManifest, adapterExclusions: sourceProvider?.skipped || [], fingerprint: publicationFingerprint, comparisonFingerprint, inputManifest: publishedManifest, relationshipLedger: publishedLedger,
       integration: integrationResult ? { ...integrationResult.coverage,
         relationships: integrationResult.rows.map(({from,fromFile,to,toFile,integrationEvidence}) => ({from,fromFile,to,toFile,integrationEvidence})),
         unresolved: integrationState.unresolved, rejected: integrationState.rejected } : null,
@@ -4462,6 +4563,16 @@ React.useEffect(() => {
     viewControlsTarget
   ) : null;
 
+  const fileCoverage = useMemo(() => {
+    if (!diagramRows.length || !diagramRows.every(row => row.functionalCsvSnapshot)) return null;
+    const files = new Set();
+    for (const row of diagramRows) {
+      for (const file of [row.fromFile, row.toFile]) {
+        if (file && !/[,;]/.test(file)) files.add(file);
+      }
+    }
+    return files.size;
+  }, [diagramRows]);
   const abstractionHeader = (
       <div className="code-architecture-abstraction-selector flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2">
         <span className="text-xs font-semibold uppercase text-slate-500">Abstraction</span>
@@ -4481,6 +4592,12 @@ React.useEffect(() => {
             {label}
           </button>
         )})}
+        {architectureAbstraction === "detailed" && fileCoverage !== null && (
+          <span className="text-xs" role="status">
+            {fileCoverage ? `${fileCoverage} source files in project` :
+              "This CSV has no file paths. Import the source-backed project JSON to see files."}
+          </span>
+        )}
         {fullscreen && (
           <button
             type="button"

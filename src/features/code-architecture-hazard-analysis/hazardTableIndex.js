@@ -1,7 +1,6 @@
-import {sha256} from 'hash.js';
+import {hazardJsonKey as checksum} from './hazardJson';
 import {omitHazardField} from './hazardWorkingSet';
 const containers=new Set(['object','array','string','map','set','binary']);
-const checksum=value=>sha256().update(JSON.stringify(value)).digest('hex');
 // Index retained token ranges while serializing or upgrading. Never assemble
 // evidence or results. Traversal memory is proportional to nesting depth.
 export function createHazardTableIndex() {

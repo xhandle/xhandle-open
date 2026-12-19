@@ -1,3 +1,4 @@
+import { registerLocalFolder } from '../features/code-architecture-context/localCodeSource';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { serialize, deserialize } from 'v8';
 import { webcrypto } from 'crypto';
@@ -47,7 +48,10 @@ function provider(prompt){
  }
  return '[]';
 }
+const originalEngine=process.env.REACT_APP_ARCHITECTURE_ENGINE;
 beforeEach(()=>{
+ // Existing fixtures exercise the rollback implementation explicitly.
+ process.env.REACT_APP_ARCHITECTURE_ENGINE='legacy';
  global.indexedDB=new IDBFactory();global.IDBKeyRange=IDBKeyRange;global.structuredClone=v=>deserialize(serialize(v));global.crypto=webcrypto;global.TextEncoder=TextEncoder;global.TextDecoder=TextDecoder;localStorage.clear();
  Object.assign(bodies,originalBodies);for(const key of Object.keys(bodies))if(!Object.hasOwn(originalBodies,key))delete bodies[key];
  prompts=[];providerHook=null;sourceHook=null;
@@ -59,7 +63,10 @@ beforeEach(()=>{
  });
  jest.spyOn(console,'info').mockImplementation(()=>{});jest.spyOn(console,'log').mockImplementation(()=>{});jest.spyOn(console,'warn').mockImplementation(()=>{});jest.spyOn(console,'error').mockImplementation(()=>{});
 });
-afterEach(()=>{Object.assign(global,savedGlobals);jest.restoreAllMocks();jest.clearAllMocks();});
+afterEach(()=>{
+ if(originalEngine===undefined)delete process.env.REACT_APP_ARCHITECTURE_ENGINE;
+ else process.env.REACT_APP_ARCHITECTURE_ENGINE=originalEngine;
+ Object.assign(global,savedGlobals);jest.restoreAllMocks();jest.clearAllMocks();});
 const run=(extensions,extra={})=>generate(jest.fn(),jest.fn(),null,{repoConfig:config,projectId:'append',storageKey:scope,selectedExtensions:extensions,...extra});
 const seed=async()=>{
  const result=await run(['.c']);expect(result.rows.length).toBeGreaterThan(0);expect(functionalModelIsReady(result.rows)).toBe(true);return readPublishedArchitectureState(scope);
@@ -433,4 +440,65 @@ test('function scope extracts only changed bodies while retaining grounded uncha
  expect(extraction).toHaveLength(1);
  const section=extraction[0].split('Source section (JSON data):')[1];
  expect(section).toContain('function changed');expect(section).not.toContain('function independent');expect(section).not.toContain('function uiRun');
+});
+
+test.each(['github','local'])('standard generation on %s publishes the indexed graph, resumes validated requests and never silently falls back',async source=>{
+ const repoConfig=()=>source==='github'?config:registerLocalFolder({sourceId:'graph-fixture',files:files.map(({path})=>({
+   name:path,webkitRelativePath:'fixture/'+path,size:bodies[path].length,text:async()=>bodies[path],
+ }))});
+ const generateStandard=extra=>run(['.c','.js'],{repoConfig:repoConfig(),...extra});
+ delete process.env.REACT_APP_ARCHITECTURE_ENGINE;
+ bodies['ui.js']='function render(){nativeSend(42);}';
+ bodies['native.c']='int nativeSend(int v){return v;}';
+ let fail=true;
+ providerHook=async prompt=>{
+   if(prompt.includes('Append integration input: '))return {result:crossBatchReply(prompt,[])};
+   if(prompt.includes('Group related symbols')){
+     const units=JSON.parse(prompt.split('\n').at(-1));
+     return {result:JSON.stringify({roles:units.map(([id,path])=>[[id],path==='ui.js'||path==='emit.py'?'Display':'Transport',path==='ui.js'?'Render value':'Send '+id,'Process value'])})};
+   }
+   if(prompt.includes('Design cohesive major'))return {result:JSON.stringify({groups:[['Processing',[1,2]]],external:[]})};
+   if(prompt.includes('Classify every call')){
+     const {calls}=JSON.parse(prompt.split('\n').at(-1));
+     return {result:JSON.stringify({decisions:calls.map(([ref,,,,,targets])=>[ref,'A',targets[0],'service','Send value','Forward the sample'])})};
+   }
+   if(prompt.includes('Reconcile these responsibility'))return {result:'{"groups":[["Processing",[1]]]}'};
+   if(prompt.includes('A CSCI is a major'))return {result:fail?'{}':'{"groups":[["Processing",[1]]]}'};
+   if(prompt.includes('Organize behaviors'))return {result:'{"groups":[["Transfer",[1,2]]]}'};
+   if(prompt.includes('critique')||prompt.includes('review'))return {result:'{"findings":[],"explained":[],"fixes":[],"issues":[]}'};
+   return null;
+ };
+ await expect(generateStandard()).rejects.toThrow();
+ expect(prompts.some(p=>p.includes('A CSCI is a major'))).toBe(true);
+ const checkpoint=await readLatestArchitectureCheckpoint(scope);
+ expect(checkpoint).toBeTruthy();
+ fail=false;
+ const result=await generateStandard({resumeCheckpointKey:checkpoint.key});
+ expect(prompts.filter(p=>p.includes('Group related symbols'))).toHaveLength(1);
+ expect(prompts.some(p=>p.includes('File evidence (lookup only)'))).toBe(false);
+ expect(result.metadata.storageSaved).toBe(true);
+ const saved=await readPublishedArchitectureState(scope);
+ expect(saved.rows[0].fromArchitecture.csu).toBe('ui.js');
+ expect(saved.rows[0].relationshipEvidence.spans[0].path).toBe('ui.js');
+ expect(functionalModelIsReady(saved.rows)).toBe(true);
+ expect(buildFunctionalModelRows(saved.rows)[0].from).toBe('Render value');
+ expect(saved.rows.every(row=>row.hazardAnalysisEligibility==='Include')).toBe(true);
+ expect(buildFunctionalModelRows(saved.rows)[0].hazardAnalysisEligibility).toBe('Include');
+ expect(saved.run.relationshipLedger['ui.js'].relationships[0].interactions).toEqual([saved.rows[0].traceId]);
+ fail=true;
+ bodies['ui.js']='function render(){nativeSend(21);}';
+ await expect(generateStandard()).rejects.toThrow();
+ expect((await readPublishedArchitectureState(scope)).rows).toEqual(saved.rows);
+ if(source==='github'){
+   fail=false;
+   bodies['ui.js']='function render(){nativeSend(42);}';
+   bodies['emit.py']='def emit_sample():\n    save_sample()';
+   bodies['save.py']='def save_sample():\n    return 7';
+   listGitHubSnapshot.mockResolvedValue([...files,{path:'emit.py',sha:'p1',size:40},{path:'save.py',sha:'p2',size:40}]);
+   const appended=await run(['.py'],{analysisMode:'append'});
+   expect(appended.rows[0].traceId).toBe(saved.rows[0].traceId);
+   expect(appended.rows[1].fromArchitecture.csu).toBe('emit.py');
+   expect(functionalModelIsReady(appended.rows)).toBe(true);
+ }
+ expect(prompts.some(p=>p.includes('File evidence (lookup only)'))).toBe(false);
 });

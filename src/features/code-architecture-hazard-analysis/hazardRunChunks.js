@@ -14,19 +14,50 @@ export function validateHazardDescriptor(run) {
   if(!p || !/^[a-f0-9]{32}$/.test(p.generation) || !Number.isSafeInteger(p.count) || p.count<1 || !/^[a-f0-9]{64}$/.test(p.digest))throw new Error('Invalid chunked hazard run.');
   return p;
 }
-// Only the current page and original caller-owned run are retained during encoding.
+// Standalone encoders yield to the browser on a timer. Staging instead yields
+// through IndexedDB commits, which also work when background timers are throttled.
 export async function* chunkHazardRun(run,{signal,tokenSource,yieldEveryPages=1}={}) {
   if(!tokenSource && (isChunkedHazardRun(run) || fitsArchiveLine(run,65536))){yield {run};return;}
   const generation=Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');
   let sequence=0,tokens=[],size=0;const hash=sha256(),tableIndex=createHazardTableIndex(),rowIndex=createHazardRowIndex();
-  const page=()=>{
-    const digest=hazardChunkDigest(tokens);hash.update(digest+'\n');tableIndex.page(sequence,digest);
+  // Hash the same UTF-8 JSON as the synchronous reader. Web Crypto runs
+  // outside the renderer's JS thread and no database transaction is open here.
+  const encoder=crypto.subtle?.digest && typeof TextEncoder==='function' ? new TextEncoder() : null;
+  const page=async()=>{
+    let digest;
+    if(encoder){
+      const bytes=encoder.encode(JSON.stringify(tokens));
+      const result=await crypto.subtle.digest('SHA-256',bytes);
+      digest=Array.from(new Uint8Array(result),b=>b.toString(16).padStart(2,'0')).join('');
+    }else digest=hazardChunkDigest(tokens);
+    hash.update(digest+'\n');tableIndex.page(sequence,digest);
     const record={id:hazardChunkKey(generation,sequence),generation,sequence,runId:run.id,projectId:run.projectId,repoId:run.repoId,hazardMethod:run.hazardMethod,architectureSnapshotHash:run.architectureSnapshotHash,tokens,digest};
     sequence++;tokens=[];size=0;return {chunk:record};
   };
-  for await(const token of (tokenSource || streamValue(run))){
-    check(signal);rowIndex.add(token,sequence,tokens.length);tableIndex.add(token,sequence,tokens.length);tokens.push(token);size+=JSON.stringify(token).length;
-    if(size>=16384){yield page();if(sequence%Math.max(1,Math.min(1024,Math.floor(Number(yieldEveryPages))||1))===0)await new Promise(resolve=>setTimeout(resolve,0));}
+  const interval=yieldEveryPages===0?0:Math.max(1,Math.min(1024,Math.floor(Number(yieldEveryPages))||1));
+  const source=tokenSource || streamValue(run);
+  const iterator=source[Symbol.asyncIterator]?.() || source[Symbol.iterator]();
+  let finished=false;
+  try {
+    // streamValue returns a plain result except when reading Blob data. Avoid
+    // scheduling a promise for every scalar, key and delimiter in large tables.
+    while(true){
+      const next=iterator.next();
+      const item=typeof next.then==='function'?await next:next;
+      if(item.done){finished=true;break;}
+      const token=item.value;
+      check(signal);
+      rowIndex.add(token,sequence,tokens.length);
+      tableIndex.add(token,sequence,tokens.length);
+      tokens.push(token);
+      size+=JSON.stringify(token).length;
+      if(size>=16384){
+        yield page();
+        if(interval && sequence%interval===0)await new Promise(resolve=>setTimeout(resolve,0));
+      }
+    }
+  }finally{
+    if(!finished)await iterator.return?.();
   }
   if(tokens.length)yield page();
   const digest=hash.digest('hex');
@@ -57,22 +88,52 @@ async function reclaimHazardGenerations(db,run) {
     await tx.done;
   }catch(error){try{tx.abort();}catch{}await tx.done.catch(()=>{});throw error;}
 }
+// Bound structured clones to 16 normal 16 KiB pages. Never wait for a timer,
+// memory pressure or a token source inside a live IndexedDB transaction.
+const WRITE_PAGES=16;
+async function writePages(db,run,pages) {
+  const {generation,sequence}=pages[0];
+  const tx=db.transaction([HAZARD_CHUNKS,HAZARD_STAGING],'readwrite');
+  tx.done.catch(()=>{});
+  const pending=[tx.done];
+  try {
+    const leases=tx.objectStore(HAZARD_STAGING),store=tx.objectStore(HAZARD_CHUNKS);
+    if(sequence && !await leases.get(generation))throw new Error('Hazard save staging expired. Retry saving.');
+    const {id:runId,projectId,repoId,hazardMethod,architectureSnapshotHash}=run;
+    pending.push(leases.put({id:generation,runId,projectId,repoId,hazardMethod,architectureSnapshotHash,touched:Date.now()}));
+    for(const page of pages)pending.push(store.put(page));
+    await Promise.all(pending);
+  }catch(error){
+    // A synchronous put failure also aborts requests that were already queued.
+    try{tx.abort();}catch{}
+    await Promise.allSettled(pending);
+    throw error;
+  }
+}
 export async function stageHazardRun(db,run,assertCurrent=()=>{},options={}) {
   let staged,generation;
+  const pages=[];
+  const flush=async()=>{
+    check(options.signal);
+    assertCurrent();
+    await writePages(db,run,pages);
+    const completed=pages[pages.length-1].sequence+1;
+    pages.length=0;
+    options.onProgress?.({completed,total:0});
+    check(options.signal);
+    assertCurrent();
+  };
   try{
-    for await(const entry of chunkHazardRun(run,options)){
+    for await(const entry of chunkHazardRun(run,{...options,yieldEveryPages:0})){
       assertCurrent();
       if(entry.chunk){
+        if(options.beforeChunk)await options.beforeChunk();
         if(!generation){await reclaimHazardGenerations(db,run);generation=entry.chunk.generation;}
-        const tx=db.transaction([HAZARD_CHUNKS,HAZARD_STAGING],'readwrite');tx.done.catch(()=>{});
-        try {
-          const leases=tx.objectStore(HAZARD_STAGING),lease=await leases.get(generation);
-          if(entry.chunk.sequence>0 && !lease)throw new Error('Hazard save staging expired. Retry saving.');
-          await leases.put({id:generation,runId:run.id,projectId:run.projectId,repoId:run.repoId,hazardMethod:run.hazardMethod,architectureSnapshotHash:run.architectureSnapshotHash,touched:Date.now()});
-          await tx.objectStore(HAZARD_CHUNKS).put(entry.chunk);await tx.done;options.onProgress?.({completed:entry.chunk.sequence+1,total:0});
-        }catch(error){try{tx.abort();}catch{}await tx.done.catch(()=>{});throw error;}
+        pages.push(entry.chunk);
+        if(pages.length===WRITE_PAGES)await flush();
       }else staged=entry.run;
     }
+    if(pages.length)await flush();
     return staged;
   }catch(error){if(generation)await removeHazardGeneration(db,generation).catch(()=>{});throw error;}
 }
@@ -115,7 +176,7 @@ export async function publishHazardRun(db,run,metadata,assertCurrent=()=>{},expe
   }catch(error){try{tx.abort();}catch{}await tx.done.catch(()=>{});throw error;}
   finally{signal?.removeEventListener('abort',abort);}
 }
-export async function hydrateHazardRun(db,run,{signal,onProgress,assemblerFactory=createValueAssembler,tableOnly=false}={}) {
+export async function hydrateHazardRun(db,run,{signal,onProgress,assemblerFactory=createValueAssembler,tableOnly=false,onTablePaths}={}) {
   check(signal);
   if(!isChunkedHazardRun(run))return run;
   // Re-read the root and all its pages within one readonly snapshot. A replacing
@@ -129,7 +190,11 @@ export async function hydrateHazardRun(db,run,{signal,onProgress,assemblerFactor
     if(!isChunkedHazardRun(run)){await tx.done;return run;}
     const p=validateHazardDescriptor(run),assembler=assemblerFactory(),hash=sha256();
     if(tableOnly){
-      const index=validateHazardTableIndex(p),store=tx.objectStore(HAZARD_CHUNKS);
+      let index;
+      try { index=validateHazardTableIndex(p); }
+      catch (error) { throw Object.assign(error,{code:'HAZARD_TABLE_INDEX_INVALID'}); }
+      onTablePaths?.(index.paths);
+      const store=tx.objectStore(HAZARD_CHUNKS);
       for(let start=0;start<index.pages.length;start+=16){
         check(signal);
         const selected=index.pages.slice(start,start+16);

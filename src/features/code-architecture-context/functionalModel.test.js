@@ -1,5 +1,5 @@
 import { processFunctionalModel } from './testSupport/functionalHierarchyFixture';
-import { functionalModelIsReady, buildFunctionalModelRows } from './functionalModel';
+import { functionalModelIsReady, buildFunctionalModelRows, restoreFunctionalCsvSnapshot } from './functionalModel';
 import { prepareCodeArchitectureHazardInput, buildCodeArchitectureHazardInput, isCodeArchitectureHazardAnalysisStale, normalizeCodeArchitectureHazardRun } from '../code-architecture-hazard-analysis/codeArchitectureHazardUtils';
 jest.mock('../code-architecture-assurance/EngineeringArtifactTable', () => () => null);
 const input = [
@@ -571,4 +571,26 @@ test('architecture exclusions preserve completed functional models through save 
   expect(functionalModelIsReady(architectureRows(stale))).toBe(false);
   const partial = complete.map((row,index)=>index===1?{...row,functionalAbstraction:undefined}:row);
   expect(functionalModelIsReady(architectureRows(partial))).toBe(false);
+});
+
+test('all generated functional exchanges enter assessment while imports and analyst decisions stay intact',()=>{
+ const evidence={kind:'semantic-interaction',supported:true,spans:[{path:'unit.py',lines:[2,2],trace:'ref-1'}]};
+ const snapshot={version:1,kind:'service',sourceTraceIds:['ref-1'],sourceRowRefs:['1']};
+ const project=changes=>buildFunctionalModelRows(restoreFunctionalCsvSnapshot([{
+   from:'Produce',to:'Consume',action:'Send reading',traceId:'item',functionalCsvSnapshot:snapshot,
+   hazardAnalysisEligibility:'Needs Review',hazardAnalysisEligibilitySource:'screening-deferred',
+   relationshipEvidence:evidence,...changes,
+ }]))[0];
+ expect(project({})).toMatchObject({hazardAnalysisEligibility:'Include',hazardAnalysisEligibilitySource:'functional-semantic-assessment'});
+ for(const changes of [
+   {relationshipEvidence:{...evidence,supported:false}},
+   {relationshipEvidence:{...evidence,spans:[]}},
+ ])expect(project(changes).hazardAnalysisEligibility).toBe('Include');
+ for(const changes of [
+   {relationshipEvidence:undefined},
+   {hazardAnalysisEligibilitySource:'analyst-override'},
+   {hazardAnalysisEligibilitySource:'functional-csv-import'},
+ ])expect(project(changes).hazardAnalysisEligibility).toBe('Needs Review');
+ expect(project({hazardAnalysisEligibility:'Exclude',hazardAnalysisEligibilitySource:'analyst-override'}).hazardAnalysisEligibility).toBe('Exclude');
+ expect(project({functionalCsvSnapshot:{...snapshot,kind:'internal'}}).hazardAnalysisEligibility).toBe('Exclude');
 });

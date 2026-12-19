@@ -32,6 +32,8 @@ if (typeof window !== "undefined" && typeof window.ResizeObserver === "function"
 
 if (process.env.REACT_APP_XHANDLE_REVIEW_MODE === "true") {
   require("./review-entry");
+} else if (process.env.REACT_APP_SEMANTIC_EXPERIMENT === 'true') {
+  require('./features/semantic-experiment/entry');
 } else {
   const App = require("./App").default;
   const reportWebVitals = require("./reportWebVitals").default;

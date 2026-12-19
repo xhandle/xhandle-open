@@ -1,3 +1,4 @@
+import {sheetReadOptions} from './hazardSheetProjection';
 import HazardDiagramCell from './HazardDiagramCell';
 import React, {useEffect, useMemo, useState} from 'react';
 import {resolveCodeArchitectureHazardRun} from './codeArchitectureHazardStore';
@@ -150,7 +151,7 @@ export default function ScenarioLineItems({run,contextId,onExport,onOpenArchitec
   useEffect(()=>{
     if (direct) return;
     const controller = new AbortController();
-    resolveCodeArchitectureHazardRun(run,{signal:controller.signal}).then(full=>{
+    resolveCodeArchitectureHazardRun(run,{...sheetReadOptions(run),signal:controller.signal}).then(full=>{
       if (!controller.signal.aborted) setLoaded({run,sheets:full.generatedSheets});
     }).catch(error=>{
       if (!controller.signal.aborted) setLoaded({run,error:error.message});

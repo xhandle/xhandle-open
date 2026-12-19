@@ -14,6 +14,8 @@ export function summarizeCodeAnalysisCoverage(ledger = {}, inputManifest = []) {
     if (file.parseErrors?.length) summary.parseErrorFiles++;
     summary.unresolvedTargets += file.unresolvedTargets || 0;
   }
-  summary.limitation = 'Syntax inventory is available for Python only. Other languages use model extraction; call completeness is unverified. Empty model output does not establish absence of calls. Syntax evidence does not prove runtime dispatch or reachability.';
+  summary.limitation = Object.values(ledger).some(file=>file?.indexed)
+    ? 'Syntax and lexical candidates are filtered for architecture review. Source evidence does not prove runtime delivery, dispatch or completeness.'
+    : 'Syntax inventory is available for Python only. Other languages use model extraction; call completeness is unverified. Empty model output does not establish absence of calls. Syntax evidence does not prove runtime dispatch or reachability.';
   return summary;
 }

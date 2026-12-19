@@ -1,3 +1,4 @@
+import {expandSemantic} from './semanticStpa';
 import {inspectCitations} from './scenarioStpaCitations';
 import {contractPlan} from './scenarioStpaContract';
 import {parseScenarioLines} from './scenarioStpaLines';
@@ -52,10 +53,10 @@ function findingHazards(value, hazards, where, lineNumber) {
   return refs;
 }
 
-// The opening delimiter uniquely determines the closing character. Never
-// insert, delete or move a token, or touch a quoted string. The corrected
+// Use opening delimiters to check closing characters. Never touch quoted
+// strings or invent truncated content. The corrected
 // text must still pass JSON.parse and the complete engineering contract.
-function parseDraft(text,corrections) {
+function parseDraft(text,corrections,semantic) {
   try { return JSON.parse(text); }
   catch (error) {
     if (!corrections) throw error;
@@ -70,6 +71,15 @@ function parseDraft(text,corrections) {
       if (quoted) continue;
       if (c==='{' || c==='[') stack.push(c==='{' ? '}' : ']');
       if (c==='}' || c===']') {
+        // Semantic responses occasionally duplicate the action's closing
+        // brace just before the next controller. Only accept a single such
+        // repair at the top-level action array if the rest parses verbatim.
+        if (semantic && c==='}' && stack.join('')==='}]' && text[i-1]==='}' &&
+            /^\s*,\s*\{\s*"controller"\s*:/.test(text.slice(i+1)) && !corrections.length) {
+          const parsed=JSON.parse(text.slice(0,i)+text.slice(i+1));
+          corrections.push({offset:i,from:c,to:''});
+          return parsed;
+        }
         const expected=stack.pop();
         if (!expected) throw error;
         if (expected!==c) {
@@ -86,14 +96,15 @@ function parseDraft(text,corrections) {
 
 // Keep engineering text as inert data. A finding can cite any indexed record,
 // including mechanism-specific evidence outside its group's general anchors.
-export function parseScenarioRecords(response, records, version = 6, governed = false) {
+export function parseScenarioRecords(response, records, version = 6, governed = false, semantic = false) {
   const phrases = guidesFor(version);
   const text = response.trim().replace(/^```(?:json|text|plaintext)?\s*/i,'').replace(/\s*```$/,'');
-  let plan;
+  let plan,links;
   if (text.startsWith('{')) {
     const corrections = version===6 && governed ? [] : null;
-    try { plan = parseDraft(text,corrections); }
-    catch { throw new Error('Scenario-first STPA returned incomplete or malformed JSON. No draft saved.'); }
+    try { plan = parseDraft(text,corrections,semantic); }
+    catch { throw Object.assign(new Error('Scenario-first STPA returned incomplete or malformed JSON. No draft saved.'),{malformedScenario:true}); }
+    if (semantic) ({expanded:plan,links}=expandSemantic(plan));
     if (version === 6 || typeof plan.scenario === 'object' || 'controlActions' in plan || 'records' in plan) plan = contractPlan(plan,version,governed);
     else check(!('contract' in plan), 'Invalid legacy response');
     if (corrections?.length) plan.delimiterCorrections=corrections;
@@ -194,5 +205,5 @@ export function parseScenarioRecords(response, records, version = 6, governed = 
   }
   check(findings.length, 'No findings returned for this scenario');
   check(findings.some(({finding}) => finding.refs.length), 'Only assumed findings returned');
-  return {plan, losses, hazards, groups, findings};
+  return {plan, losses, hazards, groups, findings,...(semantic?{links}:{})};
 }

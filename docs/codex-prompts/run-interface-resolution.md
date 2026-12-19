@@ -1,0 +1,7 @@
+# Experiment 8 · Resolve operational interfaces
+
+Run a source-backed refinement on the same local mixed-language benchmark. Check the complete source manifest and reuse the previous validated call ledger as a frozen baseline. Report incremental time separately from an end-to-end estimate. Keep the earlier result and production behavior intact.
+
+Index launch XML, YAML parameters, explicit remaps, middleware declarations, polling inputs, callback and service registration. Follow the supplied entry launch, preserve conditions and avoid connecting unrelated deployment variants. Require evidence for both ends and compatibility before promoting a handoff. Preserve unknown peers, ambiguous bindings and non-operational support calls in the audit. Recover omitted local operations and distinct repeated call contexts. Consolidate only equivalent exchanges, retaining citations.
+
+Run fresh Claude Opus High in Electron for the global capability catalog, disputed calls and independent critique. Use the organization default for design and review, suppress redundant context in classification. Reuse exact validated prompts, defer hazard assessment, preserve the 21-column CSV and verify import. Compare both prior views, the same source checkpoints, unique endpoint pairs and unresolved evidence. Measure generic middleware links before and after, including any moved out of the diagram. Never count an explanation as a proven connection. Use synthetic fixtures in public files and ignored storage for local inputs and results.

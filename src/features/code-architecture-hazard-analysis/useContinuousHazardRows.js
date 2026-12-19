@@ -1,3 +1,4 @@
+import {firstFindings,prefersFindings} from './hazardFirstPage';
 import {useEffect,useRef,useState} from 'react';
 import requestHazardRows from './requestHazardRows';
 import {PAGED_HAZARD} from './hazardRowIndex';
@@ -27,7 +28,7 @@ function createLoader(scope,run,partial,notify){
  let bytes=0,clock=0,sequence=0,retired=false,error=null,budgetRank=Infinity;
  let snapshot={scope,rowsByIndex:EMPTY_ROWS,loading:false,error:null,cacheStats:emptyStats};
  const budgetError=new Error('These unusually large rows exceed the interactive memory limit. Narrow the table filters or export the matching rows.');
- const publish=(changed=false)=>{
+ const publish=(changed=false,initial=false)=>{
   if(retired)return;
   const loading=requests.size>0;
   const visibleError=error || (!loading && budgetRank<Infinity
@@ -37,7 +38,7 @@ function createLoader(scope,run,partial,notify){
    && snapshot.cacheStats.bytes===bytes)return;
   snapshot={scope,rowsByIndex:changed?new Map([...cache].map(([index,entry])=>[index,entry.row])):snapshot.rowsByIndex,
    loading,error:visibleError,cacheStats:{rows:cache.size,bytes,pending:requests.size,maxRows:HAZARD_ROW_CACHE_LIMIT,maxBytes:HAZARD_ROW_CACHE_BYTES}};
-  notify(snapshot);
+  if(!initial)notify(snapshot);
  };
  const prune=()=>{
   if(cache.size<=HAZARD_ROW_CACHE_LIMIT && bytes<=HAZARD_ROW_CACHE_BYTES)return false;
@@ -54,6 +55,16 @@ function createLoader(scope,run,partial,notify){
   }
   return true;
  };
+ const seed=!partial && firstFindings(run);
+ if(seed){
+  seed.rows.forEach((row,index)=>{
+   const size=rowBytes(row,seed.rowBytes[index]);
+   if(bytes+size>HAZARD_ROW_CACHE_BYTES)return;
+   cache.set(index,{row,bytes:size,used:++clock});
+   bytes+=size;
+  });
+  publish(true,true);
+ }
  const pump=(changed=false)=>{
   if(retired)return;
   const pending=new Set([...requests.values()].flatMap(request=>request.indices));
@@ -90,10 +101,13 @@ function createLoader(scope,run,partial,notify){
     pump();
    });
   };
-  while(requests.size<MAX_REQUESTS){
+  // Cold deep links may have no project preview. Prioritize visible rows
+  // before launching the larger overscan requests.
+  const first=!partial && prefersFindings(run) && !cache.size && !failed.size;
+  while(requests.size<(first?1:MAX_REQUESTS)){
    const indices=nextIndices();
    if(!indices.length)break;
-   launch(indices);
+   launch(first?indices.slice(0,12):indices);
   }
   publish(changed);
  };

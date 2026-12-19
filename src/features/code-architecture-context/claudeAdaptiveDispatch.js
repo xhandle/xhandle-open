@@ -13,10 +13,10 @@ export function claudeRetryAfterMs(value, now = Date.now()) {
 // network request/deadline yet. Token costs are estimates; provider headers and
 // bounded 429 recovery remain authoritative. Start cautiously when no headers
 // exist, then increase concurrency only after successful responses.
-export function createAdaptiveClaudeDispatcher({ maxConcurrency = 6, now = () => Date.now(),
+export function createAdaptiveClaudeDispatcher({ maxConcurrency = 6, initialConcurrency = 1, scenarioCeiling = maxConcurrency, now = () => Date.now(),
   setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
   const queue = [], active = new Set(), budgets = new Map();
-  let capacity = 1, successes = 0, failures = 0, pausedUntil = 0, timer = null, notice = '';
+  let capacity = Math.max(1,Math.min(maxConcurrency,Math.floor(initialConcurrency)||1)), successes = 0, failures = 0, pausedUntil = 0, timer = null, notice = '';
   const wake = () => { if (timer !== null) clearTimer(timer); timer = null; pump(); };
   const later = ms => { if (timer !== null) clearTimer(timer); timer = setTimer(wake, Math.min(60000, Math.max(1, ms))); };
   const notify = (job, message) => {
@@ -58,7 +58,7 @@ export function createAdaptiveClaudeDispatcher({ maxConcurrency = 6, now = () =>
       if (!spendCap) pausedUntil = Math.max(pausedUntil, time + Math.max(retryAfter, Math.min(30000, 1000 * 2 ** Math.min(failures++, 5))));
     } else if (response.ok) {
       failures = 0;
-      if (++successes >= capacity) { capacity = Math.min(maxConcurrency, capacity + 1); successes = 0; }
+      if (++successes >= capacity) { capacity = Math.min(Math.max(maxConcurrency, job.ceiling), capacity + 1); successes = 0; }
     }
   }
   function start(job) {
@@ -79,6 +79,9 @@ export function createAdaptiveClaudeDispatcher({ maxConcurrency = 6, now = () =>
     if (pausedUntil > time) { notify(queue[0], `Waiting for Claude capacity; retrying in ${Math.ceil((pausedUntil - time) / 1000)}s.`); later(pausedUntil - time); return; }
     while (queue.length && active.size < capacity) {
       const job = queue[0];
+      // Extra slots belong only to opted-in STPA parts. Share the same
+      // queue, cooldown and token reservations with other workflows.
+      if (active.size >= job.ceiling) return;
       let delay = 0;
       for (const [kind, budget] of budgets) {
         if (budget.resetAt <= time) { budget.remaining = budget.limit; budget.resetAt = time + 60000; budget.epoch++; }
@@ -92,10 +95,11 @@ export function createAdaptiveClaudeDispatcher({ maxConcurrency = 6, now = () =>
       start(job);
     }
   }
-  const run = ({ prompt = '', maxTokens = 7000, signal, onStatus }, operation) => {
+  const run = ({ prompt = '', maxTokens = 7000, signal, onStatus, scenarioConcurrency }, operation) => {
     checkWorkAbort(signal);
     return new Promise((resolve, reject) => {
-      const job = { operation, resolve, reject, signal, onStatus, inputTokens: Math.ceil(prompt.length / 3) + 1024,
+      const ceiling=scenarioConcurrency===8 ? scenarioCeiling : maxConcurrency;
+      const job = { ceiling, operation, resolve, reject, signal, onStatus, inputTokens: Math.ceil(prompt.length / 3) + 1024,
         outputTokens: Math.max(1, Number(maxTokens) || 7000), reservations: new Map() };
       job.abort = () => { const index = queue.indexOf(job); if (index >= 0) queue.splice(index, 1); reject(signal.reason || Object.assign(new Error('Analysis cancelled.'), { name: 'AbortError' })); pump(); };
       signal?.addEventListener('abort', job.abort, { once: true }); queue.push(job); pump();

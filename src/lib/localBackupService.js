@@ -312,12 +312,14 @@ async function readJsonFile(file) {
   return validateSnapshot(parsed);
 }
 
-async function writeBackupToDirectory(handle, localEntries, checkCurrent) {
+async function writeBackupToDirectory(handle, localEntries, checkCurrent, automatic) {
   const createdAt=new Date().toISOString();
   const stampedName=`${TIMESTAMP_PREFIX}${makeTimestampTag(createdAt)}.json`;
   const writers=[];
   try {
-    for(const name of [stampedName,LATEST_BACKUP_FILE]) {
+    // The latest file is replaced only on close. Manual saves also retain a dated snapshot.
+    const names=automatic ? [LATEST_BACKUP_FILE] : [stampedName,LATEST_BACKUP_FILE];
+    for(const name of names) {
       const file=await handle.getFileHandle(name,{create:true});
       writers.push(await file.createWritable());
     }
@@ -566,7 +568,8 @@ export function backupNow(options = {}) {
     if (activeBackupMode !== mode && !automatic) return Promise.reject(new Error("A backup is already running. Wait for it to finish before starting another backup."));
     return activeBackup;
   }
-  activeBackupMode = mode;
+  // A latest-only save cannot fulfill a concurrent request for a dated copy.
+  activeBackupMode = automatic && mode==="folder" ? "automatic-folder" : mode;
   let completed = false;
   activeBackup = Promise.resolve().then(() => performBackup(options)).then(result => { completed = !!result; return result; }).finally(() => {
     activeBackup = null;
@@ -634,7 +637,7 @@ async function performBackup(options = {}) {
       return summary;
     }
 
-    snapshot=await writeBackupToDirectory(handle, localEntries, checkCurrent);
+    snapshot=await writeBackupToDirectory(handle, localEntries, checkCurrent, automatic);
     const summary=summarizeSnapshot(snapshot);
     dirtySinceLastBackup = dirtyRevision !== revision;
     updateState({

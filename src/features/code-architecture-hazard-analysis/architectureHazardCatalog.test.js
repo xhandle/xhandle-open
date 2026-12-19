@@ -173,7 +173,7 @@ test('cold Functional selection never reads unrelated evidence and warm selectio
   const first=await readFirstArchitectureHazardSource([scope],{selectedKeys:keys('Selected')});
   expect(first.rows).toEqual(buildFunctionalModelRows(rows).filter(row=>row.fromArchitecture.csci==='Selected'||row.toArchitecture.csci==='Selected'));
   expect(reads.some(key=>unrelated.has(key))).toBe(false);
-  expect(writes.filter(key=>key.includes(':hazard-projection:v4:')&&!key.includes(':$part:'))).toHaveLength(2);
+  expect(writes.filter(key=>key.includes(':hazard-projection:v5:')&&!key.includes(':$part:'))).toHaveLength(2);
   reads.length=0;writes.length=0;
   const warm=await readFirstArchitectureHazardSource([scope],{selectedKeys:keys('Selected')});
   expect(warm.rows).toEqual(first.rows);expect(writes).toEqual([]);

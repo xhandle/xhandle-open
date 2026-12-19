@@ -1,3 +1,5 @@
+import {prefersFindings} from './hazardFirstPage';
+import {streamHazardSummary} from './streamHazardSummary';
 import {findPreparedHazardOptions,filterPreparedHazardLayout} from './hazardFilterOptions';
 import {createHazardReviewRowIndex} from './hazardReviewRowIndex';
 import {createHazardRowNormalizer} from '../project-hazard-analysis/classificationResolutionStatus';
@@ -65,9 +67,18 @@ export default function PagedHazardPanel(props){
  // Keys include immutable source, context and search identity.
  // eslint-disable-next-line react-hooks/exhaustive-deps
  },[queryKey,baseKey,baseLayout,localLayout]);
- const activeLayout=localLayout || (resolvedBase===baseKey?layout:null);
+ // Read the viewport in saved order while the worker builds the full outline.
+ const preferFindings=prefersFindings(run);
+ const initialLayout=useMemo(()=>{
+  if(!preferFindings || partial || selectedOperationalContextId!=='all' || search || Object.keys(filters).length)return null;
+  const indices=Array.from({length:descriptor.total},(_,i)=>i);
+  return {headers:createHazardRowNormalizer(descriptor.headers).headers,indices,total:indices.length,
+   groups:[{key:'saved-order',label:'Findings',rowCount:indices.length,rowIndices:indices}]};
+ },[preferFindings,partial,selectedOperationalContextId,search,filters,descriptor.total,descriptor.headers]);
+ const resolvedLayout=localLayout || (resolvedBase===baseKey?layout:null);
+ const activeLayout=resolvedLayout || initialLayout;
  const filterPending=!localLayout && resolvedQuery!==queryKey;
- const displayQueryKey=localLayout?queryKey:resolvedQuery;
+ const displayQueryKey=localLayout || !resolvedLayout?queryKey:resolvedQuery;
  const indices=activeLayout?.indices;
  useEffect(()=>{
   const cache=props.preparationCache;
@@ -115,6 +126,16 @@ export default function PagedHazardPanel(props){
  };
  const visit=async(callback,signal)=>{
   if(filterPending || !activeLayout)throw Error('Wait for the current filter to finish.');
+  if(!partial && descriptor.generation && descriptor.kind!=='ordinal' && !descriptor.records){
+   const normalizer=createHazardRowNormalizer(descriptor.headers);
+   const {headers}=normalizer;
+   for await(const page of streamHazardSummary(run,{indices,signal})){
+    const rows=page.rows.map((row,i)=>fillNotApplicableHazardCells(headers,
+     normalizer.normalizeRow(row,indices?.[page.offset+i] ?? page.offset+i)));
+    await callback({headers,rows});
+   }
+   return;
+  }
   let position=0;
   do{const result=await requestHazardRows(run,{partial,offset:position,indices,signal});await callback(result);position=result.nextOffset;if(position>=result.total)break;}while(true);
  };
@@ -145,14 +166,14 @@ export default function PagedHazardPanel(props){
    <input aria-label="Search all saved hazard rows" placeholder="Search all saved rows" value={search} onChange={event=>setSearch(event.target.value)} className="rounded border px-2 py-1" />
    {activeLayout && <span>{activeLayout.total.toLocaleString()} of {(partial?descriptor.partialCount:descriptor.total).toLocaleString()} rows match filters</span>}
   </div>
-  {activeLayout && filterPending && busy && <div role="status">Updating filters…</div>}
+  {activeLayout && filterPending && busy && <div role="status">{!resolvedLayout && initialLayout?'Preparing groups and filters…':'Updating filters…'}</div>}
   {message && <div role="status">{message}</div>}
   {(error || rowCache.error) && <div role="alert">{error || rowCache.error?.message || String(rowCache.error)} <button onClick={()=>{if(props.preparationCache)props.preparationCache.current=null;props.restoration?.retry();if(error)setAttempt(n=>n+1);else rowCache.retry();}}>Retry rows</button></div>}
   {descriptor.pending && <div><p>An incomplete attempt is saved ({descriptor.partialCount} rows). Continue analysis retries unresolved work.</p><HazardFailureDetails run={run} attempt={descriptor.partialMetadata} partial /><button onClick={()=>{setPartial(value=>!value);setFilters({});setSearch('');}}>{partial?'View published results':'Inspect validated partial results'}</button></div>}
   {partial && <p>Viewing the incomplete attempt. Export CSV includes its matching rows. Published results remain unchanged.</p>}
  </div>;
  const loadState={status:activeLayout?'ready':error?'failed':'preparing',progress:layoutProgress};
- const tablePage={...page,scenarioCounts:baseLayout?.scenarioCounts,continuous:true,queryKey:displayQueryKey,layout:activeLayout,loadState,rowError:rowCache.error,rowsByIndex:rowCache.rowsByIndex,requestRows,cacheStats:rowCache.cacheStats,loading:busy||rowCache.loading,partial,hasCsvUndo:!partial && descriptor.details?.includes('csvImportPreviousSummary'),loadUndo:()=>perform(async signal=>(await requestHazardRows(run,{operation:'detail',field:'csvImportPreviousSummary',signal})).value),filters,options,optionsLoading,optionsError,optionsTruncated,optionsRequest,optionsSourceKey,getPreparedOptions,setFilter,requestOptions,cancelOptions,clearFilters:()=>{setFilters({});setSearch('');},copy,exportCsv,loadSummary,controls,unfilteredTotal:partial?descriptor.partialCount:descriptor.total};
+ const tablePage={...page,preferFindings,scenarioCounts:baseLayout?.scenarioCounts,continuous:true,queryKey:displayQueryKey,layout:activeLayout,loadState,rowError:rowCache.error,rowsByIndex:rowCache.rowsByIndex,requestRows,cacheStats:rowCache.cacheStats,loading:busy||rowCache.loading,partial,hasCsvUndo:!partial && descriptor.details?.includes('csvImportPreviousSummary'),loadUndo:()=>perform(async signal=>(await requestHazardRows(run,{operation:'detail',field:'csvImportPreviousSummary',signal})).value),filters,options,optionsLoading,optionsError,optionsTruncated,optionsRequest,optionsSourceKey,getPreparedOptions,setFilter,requestOptions,cancelOptions,clearFilters:()=>{setFilters({});setSearch('');},copy,exportCsv,loadSummary,controls,unfilteredTotal:partial?descriptor.partialCount:descriptor.total};
  // A viewport fill is not a new editable summary revision (e.g. during CSV validation).
  const summarySheet=useMemo(()=>[activeLayout?.headers || descriptor.headers], [activeLayout?.headers,descriptor.headers]);
  const functionalReady=useMemo(()=>functionalModelIsReady(cbaRows),[cbaRows]);

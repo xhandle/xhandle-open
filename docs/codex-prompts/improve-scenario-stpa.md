@@ -1,0 +1,9 @@
+# Improve scenario-first STPA throughput and engineering quality
+
+Run this task in the shared application repository. Preserve unrelated edits. Use synthetic examples and an isolated Electron preview. Keep native code, local results and workspace data out of tracked source. Do not send live provider requests or change release feeds.
+
+1. Measure the existing request pool and recovery behavior. Keep independent parts moving after isolated malformed replies. Bound automatic regeneration to one per failed part and a small disclosed run budget. Retain valid work and manual recovery. Honor cancellation, provider pressure and transport failures.
+2. Restore concurrency gradually after pressure clears. Keep the tested ceiling until higher capacity is demonstrated. Save validated parts incrementally for interrupted runs. Require a matching scope, plan, provider, prompt and evidence before reuse. Revalidate locally and publish only a complete ordered report.
+3. Reduce repeated model output. Reuse shared definitions, preserve the full evidence inventory and distinguish direct citations from assumptions. Encourage controller-level actions, consistent hazards, concrete feedback mechanisms and testable constraints. Keep every guide decision and source link auditable.
+4. Compare clean and recovered synthetic results, provider call counts, concurrency, coverage and report structure. Test failures, retry exhaustion, stale data, cancellation and persistence. Build the cumulative renderer and validate the workflow in an isolated Electron preview.
+5. Report measured results and limits. Treat four to five hours after recovery improvements, two to three hours with workload tuning, 60–90 minutes with semantic optimization and under 15 minutes for small reruns as hypotheses requiring representative live benchmarks. Never infer speed or engineering quality from synthetic latency alone.

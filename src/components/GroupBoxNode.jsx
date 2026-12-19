@@ -131,6 +131,12 @@ export default function GroupBoxNode({ data, handles }) {
           boxShadow: '0 1px 2px rgba(0,0,0,0.05)',
           pointerEvents: data?.resizable ? 'auto' : 'none',
           cursor: data?.resizable ? 'grab' : undefined,
+          ...(data?.overviewEndpoint ? {
+            inset: 0, display: 'grid', placeItems: 'center', textAlign: 'center',
+            padding: '8px 16px', fontSize: 22, fontWeight: 650, whiteSpace: 'normal',
+            overflowWrap: 'anywhere', overflow: 'hidden', color: 'var(--text)',
+            background: 'transparent', border: 'none', boxShadow: 'none',
+          } : {}),
           ...(detailCanvas ? {
             top: 0, left: 0, right: 0, padding: '5px 8px',
             border: 'none', borderRadius: '8px 8px 0 0', boxShadow: 'none',

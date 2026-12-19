@@ -244,7 +244,8 @@ for (let attempt = 1; attempt <= 5; attempt++) {
   };
   const result = await (dispatcher
     ? dispatcher({ prompt: fullContext + '\n' + prompt, maxTokens: requestOptions.maxTokens || 7000,
-      signal: requestOptions.signal, onStatus: requestOptions.onCapacityStatus }, perform)
+      signal: requestOptions.signal, onStatus: requestOptions.onCapacityStatus,
+      scenarioConcurrency:requestOptions.workflow==='hazard-scenario-stpa-v6' ? requestOptions.scenarioConcurrency : undefined }, perform)
     : perform());
   response = result.response;
   json = result.payload;

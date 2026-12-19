@@ -93,3 +93,20 @@ test('reports quota waiting separately from a backend connectivity outage', asyn
   jest.advanceTimersByTime(2000);await flush();await next;
   expect(onStatus).toHaveBeenCalledWith('Claude capacity available; continuing analysis…');
 });
+
+test('only opted-in STPA work can use the two additional slots',async()=>{
+  const run=createAdaptiveClaudeDispatcher({scenarioCeiling:8});
+  const burst=async options=>{
+    let active=0,peak=0;
+    const jobs=Array.from({length:48},()=>run(options,async()=>{
+      peak=Math.max(peak,++active);
+      await Promise.resolve();
+      active--;
+      return response();
+    }));
+    await Promise.all(jobs);
+    return peak;
+  };
+  expect(await burst({scenarioConcurrency:8})).toBe(8);
+  expect(await burst({})).toBe(6);
+});

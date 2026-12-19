@@ -1,3 +1,4 @@
+import {PAGED_HAZARD} from './hazardRowIndex';
 import React,{act} from 'react';
 import {createRoot} from 'react-dom/client';
 import useSavedHazardSelection,{selectionFromHazardRun} from './useSavedHazardSelection';
@@ -5,7 +6,7 @@ jest.mock('./codeArchitectureHazardStore',()=>({getLatestCodeArchitectureHazardR
 global.IS_REACT_ACT_ENVIRONMENT=true;
 beforeEach(()=>localStorage.clear());
 const run={analysisScope:{mode:'selected',csciKeys:['source-a/control','source-b/planning']},selectedOperationalContextId:'scenario-one'};
-function mount(readRun){let value;const root=createRoot(document.createElement('div'));function Probe({id}){value=useSavedHazardSelection(id,{readRun});return null;}return {render:async(id)=>{await act(async()=>root.render(<Probe id={id}/>));},get:()=>value,close:()=>act(()=>root.unmount())};}
+function mount(readRun,prepareFirstPage){let value;const root=createRoot(document.createElement('div'));function Probe({id}){value=useSavedHazardSelection(id,{readRun,prepareFirstPage});return null;}return {render:async(id)=>{await act(async()=>root.render(<Probe id={id}/>));},get:()=>value,close:()=>act(()=>root.unmount())};}
 test('restores existing partial run selections using a paged read and prefers its pending attempt',async()=>{
  const read=jest.fn(async()=>({analysisScope:{mode:'entire'},pendingAttempt:run})),probe=mount(read);
  try{await probe.render('a');expect(probe.get().ready).toBe(true);expect(probe.get().selection).toEqual({version:1,mode:'selected',selected:run.analysisScope.csciKeys,contextId:'scenario-one'});expect(read.mock.calls[0][1]).toMatchObject({paged:true});}finally{probe.close();}
@@ -55,4 +56,22 @@ test('diagnostics distinguish absent selections, missing saved keys, and restora
   expect(recordDiagnostic.mock.calls.some(([event])=>event.error?.[0]?.code==='HAZARD_SELECTION_READ_FAILED')).toBe(true);
   expect(JSON.stringify(recordDiagnostic.mock.calls)).not.toContain('synthetic-private');
  }finally{probe.close();delete window.xhandleDesktop;}
+});
+
+test('early access waits for the saved viewport and cannot transfer across projects',async()=>{
+ let finish;
+ const saved={...run,[PAGED_HAZARD]:{generation:'source'}};
+ const prepare=jest.fn(()=>new Promise(resolve=>{finish=resolve;}));
+ const probe=mount(async({projectId})=>projectId==='one'?saved:null,prepare);
+ try {
+  await probe.render('one');
+  expect(probe.get().ready).toBe(true);
+  expect(probe.get().firstPageReady).toBe(false);
+  await act(async()=>finish(true));
+  expect(probe.get().firstPageReady).toBe(true);
+  await probe.render('two');
+  expect(prepare.mock.calls[0][1].aborted).toBe(true);
+  expect(probe.get().firstPageReady).toBe(false);
+  expect(probe.get().preview).toBeNull();
+ } finally {probe.close();}
 });

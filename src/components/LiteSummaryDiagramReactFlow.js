@@ -1,3 +1,4 @@
+import { arrangeCsciNodes, routeCsciEdges } from './csciLayout';
 import { compactArchBoxSize, stableColorForSystemElement } from './architectureNodeStyle';
 import ArchitectureGroupBox from './GroupBoxNode';
 import { withCsuVisibleHandles } from './csuVisibleHandles';
@@ -2363,7 +2364,7 @@ const DiagramBody = forwardRef(function DiagramBody(
         data: {
           ...(n.data || {}),
           ...(subsystem ? {
-            groupKind: 'subsystem', groupKey: n.id, elementType: 'subsystem',
+            groupKind: 'subsystem', groupKey: n.id, elementType: 'subsystem', overviewEndpoint: true,
             systemElementColor: stableColorForSystemElement(n.data.label),
           } : {}),
           readOnly,
@@ -2422,8 +2423,18 @@ const DiagramBody = forwardRef(function DiagramBody(
           markerEnd: paintedMarker(markerEnd),
         };
   }), [comments, readOnly, layoutOnly]);
-  const viewEdges = useMemo(() => edges.map(edge => presentEdge(edge, edge.id === highlightedEdgeId)),
-    [edges, highlightedEdgeId, presentEdge]);
+  const [hoveredInterface, setHoveredInterface] = useState(null);
+  const denseOverview = subsystemEndpoints && edges.length > 5;
+  const activeInterface = denseOverview && edges.find(e => e.id === (hoveredInterface || highlightedEdgeId));
+  const overviewRoutes = useMemo(() => subsystemEndpoints ? routeCsciEdges(viewNodes, edges) : edges,
+    [subsystemEndpoints, viewNodes, edges]);
+  const viewEdges = useMemo(() => overviewRoutes.map(edge => {
+    const active = edge.id === (activeInterface?.id || highlightedEdgeId);
+    const rendered = presentEdge(edge,active);
+    if (!denseOverview) return rendered;
+    return {...rendered, label: undefined, ariaLabel: edge.label,
+      style:{...rendered.style,...(activeInterface && !active ? {opacity:0.17} : {})}};
+  }), [overviewRoutes, highlightedEdgeId, presentEdge, activeInterface, denseOverview]);
 
   // Preserve every connected endpoint; expose all other ports on hover/focus/selection.
   const largeFunctionalCanvas = viewNodes.length >= 250 || viewEdges.length >= 500;
@@ -4071,7 +4082,9 @@ useEffect(() => {
 
     // The overview's subsystem boxes are standalone endpoints, not layout containers.
     const movableNodes = layoutNodes.filter(n => (subsystemEndpoints || n.type !== 'groupBox') && !n.parentNode);
-    const elkNodes = movableNodes.length ? await runElkLayoutOnce({ nodes: movableNodes, edges, subsystemEndpoints }) : [];
+    const elkNodes = subsystemEndpoints
+      ? arrangeCsciNodes(movableNodes, edges, flowCanvasHostRef.current?.getBoundingClientRect())
+      : await runElkLayoutOnce({ nodes: movableNodes, edges, subsystemEndpoints });
     setNodes((nds) => {
       const laidById = new Map(elkNodes.map((n) => [n.id, n.position]));
       return nds.map((n) => {
@@ -5723,7 +5736,15 @@ const nextFunctionalNodes = sortedNodeIds.map((id, index) => {
             overflow: 'hidden',
           }}
         >
+        {activeInterface && <div role="status" style={{position:'absolute', top:8, left:'50%', transform:'translateX(-50%)',
+          zIndex:10, maxWidth:'92%', padding:'6px 12px', background:'var(--card)', color:'var(--text)',
+          border:'1px solid var(--link)', borderRadius:8, fontSize:13, pointerEvents:'none'}}>
+          <strong>{nodeLabels?.[activeInterface.source]} {activeInterface.data?.bidirectionalAggregated ? '↔' : '→'} {nodeLabels?.[activeInterface.target]}</strong>
+          <div>{activeInterface.label}</div>
+        </div>}
         <ReactFlow
+          onEdgeMouseEnter={denseOverview ? (_,edge) => setHoveredInterface(edge.id) : undefined}
+          onEdgeMouseLeave={denseOverview ? () => setHoveredInterface(null) : undefined}
           onDragOver={(readOnly || layoutOnly) ? undefined : onToolbarDragOver}
           onDrop={(readOnly || layoutOnly) ? undefined : onToolbarDrop}
           style={{ visibility: initialLayoutReady ? 'visible' : 'hidden' }}

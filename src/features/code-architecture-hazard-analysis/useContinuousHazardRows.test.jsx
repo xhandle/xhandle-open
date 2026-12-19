@@ -1,3 +1,4 @@
+import {prepareFirstFindings,firstFindings} from './hazardFirstPage';
 import React,{act} from 'react';
 import {createRoot} from 'react-dom/client';
 import useContinuousHazardRows,{HAZARD_ROW_CACHE_BYTES,HAZARD_ROW_CACHE_LIMIT} from './useContinuousHazardRows';
@@ -133,4 +134,27 @@ test('filter changes reuse cached absolute rows but saved revisions invalidate t
  await render({run:{...run,[PAGED_HAZARD]:{...run[PAGED_HAZARD],revision:'new'}}});await settle();
  expect(model.rowsByIndex).not.toBe(snapshot);
  expect(requestHazardRows.mock.calls.length).toBeGreaterThan(calls);
+});
+
+test('prepared findings belong to the verified descriptor and expire on project exit',async()=>{
+ const saved={...run,hazardMethod:'STPA-Scenario'};
+ const controller=new AbortController();
+ requestHazardRows.mockResolvedValueOnce(page({indices:range(0,12)},12,100));
+ await prepareFirstFindings(saved,controller.signal);
+ expect(requestHazardRows.mock.calls[0][1].limit).toBe(12);
+ await render({run:saved,requestedRowIndices:range(0,6)});
+ expect(model.rowsByIndex.get(0)).toEqual(['ID-0','Hazard 0']);
+ expect(requestHazardRows).toHaveBeenCalledTimes(1);
+ await render({run:{...saved,[PAGED_HAZARD]:{...saved[PAGED_HAZARD],revision:'changed'}},requestedRowIndices:[]});
+ expect(model.rowsByIndex.size).toBe(0);
+ controller.abort();
+ expect(firstFindings(saved)).toBeUndefined();
+});
+
+test('cold large scenarios prioritize the first viewport before overscan',async()=>{
+ const saved={...run,hazardMethod:'STPA-Scenario'};
+ await render({run:saved,requestedRowIndices:range(0,120),requiredRowIndices:[11,12]});
+ await settle();
+ expect(requestHazardRows.mock.calls[0][1].indices).toEqual([11,12,...range(0,10)]);
+ expect(model.rowsByIndex.size).toBe(120);
 });

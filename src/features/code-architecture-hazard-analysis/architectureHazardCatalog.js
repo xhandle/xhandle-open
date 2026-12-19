@@ -142,7 +142,7 @@ export async function readArchitectureHazardSelection(db,store,record,catalog,se
     const projected=[];
     for(const entry of [...unique.values()].sort((a,b)=>a.ordinal-b.ordinal)){
       check(signal);
-      const key=`${catalog.scope}:hazard-projection:v4:${revision(record)}:${entry.ordinal}`;
+      const key=`${catalog.scope}:hazard-projection:v5:${revision(record)}:${entry.ordinal}`;
       let prepared=await readRecord(db,store,key,{signal});
       if(prepared?.root!==record.root || prepared?.ordinal!==entry.ordinal || !isChunkedRecord(prepared?.descriptor)){
         // Validate only the selected group and its complete supporting closure.

@@ -1,3 +1,4 @@
+import {PAGED_HAZARD} from './hazardRowIndex';
 import {hazardCheckpoint} from './hazardDiscoveryDiagnostics';
 import {beginDiagnosticOperation} from '../../lib/diagnosticOperations';
 import {normalizeHazardOperationalContexts} from '../project-hazard-analysis/hazardOperationalContexts';
@@ -17,7 +18,7 @@ export function selectionFromHazardRun(saved){
  return validate({version:1,mode:scope?.mode==='selected'?'selected':scope?'entire':'legacy',selected:scope?.csciKeys || [],contextId:run.selectedOperationalContextId || 'all',...(Array.isArray(run.operationalContexts)?{contexts:normalizeHazardOperationalContexts(run.operationalContexts)}:{})});
 }
 // Read only a paged descriptor: never hydrate the saved result table to restore controls.
-export default function useSavedHazardSelection(projectId,{enabled=true,readRun=getLatestCodeArchitectureHazardRun}={}){
+export default function useSavedHazardSelection(projectId,{enabled=true,prepareFirstPage,readRun=getLatestCodeArchitectureHazardRun}={}){
  const [state,setState]=useState(null),current=useRef(null);
  const reader=useRef(readRun);reader.current=readRun;
  current.current=projectId;
@@ -44,14 +45,18 @@ export default function useSavedHazardSelection(projectId,{enabled=true,readRun=
    }
    if(attempt && !Array.isArray(attempt.operationalContexts))hazardCheckpoint('hazard.selection.scenarios-missing','complete');
    diagnostic.finish('complete',counts);
-   setState({projectId,ready:true,selection,error:''});
+   const preview=prepareFirstPage && saved?.[PAGED_HAZARD]?.generation ? saved : null;
+   setState({projectId,ready:true,selection,error:'',preview});
+   if(preview && await prepareFirstPage(preview,controller.signal) && !controller.signal.aborted){
+     setState(previous=>previous?.preview===preview?{...previous,firstPageReady:true}:previous);
+   }
   })().catch(error=>{
    if(controller.signal.aborted)return;
    diagnostic.finish('error',{},Object.assign(new Error('Saved hazard selection restoration failed.'),{code:phase==='read'?'HAZARD_SELECTION_READ_FAILED':phase==='preferences'?'HAZARD_SELECTION_PREFERENCES_INVALID':'HAZARD_SELECTION_RUN_INVALID'}));
    setState({projectId,ready:true,error:error.message,selection:null});
   });
   return()=>{controller.abort();diagnostic.finish('canceled');};
- },[projectId,enabled]);
+ },[projectId,enabled,prepareFirstPage]);
  const active=state?.projectId===projectId?state:null;
  const update=patch=>{
   if(!projectId || !enabled || !active?.ready)return;
@@ -63,7 +68,7 @@ export default function useSavedHazardSelection(projectId,{enabled=true,readRun=
    catch{return {...previous,selection,error:'Could not save the analysis selection. Free local storage and select the scope again before starting.'};}
   });
  };
- return {ready:!!active?.ready,error:active?.error || '',selection:active?.selection,
+ return {firstPageReady:enabled && !!active?.firstPageReady,preview:enabled?active?.preview:null,ready:!!active?.ready,error:active?.error || '',selection:active?.selection,
   contextId:active?.selection?.contextId || 'all',
   setContext:next=>update(value=>({contextId:typeof next==='function'?next(value.contextId):next})),
   setScope:(mode,selected)=>update({mode,selected}),

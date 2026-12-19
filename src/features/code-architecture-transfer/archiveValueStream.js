@@ -75,14 +75,14 @@ export function streamValue(value) {
   };
 }
 
-export function createValueAssembler({ omitField, onOmit } = {}) {
+export function createValueAssembler({ omitField, onOmit, mapArrayItem } = {}) {
   let skippedDepth = 0;
   const stack = []; let result, completed = false;
   const bad = () => { throw new Error('Invalid streamed project record.'); };
   const push = value => {
     if (!stack.length) { if (completed) bad(); result = value; completed = true; return; }
     const frame = stack[stack.length - 1];
-    if (frame.type === 'array') frame.value.push(value);
+    if (frame.type === 'array') frame.value.push(mapArrayItem ? mapArrayItem(frame.path, frame.value.length, value) : value);
     else if (frame.type === 'set') frame.value.add(value);
     else if (frame.type === 'object' || frame.type === 'map') {
       if (!frame.hasKey) { if (frame.type === 'object' && typeof value !== 'string') bad(); frame.key = value; frame.hasKey = true; }
@@ -132,7 +132,7 @@ export function createValueAssembler({ omitField, onOmit } = {}) {
       }
       if (['array','object','map','set','string','binary'].includes(type)) {
         if (top && ['string','binary'].includes(top.type)) bad();
-        const path = omitField ? (top ? [...(top.path || []), top.type === 'object' ? top.key : top.type === 'array' ? top.value.length : null] : []) : undefined;
+        const path = (omitField || mapArrayItem) ? (top ? [...(top.path || []), top.type === 'object' ? top.key : top.type === 'array' ? top.value.length : null] : []) : undefined;
         stack.push({type, path, name:value, mime, value:type === 'object' ? {} : type === 'map' ? new Map() : type === 'set' ? new Set() : []}); return;
       }
       if (type === 'value') { if (value !== null && !['boolean','number'].includes(typeof value)) bad(); push(value); }

@@ -1,0 +1,9 @@
+# Experiment 9 — infer a functional hierarchy and consolidate exchanges
+
+Implement and run an opt-in experiment with Claude High in Electron. Keep production behavior and prior diagrams intact. Use the last validated source snapshot, call ledger and reviewed interface graph. Verify hashes and preserve a reversible mapping to previous rows. Do not give the model a manual domain list, a number of CSCIs, previous CSCI labels or the evaluation checkpoints.
+
+Infer a global catalog of major system capabilities before allocating source responsibilities. Use CSCs for cohesive responsibilities and CSUs for individual behaviors. Keep external boundaries distinct. Group infrastructure by purpose. Preserve uncertainty about dynamic dispatch and deployment. Use static producer/consumer, service, parameter, declaration and remap evidence before reassessing unresolved calls and inconsistent sibling decisions. Avoid inferring implementations from method names alone.
+
+Consolidate equivalent directed exchanges only when endpoints, kind, operational meaning and conditions agree. Retain distinct commands, timing and outcomes. Preserve every original citation, the 21-column CSV and deferred screening. Validate machine-readable responses and cache validated work. Run independent batches concurrently. Critique the global hierarchy and connectivity plus detailed exchanges in separate calls. Record issues without silently editing the model.
+
+Compare against the previous graph and the supplied reference. Check all original source probes, trace coverage, repeated pairs, unresolved calls, import and diagram rendering. Assess quality independently of speed. Aim for 9/10 quality, all probes, fewer than five unresolved calls and under fifteen minutes. Report incremental timing separately from cumulative cost, including failed attempts and any limitations. Use only synthetic examples in tracked files. Keep results in ignored local storage.

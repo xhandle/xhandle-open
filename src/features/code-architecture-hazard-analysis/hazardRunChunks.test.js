@@ -113,3 +113,95 @@ test('range hydration is bounded and keeps integrity checks in later batches',as
  await expect(hydrateHazardRun(db,root)).rejects.toThrow(/missing or damaged/);
  db.close();
 });
+test('a pressure stop during saving removes staged pages and preserves the published revision',async()=>{
+ const first=large('pressure');
+ await saveCodeArchitectureHazardRun(first);
+ const db=await openCodeArchitectureHazardDB();
+ try{
+   const original=await db.get('hazardAnalysisRuns',first.id);
+   const beforeChunk=jest.fn().mockResolvedValueOnce().mockRejectedValue(new Error('Memory pressure'));
+   await expect(saveCodeArchitectureHazardRun({...first,revision:2},{beforeChunk})).rejects.toThrow('Memory pressure');
+   expect(beforeChunk).toHaveBeenCalledTimes(2);
+   expect(await db.get('hazardAnalysisRuns',first.id)).toEqual(original);
+   expect(await db.count(HAZARD_CHUNKS)).toBe(original.payload.count);
+ }finally{db.close();}
+});
+
+test('large saves report committed batches and round trip the last partial batch',async()=>{
+ const input={...large('batches'),summary:[{evidence:'abc'.repeat(240000)}]};
+ const progress=[];
+ await saveCodeArchitectureHazardRun(input,{onSaveProgress:({completed})=>progress.push(completed)});
+ const db=await openCodeArchitectureHazardDB();
+ try{
+  const root=await db.get('hazardAnalysisRuns',input.id);
+  expect(root.payload.count).toBeGreaterThan(32);
+  expect(progress).toEqual([16,32,root.payload.count]);
+  expect(await db.count(HAZARD_CHUNKS)).toBe(root.payload.count);
+  expect((await hydrateHazardRun(db,root)).summary).toEqual(input.summary);
+ }finally{db.close();}
+});
+
+test('aborting after a committed batch removes all staged pages and its lease',async()=>{
+ const {HAZARD_STAGING}=require('./hazardSchema');
+ const db=await openCodeArchitectureHazardDB(),controller=new AbortController();
+ try{
+  const progress=jest.fn(()=>controller.abort());
+  await expect(stageHazardRun(db,{...large('abort'),summary:['x'.repeat(720000)]},undefined,
+   {signal:controller.signal,onProgress:progress})).rejects.toMatchObject({name:'AbortError'});
+  expect(progress).toHaveBeenCalledTimes(1);
+  expect(await db.count(HAZARD_CHUNKS)).toBe(0);
+  expect(await db.count(HAZARD_STAGING)).toBe(0);
+ }finally{db.close();}
+});
+
+test('native page digests work with the synchronous reader for Unicode and binary data',async()=>{
+ const original=global.TextEncoder;
+ global.TextEncoder=require('util').TextEncoder;
+ const db=await openCodeArchitectureHazardDB();
+ try{
+  const input={...large('unicode'),value:'é漢😀'.repeat(9000),buffer:new Uint8Array([0,1,255])};
+  const staged=await stageHazardRun(db,input);
+  await db.put('hazardAnalysisRuns',staged);
+  const result=await hydrateHazardRun(db,staged);
+  expect(result.value).toEqual(input.value);
+  expect(Array.from(result.buffer)).toEqual([0,1,255]);
+ }finally{db.close();global.TextEncoder=original;}
+});
+
+test.each([false,true])('automatic backups wait only during a scenario save (failure=%s)',async(fail)=>{
+ const {automaticBackupDeferred,BACKUP_IDLE_EVENT}=require('../../lib/localBackupEvents');
+ const {SCENARIO_STPA}=require('./codeArchitectureHazardTypes');
+ const idle=jest.fn();
+ window.addEventListener(BACKUP_IDLE_EVENT,idle);
+ try{
+  const observed=[];
+  const saving=saveCodeArchitectureHazardRun({...large('backup'),hazardMethod:SCENARIO_STPA},{
+   beforeChunk(){observed.push(automaticBackupDeferred());if(fail)throw Error('Interrupted');},
+  });
+  if(fail)await expect(saving).rejects.toThrow('Interrupted');
+  else await saving;
+  expect(observed.length).toBeGreaterThan(0);
+  expect(observed.every(Boolean)).toBe(true);
+  expect(automaticBackupDeferred()).toBe(false);
+  expect(idle).toHaveBeenCalledTimes(1);
+ }finally{window.removeEventListener(BACKUP_IDLE_EVENT,idle);}
+});
+
+test('cancel at the last batch keeps the published revision and discards pending data',async()=>{
+ const {HAZARD_STAGING}=require('./hazardSchema');
+ const controller=new AbortController(), states=[];
+ await saveCodeArchitectureHazardRun({...large('cancel-save'),revision:'old'});
+ const db=await openCodeArchitectureHazardDB();
+ const original=await db.count(HAZARD_CHUNKS);
+ try {
+   await expect(saveCodeArchitectureHazardRun({...large('cancel-save'),revision:'new'},{
+     signal:controller.signal,
+     onSaveState:({status})=>states.push(status),
+     onSaveProgress:()=>controller.abort(),
+   })).rejects.toMatchObject({name:'AbortError'});
+   expect(states).toEqual(['saving']);
+   expect((await getCodeArchitectureHazardRunById('cancel-save')).revision).toBe('old');
+   expect(await db.count(HAZARD_STAGING)).toBe(0);
+   expect(await db.count(HAZARD_CHUNKS)).toBe(original);
+ } finally {db.close();}
+});

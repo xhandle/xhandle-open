@@ -1,3 +1,4 @@
+import {expandSemantic} from './semanticStpa';
 import {scenarioVersion,scenarioGuides} from './scenarioStpaGuides';
 import React, {useMemo,useState} from 'react';
 import {prepareCitationEdits,inspectCitations} from './scenarioStpaCitations';
@@ -16,6 +17,22 @@ function RecoverySlot({storageKey,recovery,...props}) {
   const [saved,setSaved] = useState(()=>readCheckpoint(storageKey));
   const [restore,setRestore] = useState(false);
   if (!recovery && !saved) return null;
+  const active = recovery || saved;
+  if (active.semanticPlan && scenarioVersion(active)===6) {
+    const retry=!active.retry;
+    const next=active.index+1;
+    return <div className="mx-3 flex flex-wrap items-center gap-3 p-2 text-sm">
+      <span>STPA paused at request {retry ? next : next+1} of {active.total}. Validated responses can be reused. The saved analysis is unchanged.</span>
+      <button type="button" className="rounded border px-2 py-1" disabled={props.disabled}
+        onClick={()=>props.onRunAnalysis(SCENARIO_STPA,{scenarioRecovery:{...active,regenerateLast:retry}})}>
+        Resume automatic recovery
+      </button>
+      {saved && !recovery && <button type="button" className="underline" onClick={()=>{
+        clearCheckpoint(storageKey,saved.scope);
+        setSaved(readCheckpoint(storageKey));
+      }}>Remove tab copy</button>}
+    </div>;
+  }
   if (!recovery && !restore) return <div className="mx-3 flex flex-wrap items-center gap-3 p-2 text-sm">
     <span>Incomplete response saved in this tab · request {saved.index+1} of {saved.total}</span>
     <button type="button" className="rounded border px-2 py-1" onClick={()=>setRestore(true)}>Restore for local review</button>
@@ -24,7 +41,6 @@ function RecoverySlot({storageKey,recovery,...props}) {
       setSaved(readCheckpoint(storageKey));
     }}>Remove tab copy</button>
   </div>;
-  const active = recovery || saved;
   return <RecoveryEditor key={active.scope+'-'+active.index} {...props}
     storageKey={storageKey} recovery={active} restored={!recovery}/>;
 }
@@ -38,17 +54,17 @@ function RecoveryEditor({recovery,onRunAnalysis,disabled,storageKey,restored}) {
   const local = useMemo(()=>{
     if (!visibleIds?.length) return {valid:false,message:'Original evidence selection unavailable.'};
     try {
-      const parsed = parseScenarioRecords(text,new Set(visibleIds),version,recovery.governed);
+      const parsed = parseScenarioRecords(text,new Set(visibleIds),version,recovery.governed,!!recovery.semanticPlan);
       return {valid:true,findings:parsed.findings.length};
     } catch (error) {
       return {valid:false,message:error.message,coverage:error.coverage};
     }
-  },[text,visibleIds,version,recovery.governed]);
+  },[text,visibleIds,version,recovery.governed,recovery.semanticPlan]);
   const coverage = local?.coverage;
   const check = useMemo(() => {
     if (!recovery.citationIssues) return null;
     try {
-      const input = readJson(text);
+      const input = recovery.semanticPlan ? expandSemantic(readJson(text)).expanded : readJson(text);
       const {contract:data,linkIssues} = contractPlan(input,version,recovery.governed);
       const visible = new Set(recovery.selections[recovery.index].ids);
       return {data:input,issues:[...linkIssues.map(message=>({message})),...inspectCitations(data,visible)]};
@@ -56,7 +72,7 @@ function RecoveryEditor({recovery,onRunAnalysis,disabled,storageKey,restored}) {
   },[recovery,text,version]);
   const responses = recovery.responses.slice();
   responses[recovery.index] = text;
-  const remaining = recovery.total - responses.length;
+  const remaining = recovery.total - responses.length - (recovery.pending?.length || 0);
   const saveCopy = () => {
     try {
       sessionStorage.setItem(storageKey,JSON.stringify({...recovery,key:storageKey,responses,

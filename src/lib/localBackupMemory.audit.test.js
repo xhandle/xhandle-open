@@ -80,3 +80,29 @@ test('a changing workspace aborts the streamed files instead of publishing a mix
  expect(abort).toHaveBeenCalledTimes(2);expect(close).not.toHaveBeenCalled();
  expect(service.getLocalBackupState().pendingChanges).toBe(true);
 });
+
+test.each(['auto:change','visibility','manual'])('folder backup %s writes only the requested snapshot files',async source=>{
+ jest.useFakeTimers();
+ try {
+  window.showDirectoryPicker=jest.fn();
+  const stream=require('./streamLocalBackup');
+  const writeSnapshot=stream.streamLocalBackup;
+  jest.spyOn(stream,'streamLocalBackup').mockImplementation(options=>writeSnapshot({...options,configs:[]}));
+  const close=jest.fn(),abort=jest.fn();
+  const handle={queryPermission:async()=> 'granted',getFileHandle:jest.fn(async()=>({
+   createWritable:async()=>({write:async()=>{},abort,close}),
+  }))};
+  openDB.mockImplementation(name=>Promise.resolve(name==='xHandleBackupConfig'
+   ? {get:async()=>handle,close:jest.fn()}
+   : {version:1,objectStoreNames:{contains:()=>false},close:jest.fn()}));
+  await service.initializeLocalBackupRuntime();
+  const work=service.backupNow({source});
+  if(source!=='manual')await expect(service.backupNow()).rejects.toThrow('already running');
+  await work;
+  const names=handle.getFileHandle.mock.calls.map(([name])=>name);
+  const expected=source==='manual'?[expect.stringMatching(/^xhandle-backup-\d.*\.json$/),'xhandle-backup-latest.json']:['xhandle-backup-latest.json'];
+  expect(names).toEqual(expected);
+  expect(close).toHaveBeenCalledTimes(expected.length);
+  expect(abort).not.toHaveBeenCalled();
+ }finally{jest.useRealTimers();}
+});

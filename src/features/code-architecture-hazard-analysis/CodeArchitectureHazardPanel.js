@@ -1,3 +1,7 @@
+import {sheetReadOptions} from './hazardSheetProjection';
+import {downloadHazardFile} from './downloadHazardFile';
+import {hazardCsvParts} from './hazardCsvStream';
+import {hazardJsonParts} from './hazardJson';
 import {resolveCodeArchitectureHazardRun} from './codeArchitectureHazardStore';
 import {profileLabel} from './scenarioStpaProfile';
 import ScenarioLineItems from './ScenarioLineItems';
@@ -49,21 +53,7 @@ import { effectiveCodeArchitectureHazardRows, isCodeArchitectureHazardAnalysisSt
 import { summarizeCodeArchitectureHazardEligibility } from "./codeArchitectureHazardEligibility";
 import CodeArchitectureHazardSummaryTable from "./CodeArchitectureHazardSummaryTable";
 
-function downloadSummaryCsv(summarySheet, repoName = "code_architecture") {
-  if (!Array.isArray(summarySheet) || !Array.isArray(summarySheet[0]) || summarySheet.length < 2) return;
-  const escapeCell = (value) => `"${String(value ?? "").replace(/"/g, '""')}"`;
-  const csv = summarySheet.map((row) => row.map(escapeCell).join(",")).join("\r\n");
-  const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  const safeName = String(repoName || "code_architecture").replace(/[^a-z0-9._-]+/gi, "_");
-  anchor.href = url;
-  anchor.download = `${safeName}_hazard_analysis_${new Date().toISOString().slice(0, 10)}.csv`;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  URL.revokeObjectURL(url);
-}
+
 
 export function PreparedCodeArchitectureHazardPanel({
   analysisScopeControl,
@@ -137,19 +127,36 @@ export function PreparedCodeArchitectureHazardPanel({
     visibleSummaryRef.current = { sheet, source: summarySheet, context: selectedOperationalContextId };
   }, [summarySheet, selectedOperationalContextId]);
   const [auditError,setAuditError] = useState('');
+  const downloadSummaryCsv = (sheet,repoName,project) => {
+    if (!Array.isArray(sheet?.[0]) || sheet.length<2) return;
+    setAuditError('');
+    const safeName=String(repoName || 'code_architecture').replace(/[^a-z0-9._-]+/gi,'_');
+    const name=`${safeName}_hazard_analysis_${new Date().toISOString().slice(0,10)}.csv`;
+    return downloadHazardFile(name,'text/csv;charset=utf-8;',hazardCsvParts(sheet,project)).catch(error=>setAuditError(error.message));
+  };
   const exportAudit = async () => {
     setAuditError('');
     try {
-      const {generatedSheets,organizationProfileProvenance} = await resolveCodeArchitectureHazardRun(latestRun);
+      const {generatedSheets,organizationProfileProvenance} = await resolveCodeArchitectureHazardRun(latestRun,sheetReadOptions(latestRun,true));
       const audit = generatedSheets?.['Scenario Audit'];
       if (!audit?.length) throw new Error('This run has no generation audit.');
-      const scenarios = audit.slice(1).map(([id,json]) => ({id,...JSON.parse(json)}));
-      const blob = new Blob([JSON.stringify({organizationProfileProvenance,scenarios,sources:generatedSheets['Functional Decomposition'],guideDecisions:generatedSheets['Guide Phrase Decisions']},null,2)], {type:'application/json'});
-      const link = document.createElement('a');
-      link.download = 'scenario-stpa-audit.json';
-      link.href = URL.createObjectURL(blob);
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(link.href),1000);
+      function* parts() {
+        yield '{"scenarios":[';
+        for (let i=1;i<audit.length;i++) {
+          const [id,json]=audit[i];
+          if (i>1) yield ',';
+          yield* hazardJsonParts({id,...JSON.parse(json)});
+        }
+        yield ']';
+        const other={organizationProfileProvenance,sources:generatedSheets['Functional Decomposition'],guideDecisions:generatedSheets['Guide Phrase Decisions']};
+        for (const [key,value] of Object.entries(other)) {
+          if (value===undefined) continue;
+          yield ','+JSON.stringify(key)+':';
+          yield* hazardJsonParts(value);
+        }
+        yield '}';
+      }
+      await downloadHazardFile('scenario-stpa-audit.json','application/json',parts());
     } catch (error) { setAuditError(error.message); }
   };
   const exportCsv = (report = false) => {
@@ -159,7 +166,7 @@ export function PreparedCodeArchitectureHazardPanel({
       ? visible.sheet
       : [summarySheet[0], ...filterCodeArchitectureHazardRowsByContext(summarySheet[0],
         summarySheet.slice(1).map(row => ({ row })), selectedOperationalContextId).map(({ row }) => row)];
-    downloadSummaryCsv(report ? scenarioReport(sheet) : sheet, report ? 'scenario_stpa' : latestRun?.repoName || draftRun?.repoName);
+    downloadSummaryCsv(sheet, report ? 'scenario_stpa' : latestRun?.repoName || draftRun?.repoName, report ? scenarioReport : undefined);
   };
   const importCsv = async (file) => {
     if (!file || isRunning || importing || reviewMode) return;
@@ -204,10 +211,11 @@ export function PreparedCodeArchitectureHazardPanel({
   };
   const hasSummary = tablePage ? tablePage.unfilteredTotal > 0 : Array.isArray(summarySheet) && summarySheet.length >= 2;
   const [showSummary, setShowSummary] = useState(hasSummary);
-  const [findingsRun,setFindingsRun] = useState(null);
+  const [resultView,setResultView] = useState(null);
   const hasLineItems = latestRun?.hazardMethod === SCENARIO_STPA &&
     ['scenario-stpa-v4','scenario-stpa-v5','scenario-stpa-v6'].includes(latestRun.pipelineVersion) && !reviewMode && !tablePage?.partial;
-  const showItems = hasLineItems && findingsRun !== latestRun.id && highlightedRowIndex == null;
+  const showItems = hasLineItems && highlightedRowIndex == null &&
+    (resultView?.id === latestRun.id ? resultView.items : !tablePage?.preferFindings);
 
   const [allGroupsCollapsed, setAllGroupsCollapsed] = useState(false);
   const [collapseAllRequest, setCollapseAllRequest] = useState({ version: 0, collapsed: false });
@@ -253,7 +261,7 @@ export function PreparedCodeArchitectureHazardPanel({
   }, [hasSummary, latestRun?.id]);
 
   useEffect(() => {
-    if (hasLineItems && highlightedRowIndex != null) setFindingsRun(latestRun.id);
+    if (hasLineItems && highlightedRowIndex != null) setResultView({id:latestRun.id,items:false});
   }, [hasLineItems,highlightedRowIndex,latestRun?.id]);
 
   const toggleAllGroups = () => {
@@ -400,6 +408,12 @@ export function PreparedCodeArchitectureHazardPanel({
               disabled={analysisBlocked || reviewPending || isRunning || importing || eligibilitySummary.include === 0}
             />
           )}
+          {latestRun?.hazardMethod===SCENARIO_STPA && method === SCENARIO_STPA && !isRunning && !reviewMode &&
+            process.env.REACT_APP_SEMANTIC_STPA==='true' && process.env.REACT_APP_STPA_FOCUSED_EVIDENCE!=='true' && (
+            <ProjectTabToolbarButton icon={<Sparkles size={17} />} label="Reuse unchanged STPA parts"
+              collapsed={toolbarCollapsed} onClick={() => onRunAnalysis?.(method, {incremental:true})}
+              disabled={analysisBlocked || reviewPending || importing || eligibilitySummary.include === 0} />
+          )}
           {latestRun && method !== SCENARIO_STPA && !isRunning && !reviewMode && (
             <ProjectTabToolbarButton icon={<Sparkles size={17} />} label="Regenerate hazard analysis"
               collapsed={toolbarCollapsed} onClick={() => onRunAnalysis?.(method, {regenerate: true})}
@@ -504,9 +518,9 @@ export function PreparedCodeArchitectureHazardPanel({
         <HazardClearRecoveryNotice status={clearStatus} busy={isResetting} onRestore={onRestoreCleared} />
         {hasLineItems && showSummary && !reviewPending && !isRunning && (
           <div className="flex shrink-0 gap-2 border-b p-3 text-sm" role="group" aria-label="Scenario results view">
-            <button type="button" aria-pressed={showItems} onClick={()=>setFindingsRun(null)}
+            <button type="button" aria-pressed={showItems} onClick={()=>setResultView({id:latestRun.id,items:true})}
               className={'rounded border px-3 py-1 '+(showItems?'bg-blue-700 text-white':'')}>All line items</button>
-            <button type="button" aria-pressed={!showItems} onClick={()=>setFindingsRun(latestRun.id)}
+            <button type="button" aria-pressed={!showItems} onClick={()=>setResultView({id:latestRun.id,items:false})}
               className={'rounded border px-3 py-1 '+(!showItems?'bg-blue-700 text-white':'')}>Findings ({summaryCount})</button>
             {savedProfile?.profileChecksEnabled && <span className="self-center text-xs">
               Saved profile — {savedProfile.profileIdentity}

@@ -1633,7 +1633,7 @@ export default function SettingsModal({
                 <div className="text-sm font-semibold text-slate-900">Automatic backup</div>
                 <p className="text-sm text-slate-600">
                   {backupState.supported
-                    ? "This browser supports continuous folder backups with the File System Access API."
+                    ? "Automatic backups replace xhandle-backup-latest.json. A manual folder backup also keeps a dated copy."
                     : "This browser does not support persistent folder access. You can still download backup files and restore from them manually."}
                 </p>
 

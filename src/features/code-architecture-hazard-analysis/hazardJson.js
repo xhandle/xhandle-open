@@ -82,7 +82,14 @@ export function hazardJsonSize(value,limit=Infinity) {
 }
 export function hazardJsonKey(value) {
   const hash=sha256();
-  for(const part of hazardJsonParts(value))hash.update(part);
+  // Keep hash.js byte-array conversions bounded without hashing each
+  // punctuation token separately. Fragments never split a surrogate pair.
+  let buffer='';
+  for(const part of hazardJsonParts(value)){
+    buffer+=part;
+    if(buffer.length>=16384){hash.update(buffer);buffer='';}
+  }
+  if(buffer)hash.update(buffer);
   return hash.digest('hex');
 }
 export async function hazardJsonDigest(value,{signal,onSize=()=>{},encoder}={}) {

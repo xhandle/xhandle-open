@@ -2,6 +2,8 @@ import {hazardSaveAttemptId} from './hazardSaveAttempt';
 // Run lifetime belongs to the project/repository, not to the visible tab.
 export function createHazardRunRegistry() {
  const runs=new Map(),versions=new Map();
+ // Recovery belongs to the tab and is released on replacement, discard or close.
+ const releasable=record=>!record.running && !record.workPending && !record.run?.finalSavePending && !record.progress?.scenarioRecovery;
  const bump=scope=>versions.set(scope,(versions.get(scope) || 0)+1);
  return {
   get:scope=>runs.get(scope),
@@ -17,7 +19,7 @@ export function createHazardRunRegistry() {
    record.workPending=true;
    return Promise.resolve().then(work).finally(()=>{
     record.workPending=false;
-    if(runs.get(scope)===record && !record.running && !record.run?.finalSavePending){runs.delete(scope);bump(scope);}
+    if(runs.get(scope)===record && releasable(record)){runs.delete(scope);bump(scope);}
    });
   },
   acceptUpdate(scope,record,run){
@@ -30,7 +32,7 @@ export function createHazardRunRegistry() {
    if(runs.get(scope)!==record)return;
    bump(scope);record.running=false;
    record.controller.abort(); // Retire background storage work before another run starts.
-   if(!record.workPending && !record.run?.finalSavePending)runs.delete(scope);
+   if(releasable(record))runs.delete(scope);
   },
   retainScopes(scopes, preserve = () => false){
    for(const [scope,record] of runs)if(!scopes.has(scope) && !preserve(scope,record)){record.controller.abort();runs.delete(scope);bump(scope);}

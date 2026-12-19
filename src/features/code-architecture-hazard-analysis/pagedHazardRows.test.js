@@ -9,6 +9,9 @@ import {queryHazardRows} from './pagedHazardRows';
 import {PAGED_HAZARD} from './hazardRowIndex';
 import {prepareHazardTableIndex} from './prepareHazardTableIndex';
 import {buildCodeArchitectureHazardGroups} from './codeArchitectureHazardGrouping';
+import {streamHazardSummary} from './streamHazardSummary';
+import {sheetReadOptions} from './hazardSheetProjection';
+import * as tableIndex from './hazardTableIndex';
 beforeEach(()=>{global.indexedDB=new IDBFactory();global.IDBKeyRange=IDBKeyRange;global.structuredClone=v=>deserialize(serialize(v));Object.defineProperty(global,'crypto',{value:webcrypto,configurable:true});localStorage.clear();});
 const fixture=()=>({id:'paged',projectId:'page',repoId:'r',runState:'complete',architectureRowsSnapshot:['evidence '.repeat(20000)],generatedSheets:{Summary:[['Raw Analysis Row ID','Hazard','Operational Context ID'],...Array.from({length:1000},(_,i)=>['HA-'+i,`row ${i} `+'value '.repeat(100),i%2?'a':'b'])]},pendingAttempt:{runState:'incomplete',generatedSheets:{Summary:[['Raw Analysis Row ID','Hazard'],['partial','saved partial']]}}});
 const read=()=>getLatestCodeArchitectureHazardRun({projectId:'page'},{workingSet:true,paged:true});
@@ -198,4 +201,41 @@ test('diagram query keeps every cited scenario and the original table indices ac
  const page=await queryHazardRows(descriptor,{indices});
  expect(page.rows.map(row=>row[5])).toEqual(['Mission/Reliability','Safety — Direct']);
  expect(Array.from(page.rowIndices)).toEqual([1,2]);
+});
+
+test('selected rows share validation across batches and reject a changed revision',async()=>{
+ const run=fixture();
+ await saveCodeArchitectureHazardRun(run);
+ const descriptor=await read();
+ const validate=jest.spyOn(tableIndex,'validateHazardTableIndex');
+ try {
+  const indices=Array.from({length:205},(_,i)=>999-i);
+  const ids=[];
+  for await(const page of streamHazardSummary(descriptor,{indices})) ids.push(...page.rows.map(row=>row[0]));
+  expect(ids).toEqual(indices.map(i=>'HA-'+i));
+  expect(validate).toHaveBeenCalledTimes(1);
+ } finally {validate.mockRestore();}
+ await expect(streamHazardSummary(descriptor,{indices:[1000]}).next()).rejects.toThrow(/selection/);
+ const stream=streamHazardSummary(descriptor);
+ await stream.next();
+ await saveCodeArchitectureHazardRun({...run,updatedAt:new Date().toISOString()});
+ await expect(stream.next()).rejects.toThrow(/changed/);
+},30000);
+
+test('line items and audit restore only their requested saved sheets',async()=>{
+ const run=fixture();
+ run.generatedSheets.Summary=[['UCA / SD ID','Source Evidence','Source Records (Header = 1)'],['F1','detail','2']];
+ run.generatedSheets['Scenario Audit']=[['ID','JSON'],['S1','{}']];
+ run.generatedSheets['Functional Decomposition']=[['Control Action','Source Line Ranges','Trace ID'],['command','line 1','T1']];
+ await saveCodeArchitectureHazardRun(run);
+ const descriptor=await read();
+ expect(descriptor[PAGED_HAZARD]).toBeTruthy();
+ const view=await resolveCodeArchitectureHazardRun(descriptor,sheetReadOptions(descriptor));
+ expect(view.architectureRowsSnapshot).toBeUndefined();
+ expect(view.generatedSheets).toEqual({Summary:[['UCA / SD ID','Source Records (Header = 1)'],['F1','2']],
+ 'Functional Decomposition':[['Control Action','Trace ID'],['command','T1']]});
+ const audit=await resolveCodeArchitectureHazardRun(descriptor,sheetReadOptions(descriptor,true));
+ expect(audit.generatedSheets.Summary).toBeUndefined();
+ expect(audit.generatedSheets['Scenario Audit']).toEqual(run.generatedSheets['Scenario Audit']);
+ expect(audit.generatedSheets['Functional Decomposition']).toEqual(run.generatedSheets['Functional Decomposition']);
 });

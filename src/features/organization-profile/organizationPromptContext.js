@@ -85,7 +85,7 @@ export function getOrganizationPromptContext({ storage, projectId, workflow = ''
     let binary = ''; for (const byte of data) binary += String.fromCharCode(byte);
     const header = btoa(binary);
     if (header.length > ORGANIZATION_HEADER_MAX_CHARS) return EMPTY;
-    const result = Object.freeze({context, identity, header});
+    const result = Object.freeze({context, identity, header, sectionNames: Object.freeze(selected.map(section => section.name))});
     contexts.set(key, result); if (contexts.size > 32) contexts.delete(contexts.keys().next().value);
     return result;
   } catch { return EMPTY; }

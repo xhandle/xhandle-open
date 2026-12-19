@@ -543,6 +543,14 @@ function* projectFunctionalModelRows(rows, onProgress, validated = false) {
     const sourceRowRefs = sourceRows.flatMap(row => row.functionalAbstraction.importedSnapshot?.sourceRowRefs || [row.rowRef]).filter(Boolean);
     const files = unique(sourceRows.flatMap(row => [row.fromFile, row.toFile]));
     const sourceFunctions = collectFunctionalSourceFunctions(sourceRows);
+    // Previously generated indexed runs used the CSV snapshot format and deferred
+    // screening. Include their exchanges even when runtime binding is uncertain.
+    const origin=sourceRows[0];
+    const nativeDeferred=!internal && origin.hazardAnalysisEligibility==='Needs Review' &&
+      origin.hazardAnalysisEligibilitySource==='screening-deferred' &&
+      origin.relationshipEvidence?.kind==='semantic-interaction';
+    const useStored=!internal && (origin.hazardAnalysisEligibilitySource==='analyst-override' ||
+      (model.importedSnapshot && !nativeDeferred));
     const result = { ...sourceRows[0], canonicalRelationshipId: undefined, classificationPolicyVersion: undefined,
       relationshipEvidence: undefined, functionalAbstraction: undefined,
       rowRef: index + 1, traceId, fromNodeId: source.id, toNodeId: target?.id || source.id, edgeId: traceId,
@@ -556,9 +564,13 @@ function* projectFunctionalModelRows(rows, onProgress, validated = false) {
       fromArchitecture: { ...source.architecture, csu: source.label },
       toArchitecture: { ...(target?.architecture || source.architecture), csu: target?.label || source.label },
       interfaceType: internal ? 'Internal implementation' : sourceRows[0].interfaceType,
-      hazardAnalysisEligibility: internal ? 'Exclude' : (model.importedSnapshot || sourceRows[0].hazardAnalysisEligibilitySource === 'analyst-override') ? sourceRows[0].hazardAnalysisEligibility : 'Include',
-      hazardAnalysisEligibilitySource: model.importedSnapshot ? sourceRows[0].hazardAnalysisEligibilitySource : internal || (!model.importedSnapshot && sourceRows[0].hazardAnalysisEligibilitySource !== 'analyst-override') ? 'functional-semantic-assessment' : 'analyst-override',
-      hazardAnalysisEligibilityRationale: internal ? 'Implementation operations retained inside the functional responsibility.' : (model.importedSnapshot || sourceRows[0].hazardAnalysisEligibilitySource === 'analyst-override') ? sourceRows[0].hazardAnalysisEligibilityRationale : `Retained ${model.significance} functional interaction: ${model.rationale}`,
+      hazardAnalysisEligibility: internal ? 'Exclude' : useStored ? origin.hazardAnalysisEligibility : 'Include',
+      hazardAnalysisEligibilitySource: useStored || (internal && model.importedSnapshot)
+        ? origin.hazardAnalysisEligibilitySource : 'functional-semantic-assessment',
+      hazardAnalysisEligibilityRationale: internal ? 'Implementation operations retained inside the functional responsibility.'
+        : useStored ? origin.hazardAnalysisEligibilityRationale
+        : nativeDeferred ? 'Generated functional exchange included for assessment. Runtime reachability and applicability remain unverified.'
+        : `Retained ${model.significance} functional interaction: ${model.rationale}`,
       codeEvidence: { sourceFunctions, files: functionalFileEvidence(sourceRows, files), rowRefs: sourceRowRefs },
       sourceEvidence: { functions: sourceFunctions, files },
       functionalModel: { version: FUNCTIONAL_MODEL_VERSION, internal, kind: model.kind, significance: model.significance,
@@ -591,8 +603,8 @@ export function restoreFunctionalCsvSnapshot(rows) {
   const modelKey = digest(rows.map(functionalInputKey).sort().join('|'));
   return rows.map(row => {
     const snapshot = row.functionalCsvSnapshot;
-    const unit = which => ({ id: row[`${which}NodeId`] || id('imported-function', [row[which], row[`${which}Architecture`]]),
-      label: row[which], description: row[`${which}Details`] || '', architecture: row[`${which}Architecture`] || {},
+    const unit = which => ({ id: snapshot.units?.[which]?.id || row[`${which}NodeId`] || id('imported-function', [row[which], row[`${which}Architecture`]]),
+      label: snapshot.units?.[which]?.label || row[which], description: row[`${which}Details`] || '', architecture: row[`${which}Architecture`] || {},
       file: row[`${which}File`] || '', symbol: '', significance: 'uncertain' });
     const allocated = which => ['subsystem','csci','csc'].every(level => text(row[`${which}Architecture`]?.[level]));
     return { ...row, functionalAbstraction: { version: FUNCTIONAL_MODEL_VERSION, inputKey: functionalInputKey(row), modelKey,

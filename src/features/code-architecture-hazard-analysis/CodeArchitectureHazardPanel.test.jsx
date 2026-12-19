@@ -546,3 +546,17 @@ it('pages large scenario inventories locally and exports matching items across a
     expect(host.textContent).toContain('Update 432');
   } finally {act(()=>root.unmount());}
 });
+
+it('semantic recovery resumes a saved response without exposing a model-output editor',()=>{
+  const onRunAnalysis=jest.fn();
+  const recovery={version:6,scope:'synthetic',responses:['first','{}'],index:1,total:4,split:true,
+    semanticPlan:{catalog:{}},selections:[{ids:[2]},{ids:[3]}]};
+  const {host,root}=renderPanel({method:'STPA-Scenario',onRunAnalysis,progress:{scenarioRecovery:recovery}});
+  try {
+    expect(host.querySelector('[aria-label="Scenario response"]')).toBeNull();
+    const resume=[...host.querySelectorAll('button')].find(b=>b.textContent.includes('Resume automatic recovery'));
+    expect(resume).toBeDefined();
+    act(()=>resume.click());
+    expect(onRunAnalysis).toHaveBeenCalledWith('STPA-Scenario',{scenarioRecovery:{...recovery,regenerateLast:true}});
+  } finally {act(()=>root.unmount());host.remove();}
+});

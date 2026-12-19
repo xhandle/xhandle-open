@@ -1160,7 +1160,7 @@ const BidirectionalNode = React.memo(({ id, data, selected }) => {
             overflow: 'hidden',
             textOverflow: 'ellipsis',
           }}
-          title={data.csu || data.file}
+          title={data.file && data.file !== 'Unfiled' ? data.file : data.csu}
         >
           {data.csu || data.file}
         </div>
@@ -3343,7 +3343,8 @@ useEffect(() => {
       ? nodeRow.row.toFunction
       : nodeRow?.row?.fromFunction || id.replace(/^n:/, '');
     const description = arrangeOnBuild ? nodeRow?.row?.[`${nodeRow.side}Details`] || '' : '';
-    const fileForFn = preferredFileByFunction.get(name) || 'Unfiled';
+    const endpointFile = nodeRow?.row?.[nodeRow.side + 'File'];
+    const fileForFn = endpointFile || preferredFileByFunction.get(name) || 'Unfiled';
 	    const functionGroup = functionGroupsByFile.get(fileForFn) || 'General';
 	    const endpointArch = nodeRow?.side === 'to'
 	      ? nodeRow?.row?.toArchitecture
@@ -3358,7 +3359,11 @@ useEffect(() => {
     const subsystemKey = arch.subsystem || 'Application Subsystem';
     const csciKey = `${subsystemKey}${ARCH_KEY_SEP}${arch.csci}`;
     const cscKey = `${subsystemKey}${ARCH_KEY_SEP}${arch.csci}${ARCH_KEY_SEP}${arch.csc}`;
-    const csuKey = `${subsystemKey}${ARCH_KEY_SEP}${arch.csci}${ARCH_KEY_SEP}${arch.csc}${ARCH_KEY_SEP}${arch.csu}`;
+    const sourceUnit = !functionalPresentation && endpointFile && !/[,;]/.test(endpointFile)
+      ? endpointFile : '';
+    const csuLabel = sourceUnit && !nodeRow.row.functionalCsvSnapshot?.units
+      ? sourceUnit.split(/[\\/]/).pop() : arch.csu;
+    const csuKey = `${cscKey}${ARCH_KEY_SEP}${sourceUnit || arch.csu}`;
     if (existing) {
       return {
         ...existing,
@@ -3371,7 +3376,7 @@ useEffect(() => {
           subsystem: arch.subsystem,
           csci: arch.csci,
           csc: arch.csc,
-          csu: arch.csu,
+          csu: csuLabel,
           subsystemKey,
           csciKey,
           cscKey,
@@ -3396,7 +3401,7 @@ useEffect(() => {
         subsystem: arch.subsystem,
         csci: arch.csci,
         csc: arch.csc,
-        csu: arch.csu,
+        csu: csuLabel,
         subsystemKey,
         csciKey,
         cscKey,

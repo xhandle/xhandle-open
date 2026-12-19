@@ -11,7 +11,7 @@ const check = signal => { if (signal?.aborted) throw new DOMException('Hazard so
 // Sequential source capture owns one index snapshot and a bounded chunk cache.
 // Interactive paging intentionally remains separate: reloading and hashing the
 // full row index for every 100 source rows made complete-document reads quadratic.
-export async function* streamHazardSummary(run, { signal, onProgress = () => {} } = {}) {
+export async function* streamHazardSummary(run, { signal, indices, onProgress = () => {} } = {}) {
   const descriptor = run[PAGED_HAZARD];
   if (!descriptor) throw new Error('This run has no saved row provider.');
   if(descriptor.kind==='ordinal'){
@@ -38,15 +38,23 @@ export async function* streamHazardSummary(run, { signal, onProgress = () => {} 
     await verifyRevision();
     if (root?.payload?.generation !== descriptor.generation) throw new Error('Saved results changed. Reload the table before continuing.');
     const index = validateHazardRowIndex(root.payload);
-    const spans = descriptor.records ? index.recordSummarySpans : index.spans;
-    if (!Array.isArray(spans) || spans.length !== descriptor.total) throw new Error('Saved hazard row coordinates are incomplete.');
+    const sourceSpans = descriptor.records ? index.recordSummarySpans : index.spans;
+    if (!Array.isArray(sourceSpans) || sourceSpans.length !== descriptor.total) throw new Error('Saved hazard row coordinates are incomplete.');
+    // One verified snapshot per operation, including filtered/reordered exports.
+    // Keep checking the storage revision as the consumer waits for disk writes.
+    const total = indices?.length ?? sourceSpans.length;
+    const spanAt = offset => {
+      const i = indices == null ? offset : indices[offset];
+      if (!Number.isSafeInteger(i) || !sourceSpans[i]) throw Error('Invalid saved row selection.');
+      return sourceSpans[i];
+    };
     const headers = descriptor.records ? [] : index.headers;
     const digests = new Map(validateHazardTableIndex(root.payload).pages.map(page => [page.sequence, page.digest]));
     const cache = new Map();
     const readPage = async sequence => {
       check(signal);
       if (cache.has(sequence)) return cache.get(sequence);
-      let end = Math.min(sequence + 15, root.payload.count - 1, spans[spans.length - 1][2]);
+      let end = Math.min(sequence + 15, root.payload.count - 1, sourceSpans[sourceSpans.length - 1][2]);
       for (let candidate = sequence; candidate <= end; candidate++) { if (!digests.has(candidate)) { end = candidate - 1; break; } }
       if (end < sequence) throw new Error('Saved table page failed integrity verification.');
       const pages = await readHazardTransaction(db, HAZARD_CHUNKS, store => store.getAll(IDBKeyRange.bound(hazardChunkKey(descriptor.generation, sequence), hazardChunkKey(descriptor.generation, end)), 16), { signal });
@@ -75,20 +83,21 @@ export async function* streamHazardSummary(run, { signal, onProgress = () => {} 
       return assembler.finish();
     };
     let offset = 0, pending = null;
-    onProgress({ completed: 0, total: spans.length });
-    while (offset < spans.length) {
+    onProgress({ completed: 0, total });
+    if (indices && !total) yield {headers,rows:[],offset:0,records:Boolean(descriptor.records)};
+    while (offset < total) {
       await verifyRevision();
       const rows = [], start = offset;
       let bytes = 0;
-      while (offset < spans.length && rows.length < 100) {
+      while (offset < total && rows.length < 100) {
         check(signal);
-        const row = pending || await readRow(spans[offset]);
+        const row = pending || await readRow(spanAt(offset));
         const size = JSON.stringify(row).length * 2;
         if (rows.length && bytes + size > 1024 * 1024) { pending = row; break; }
         pending = null; rows.push(row); bytes += size; offset++;
       }
       await verifyRevision();
-      onProgress({ completed: offset, total: spans.length });
+      onProgress({ completed: offset, total });
       yield { headers, rows, offset: start, records: Boolean(descriptor.records) };
     }
     await verifyRevision();

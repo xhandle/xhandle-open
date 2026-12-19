@@ -30,10 +30,17 @@ beforeEach(() => {fetchLLMResponse.mockReset(); saveCodeArchitectureHazardRun.mo
 test('abstracts before assessing, saves cited evidence and assumptions separately and round trips CSV', async () => {
   respond({...plan, groups:[action,{...action,id:'CA-02',level:'UCA',action:'Stop',basis:'Assumed supervisor'}],
     raw:[...plan.raw,...['NP','P','T'].map(key => line(key,'-','CA-02'))].join('\n')});
-  const result = await run(options);
+  const setProgress=jest.fn();
+  saveCodeArchitectureHazardRun.mockImplementationOnce(async (_run,{onSaveProgress})=>{
+    onSaveProgress({completed:16});
+    onSaveProgress({completed:32});
+  });
+  const result = await run({...options,setProgress});
+  const updates=setProgress.mock.calls.map(([p])=>p.progressLabel).filter(label=>label?.includes('pages written'));
+  expect(updates).toEqual(['6 findings · 16 pages written']);
   expect(fetchLLMResponse).toHaveBeenCalledTimes(1);
   expect(fetchLLMResponse.mock.calls[0][0]).not.toContain('Excluded');
-  expect(saveCodeArchitectureHazardRun).toHaveBeenCalledWith(result);
+  expect(saveCodeArchitectureHazardRun).toHaveBeenCalledWith(result,{beforeChunk:expect.any(Function),onSaveProgress:expect.any(Function)});
   expect(result.hazardMethod).toBe(options.method);
   const sheets = result.generatedSheets;
   expect(sheets['Guide Phrase Decisions']).toHaveLength(9);

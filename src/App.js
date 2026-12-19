@@ -1,3 +1,4 @@
+import {prepareFirstFindings} from './features/code-architecture-hazard-analysis/hazardFirstPage';
 import CodeArchitectureHazardPanel from './features/code-architecture-hazard-analysis/ScopeAwareHazardPanel';
 import useSavedScopeHazards from './features/code-architecture-hazard-analysis/useSavedScopeHazards';
 import useSavedHazardSelection from './features/code-architecture-hazard-analysis/useSavedHazardSelection';
@@ -4148,7 +4149,7 @@ const codeArchitectureHazardRunRef = useRef(codeArchitectureHazardRun);
 const activeCodeArchitectureProjectIdRef = useRef(null);
 const [isRunningCodeArchitectureHazard, setIsRunningCodeArchitectureHazard] = useState(false);
 const [codeArchitectureHazardContexts, setCodeArchitectureHazardContexts] = useState([]);
-const savedCodeHazardSelection = useSavedHazardSelection(activeCodeArchitectureProjectId, {enabled:section === 'code-architecture'});
+const savedCodeHazardSelection = useSavedHazardSelection(activeCodeArchitectureProjectId, {enabled:section === 'code-architecture',prepareFirstPage:prepareFirstFindings});
 const selectedCodeArchitectureHazardContextId = savedCodeHazardSelection.contextId;
 const setSelectedCodeArchitectureHazardContextId = savedCodeHazardSelection.setContext;
 const [showCodeArchitectureHazardContextManager, setShowCodeArchitectureHazardContextManager] = useState(false);
@@ -8041,7 +8042,8 @@ useEffect(() => {
     registry: codeHazardRunsRef,
     pendingContextSave: hazardContextSavePending,
     contextVersion: hazardContextSaveVersion,
-    read: (filters, options) => getLatestCodeArchitectureHazardRun(filters, {...options, workingSet:true, paged:hazardPagedView}),
+    read: (filters, options) => getLatestCodeArchitectureHazardRun(filters, {...options, workingSet:true, paged:hazardPagedView,
+      reuseRun:options.reuseRun || (hazardPagedView ? savedCodeHazardSelection.preview : null)}),
     upgrade: upgradeHazardTable,
     save: saveCodeArchitectureHazardRun,
     getCurrentRun: () => codeArchitectureHazardRunRef.current,
@@ -14767,6 +14769,7 @@ Rules:
     codeArchitectureHazardAbortRef.current=record?.running?record.controller:null;
     setIsRunningCodeArchitectureHazard(Boolean(record?.running));
     setCodeArchitectureHazardProgress(record?.progress || {step:0,message:''});
+    if(record?.progress?.scenarioRecovery)setCodeArchitectureHazardMethod(record.progress.method);
     if(record?.run)setCodeArchitectureHazardRun(record.run);
   }, [activeCodeArchitectureProjectId, hazardConnectionId]);
 
@@ -14824,8 +14827,15 @@ Rules:
         regenerate: Boolean(options.regenerate),
         previousRun: priorRunForPreprocessing,
         scenarioRecovery: options.scenarioRecovery,
-        confirmScenarioRequests: ({remaining,scenarios,relationships}) => isCurrentRun() && window.confirm(
-          `This scope covers ${relationships.toLocaleString()} eligible relationships across ${scenarios} scenario(s). xHandle will send ${remaining} request(s) to the configured model in separate parts. Each request may incur charges. Review interactions across parts in the saved draft. Continue?`
+        enableScenarioResume: true,
+        incremental: options.incremental===true,
+        confirmScenarioReuse: () => {
+          if (!isCurrentRun()) return false;
+          if (window.confirm('An interrupted STPA has a matching plan. Reuse validated parts with identical prompts?')) return true;
+          return isCurrentRun() && window.confirm('Start fresh and replace the interrupted checkpoint? This may repeat paid requests. Cancel keeps the checkpoint and stops the run.') ? 'fresh' : false;
+        },
+        confirmScenarioRequests: ({remaining,scenarios,relationships,focused,retryLimit,checkpoint,concurrency,incremental,crossScenario}) => isCurrentRun() && window.confirm(
+          `This scope covers ${relationships.toLocaleString()} eligible relationships across ${scenarios} scenario(s). ${crossScenario ? 'Later scenarios can reuse validated software actions and constraints from the first scenario. Guide decisions are evaluated separately. ' : ''}${focused ? 'All interactions are indexed. Only selected evidence is sent for detailed analysis. Other rows remain unassessed. ' : ''}${incremental ? 'Matching saved model responses will be revalidated. Manual report edits are not carried forward. ' : ''}xHandle may send up to ${remaining} planned request(s) to the configured model.${concurrency ? ' Up to '+concurrency+' independent requests can run together.' : ''}${retryLimit ? ' Failed validation may trigger up to '+retryLimit+' additional correction request(s), at most one per part or shared plan.' : ''} Each request may incur charges.${checkpoint ? ' Validated parts are stored locally for recovery until completion or expiry after 24 hours.' : ''} Review interactions across parts in the saved draft. Continue?`
         ),
         onScenarioRecovery: value => { scenarioRecovery = value; },
         cbaRows: projectScopedHazardRows,
@@ -14906,12 +14916,18 @@ Rules:
       // IndexedDB may throw AbortError independently of user cancellation.
       const canceled = abortController.signal.aborted;
       console.error("[code-architecture-hazard-analysis] Run failed", error, JSON.stringify({errorName:error?.name,errorCode:error?.code,originalErrorName:error?.cause?.name,originalErrorCode:error?.cause?.code,findings:error?.findings,failedAssessments:error?.failedAssessments}));
-      if (codeHazardScopeRef.current === runScope && codeArchitectureHazardAbortRef.current === abortController) setCodeArchitectureHazardProgress((prev) => ({
-        ...prev,
+      // A failure can arrive while another project is visible. Keep the
+      // unvalidated response on its owning run, never on the active project.
+      record.progress = {
+        ...record.progress,
+        method: selectedMethod,
         error: true,
         scenarioRecovery: canceled ? undefined : scenarioRecovery,
         message: canceled ? "Code architecture hazard analysis stopped." : (error?.message || "Code architecture hazard analysis failed."),
-      }));
+      };
+      if (isCurrentRun() || (canceled && codeHazardScopeRef.current === runScope && codeArchitectureHazardAbortRef.current === abortController)) {
+        setCodeArchitectureHazardProgress(record.progress);
+      }
       reportFinish(
         actId,
         canceled ? "canceled" : "error",
@@ -18074,6 +18090,16 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
     {activeCodeArchitectureProject && (
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden pb-3">
         <div className="mb-2 flex shrink-0 items-start justify-end gap-2 border-b border-slate-200 pb-1.5">
+          {cbaLoading && activeCodeArchitectureRepo && codeArchitectureWorkspaceTab === 'architecture'
+            && savedCodeHazardSelection.firstPageReady && projectHazardEnabled
+            && !codeArchitectureAnalysisAbortRef.current && !isRunningCodeArchitectureHazard && (
+            <div className="flex min-w-0 flex-1">
+              <button type="button" className="rounded-lg bg-slate-100 px-3 py-1.5 text-sm font-semibold text-slate-700 hover:bg-slate-200"
+                onClick={() => { setHazardRemediationTab('hazard-analysis'); setCodeArchitectureWorkspaceTab('safety'); }}>
+                Hazard &amp; Remediation
+              </button>
+            </div>
+          )}
           {!cbaLoading && activeCodeArchitectureRepo && (cbaTableData.length > 0 || isolateHazardArchitecture) && (
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
               <button
