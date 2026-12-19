@@ -56,22 +56,40 @@ async function projectRun(method,{single=false}={}){
   check(`Projects ${method}: ${expectedProfile?'enabled':'disabled'} profile reaches generation and persisted row provenance`);
   return head;
 }
+function scenarioResponse(prompt){
+  if(prompt.includes('\nsamples='))return {
+    groups:[['Controller','Actuator','Brake','Enable','Speed','Synthetic evidence',[JSON.parse(prompt.split('\nsamples=')[1])[0][0]]]],
+    losses:['Injury'],hazards:[['Crossing entry',1,'Stop before crossing']],links:[],
+  };
+  const ref=JSON.parse(prompt.split('\n').at(-1)).evidence[0][3][0][0];
+  const decisions=Object.fromEntries(['NP','P','EARLY','LATE','ORDER','SHORT','LONG'].map(key=>[key,{
+    applicable:true,rationale:'Check braking '+key,findings:[{
+      context:'Occupied crossing',unsafeAction:'Brake command '+key,hazardNumbers:[1],sourceRowIds:[ref],
+      causalScenario:'Brake command timing mismatch',allocation:'Controller',
+      derivedConstraint:'The controller shall brake before crossing entry.',verification:'Check simulated crossing approach',
+      ...(expectedProfile?{significance:'Direct',significanceBasis:'Pedestrian exposure',verificationType:'Conformance'}:{}),
+    }],
+  }]));
+  return {
+    links:[],scenario:{title:'Crossing',context:'Approach',boundary:'Brake controller'},
+    losses:[{code:'INJURY',description:'Injury'}],
+    hazards:[{number:1,description:'Crossing entry',lossCodes:['INJURY'],systemConstraint:'Stop before crossing'}],
+    controlActions:[{controller:'Controller',controlledProcess:'Actuator',action:'Brake',analysisLevel:'Software interface refinement',
+      evidenceStatus:'Synthetic evidence',anchorRowIds:[ref],allowAnchorFallback:false,noEvidenceStatus:'',boundaryReviewNote:false,...decisions}],
+  };
+}
 async function codeRun(method){
   await nav('Profile Code fixture','Hazard & Remediation');
-  await page.getByRole('button',{name:'Choose CSCIs',exact:true}).click();
-  const scope=page.getByRole('dialog',{name:'Choose CSCIs',exact:true});
-  await scope.getByRole('button',{name:'Current source',exact:true}).click();await scope.getByRole('button',{name:'Apply scope',exact:true}).click();
-  const selector=page.locator('select:has(option[value="HARA"])').first();await selector.waitFor();
-  if(await selector.inputValue()!==method)await selector.selectOption(method);
+  await page.getByText('Entire project',{exact:true}).first().waitFor();
+  const selector=page.getByRole('combobox',{name:'Hazard method',exact:true});
+  await selector.waitFor();
+  assert.deepEqual(await selector.locator('option').allTextContents(),['STPA']);
+  assert.equal(await selector.inputValue(),method);
   const before=result.requests.length;
-  // A new analysis or explicit regeneration uses the real App handler and its
-  // project-scope resolution, rather than invoking a runner test seam.
-  const regenerate=page.getByRole('button',{name:'Regenerate hazard analysis',exact:true});
-  if(await regenerate.count())await regenerate.click();
-  else await page.getByRole('button',{name:/^(Run|Continue) hazard analysis$/}).click();
+  await page.getByRole('button',{name:'Run hazard analysis',exact:true}).click();
   await waitUntil(()=>result.requests.length>before,'Code generation never requested a provider response.');
   await page.waitForFunction(()=>!Array.from(document.querySelectorAll('button')).some(button=>/Stop analysis|Stop hazard analysis/.test(button.textContent)),null,{timeout:120000});
-  await page.getByRole('table',{name:'Code architecture hazard analysis',exact:true}).waitFor();
+  await page.getByRole('group',{name:'Scenario results view'}).waitFor();
   assert(result.requests.length>before,'Code analysis makes fresh requests');
   const metadata=await page.evaluate(async()=>{
     const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('xhandle-code-architecture-hazard-analysis');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
@@ -80,6 +98,7 @@ async function codeRun(method){
   assert(metadata.length,'Code analysis is saved');
   const latest=metadata.sort((a,b)=>String(b.updatedAt||b.createdAt).localeCompare(String(a.updatedAt||a.createdAt)))[0];
   assert.equal(latest.organizationProfileProvenance?.effectiveEnabled,expectedProfile,'Code provenance matches effective profile');
+  assert.equal(latest.hazardMethod,method);
   assert.equal(latest.runState,'complete','Code run completes');
   check(`Code ${method}: ${expectedProfile?'enabled':'disabled'} profile reaches the real generation workflow`);
 }
@@ -108,6 +127,7 @@ async function codeRun(method){
       const families=JSON.parse(evidence.split('\n')[0]);
       content={issues:[{title:'Loss of braking before an occupied crossing',description:'Missing braking permits crossing entry and pedestrian injury. The linked command variants share a stopping safeguard.',likelihood:4,severity:5,tags:'braking',sourceFamilyIds:families.map(family=>family.familyId)}]};
     }else if(prompt.startsWith('Map each applicable'))content=inputsFromPrompt(prompt).map(input=>({id:input.id,canonicalLossIds:['L1'],canonicalHazardId:'H1'}));
+    else if(entry.workflow==='hazard-scenario-stpa-v6')content=scenarioResponse(prompt);
     else content=respond(prompt);
     await route.fulfill({contentType:'application/json',body:JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(content)}}]})});
    }catch(error){result.errors.push(error.message);await route.fulfill({status:500,contentType:'application/json',body:JSON.stringify({error:error.message})});}
@@ -141,7 +161,8 @@ async function codeRun(method){
   }
   // Deliberately disable the unrelated Projects profile while leaving the Code
   // project enabled. This detects resolution against the wrong active project.
-  for(const method of ['STPA-Textbook','HARA']){
+  {
+    const method='STPA-Scenario';
     await profile(true);await page.evaluate(()=>{const data=JSON.parse(localStorage.getItem('xhandle.projectData'));data['profile-project'].organizationProfile.mode='disabled';localStorage.setItem('xhandle.projectData',JSON.stringify(data));});
     await codeRun(method);
     await profile(false);await codeRun(method);

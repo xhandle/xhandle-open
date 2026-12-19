@@ -1,3 +1,4 @@
+import HazardAnalysisStart from './HazardAnalysisStart';
 import ScenarioStpaRecovery from './ScenarioStpaRecovery';
 import ScenarioStpaProgress from './ScenarioStpaProgress';
 import {Settings,Sparkles,X,Download,Trash2,PanelLeftOpen,ChevronsDown,ChevronsUp} from 'lucide-react';
@@ -5,7 +6,7 @@ import FunctionalDiagramWorkspace from '../../components/FunctionalDiagramWorksp
 import ProjectTabSideToolbar,{ProjectTabToolbarSection,ProjectTabToolbarField,ProjectTabToolbarButton,ProjectTabToolbarStatus} from '../../components/ProjectTabSideToolbar';
 import {beginArtifactStorageWork} from '../code-architecture-assurance/artifactUtils';
 import useOrdinalHazardFreshness from './useOrdinalHazardFreshness';
-import {CODE_ARCHITECTURE_HAZARD_METHOD_OPTIONS,SCENARIO_STPA} from './codeArchitectureHazardTypes';
+import {CODE_ARCHITECTURE_HAZARD_METHOD_OPTIONS,SCENARIO_STPA,unfinishedLegacyMethod} from './codeArchitectureHazardTypes';
 import React,{useEffect,useMemo,useState,useRef} from 'react';
 import CodeArchitectureHazardSummaryTable from './CodeArchitectureHazardSummaryTable';
 import {openBoundedHazardStore} from './boundedHazardStore';
@@ -15,6 +16,7 @@ const controlClass='rounded-md border border-slate-200 bg-white px-3 py-2 text-s
 const fields=['Safety Constraint','Software Safety Requirement','Verification','Assumptions','Safety Significance Rationale','Guide Phrase Applicability Rationale'];
 const encode=row=>row.map(value=>'"'+String(value??'').replace(/"/g,'""')+'"').join(',')+'\r\n';
 export default function OrdinalHazardPanel(props){
+ const resumeMethod=unfinishedLegacyMethod(props.latestRun);
  const collapsed=!!props.toolbarCollapsed;
  const [showResults,setShowResults]=useState(true),[collapseAllRequest,setCollapseAllRequest]=useState({version:0,collapsed:false});
  const [editedRun,setEditedRun]=useState(null),[search,setSearch]=useState(''),[filters,setFilters]=useState({}),[sort,setSort]=useState(''),[direction,setDirection]=useState('asc'),[offset,setOffset]=useState(0),[query,setQuery]=useState(null),[page,setPage]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[attempt,setAttempt]=useState(0),[progress,setProgress]=useState(null);
@@ -58,9 +60,9 @@ export default function OrdinalHazardPanel(props){
     {collapsed && <ProjectTabToolbarButton icon={<Settings size={17}/>} label="Show analysis setup" collapsed onClick={()=>props.onToolbarCollapsedChange?.(false)}/>}
     {!collapsed && <fieldset disabled={props.isRunning || props.reviewMode}>{props.analysisScopeControl}</fieldset>}
     <ProjectTabToolbarField label="Method" collapsed={collapsed}>
-     <select className={`${controlClass} w-full`} aria-label="Hazard method" disabled={props.isRunning || props.reviewMode} value={props.method || 'STPA-Textbook'} onChange={e=>props.onMethodChange?.(e.target.value)}>{CODE_ARCHITECTURE_HAZARD_METHOD_OPTIONS.map(({value,label})=><option key={value} value={value}>{label}</option>)}</select>
+     <select className={`${controlClass} w-full`} aria-label="Hazard method" disabled={props.isRunning || props.reviewMode} value={SCENARIO_STPA} onChange={e=>props.onMethodChange?.(e.target.value)}>{CODE_ARCHITECTURE_HAZARD_METHOD_OPTIONS.map(({value,label})=><option key={value} value={value}>{label}</option>)}</select>
     </ProjectTabToolbarField>
-    {props.method===SCENARIO_STPA && !collapsed && <p className="text-xs">Scenario-first v6 · Seven guide phrases per control action. Large scenarios use multiple requests with local validation.</p>}
+    {!collapsed && <p className="text-xs">Seven guide phrases per control action. Large scenarios use multiple requests with local validation.</p>}
     <ProjectTabToolbarField label="Project scenario" collapsed={collapsed}>
      <select className={`${controlClass} w-full`} aria-label="Operational context" disabled={props.isRunning || props.reviewMode} value={context} onChange={e=>props.onSelectedOperationalContextChange?.(e.target.value)}><option value="all">All contexts</option>{(props.operationalContexts || []).map(item=><option key={item.id} value={item.id}>{item.scenario}</option>)}</select>
     </ProjectTabToolbarField>
@@ -68,8 +70,9 @@ export default function OrdinalHazardPanel(props){
    </ProjectTabToolbarSection>
    <ProjectTabToolbarSection title="Actions" collapsed={collapsed}>
     {!props.reviewMode && <>
-     <ProjectTabToolbarButton icon={<Sparkles size={17}/>} label={props.method===SCENARIO_STPA?'Run scenario-first STPA':'Continue hazard analysis'} tone="primary" collapsed={collapsed} disabled={props.isRunning || props.analysisBlocked || !props.onRunAnalysis} onClick={()=>props.onRunAnalysis?.(props.method)}/>
-     {props.method!==SCENARIO_STPA && <ProjectTabToolbarButton icon={<Sparkles size={17}/>} label="Regenerate hazard analysis" collapsed={collapsed} disabled={props.isRunning || props.analysisBlocked || !props.onRunAnalysis} onClick={()=>props.onRunAnalysis?.(props.method,{regenerate:true})}/>}
+     <HazardAnalysisStart start={props.analysisStart} onRunAnalysis={props.onRunAnalysis} collapsed={collapsed}
+       disabled={props.isRunning} blocked={props.analysisBlocked}/>
+     {resumeMethod && <ProjectTabToolbarButton icon={<Sparkles size={17}/>} label="Continue hazard analysis" collapsed={collapsed} disabled={props.isRunning || props.analysisBlocked || !props.onRunAnalysis} onClick={()=>props.onRunAnalysis?.(resumeMethod)}/>}
      {props.isRunning && <ProjectTabToolbarButton icon={<X size={17}/>} label="Stop analysis" tone="danger" collapsed={collapsed} disabled={!props.onCancelAnalysis} onClick={props.onCancelAnalysis}/>}
     </>}
     {props.diagram && <ProjectTabToolbarButton icon={<PanelLeftOpen size={17}/>} label={props.splitView?'Table only':'Split view'} collapsed={collapsed} onClick={()=>props.onSplitViewChange?.(!props.splitView)}/>}
@@ -84,7 +87,7 @@ export default function OrdinalHazardPanel(props){
   {!props.analysisBlocked && freshness.checking && <p role="status" className="p-3">Checking saved source freshness…</p>}
   {props.sourceFreshnessUnknown && <p className="p-3">Saved scope results. Freshness against the current architecture has not been checked.</p>}
   {!props.analysisBlocked && !props.sourceFreshnessUnknown && freshness.stale && <p role="alert" className="p-3">Saved results refer to earlier source or context inputs. Generate current assessments before using them downstream. {freshness.error}</p>}
-  {props.isRunning && (props.method === SCENARIO_STPA
+  {props.isRunning && ((props.progress?.method || props.method || SCENARIO_STPA) === SCENARIO_STPA
     ? <ScenarioStpaProgress progress={props.progress} />
     : <p role="status">{props.progress?.message}</p>)}
   {props.progress?.error && <p role="alert">{props.progress.message}</p>}

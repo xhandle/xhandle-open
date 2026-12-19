@@ -61,7 +61,8 @@ test('paged results keep working analysis actions inside the collapsible Tools s
  try{
   await render({});expect(host.querySelector('aside').textContent).toContain('Tools');expect(host.querySelector('aside select[aria-label="Operational context"]')).not.toBeNull();
   act(()=>find('Continue hazard analysis').click());expect(callbacks.onRunAnalysis).toHaveBeenLastCalledWith('STPA-Textbook');
-  act(()=>find('Regenerate hazard analysis').click());expect(callbacks.onRunAnalysis).toHaveBeenLastCalledWith('STPA-Textbook',{regenerate:true});
+  expect([...host.querySelector('[aria-label="Hazard method"]').options].map(o=>[o.value,o.text])).toEqual([['STPA-Scenario','STPA']]);
+  act(()=>find('Run hazard analysis').click());expect(callbacks.onRunAnalysis).toHaveBeenLastCalledWith('STPA-Scenario');
   act(()=>find('Project scenario catalog').click());expect(callbacks.onManageOperationalContexts).toHaveBeenCalledTimes(1);
   act(()=>find('Hide Code Architecture Hazard Analysis tools').click());expect(callbacks.onToolbarCollapsedChange).toHaveBeenLastCalledWith(true);
   await render({toolbarCollapsed:true});expect(find('Continue hazard analysis')).not.toBeNull();act(()=>find('Show Code Architecture Hazard Analysis tools').click());expect(callbacks.onToolbarCollapsedChange).toHaveBeenLastCalledWith(false);

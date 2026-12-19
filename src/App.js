@@ -247,6 +247,7 @@ import {
 } from "./features/safety-remediation";
 import {
   CODE_ARCHITECTURE_HAZARD_ARTIFACT_TYPE,
+  SCENARIO_STPA,
   ensureCodeArchitectureTraceIds,
   ensureCodeArchitectureTraceIdsAsync,
   getCodeArchitectureHazardRunById,
@@ -4139,7 +4140,7 @@ const handleCodeArchitectureHazardFocusResolved = useCallback(key => {
   }, 2600);
 }, []);
 
-const [codeArchitectureHazardMethod, setCodeArchitectureHazardMethod] = useState("STPA-Textbook");
+const [codeArchitectureHazardMethod, setCodeArchitectureHazardMethod] = useState(SCENARIO_STPA);
 const [codeArchitectureHazardRun, setCodeArchitectureHazardRun] = useState(null);
 const [diagramHazardRequestedScope, setDiagramHazardRequestedScope] = useState(null);
 // A cascade commits twice inside one handler (significance, then its
@@ -9759,11 +9760,11 @@ const handleGenerateAgentReport = async (customPromptOverride = null) => {
 
   const codeArchitectureHazardReviewDrawerOptions = useMemo(() => ({
     sourceFeature: "Code-Based Architecture Hazard Analysis",
-    sourceMethod: codeArchitectureHazardMethod,
+    sourceMethod: codeArchitectureHazardRun?.hazardMethod || codeArchitectureHazardMethod,
     sourceRunId: codeArchitectureHazardRun?.id || "",
     artifactType: CODE_ARCHITECTURE_HAZARD_ARTIFACT_TYPE,
     startAtFirstPending: true,
-  }), [codeArchitectureHazardMethod, codeArchitectureHazardRun?.id]);
+  }), [codeArchitectureHazardMethod, codeArchitectureHazardRun?.hazardMethod, codeArchitectureHazardRun?.id]);
 
   const handleOpenHazardSummaryRow = useCallback((sourceIndex) => {
     const targetIndex = Number(sourceIndex);
@@ -14769,7 +14770,6 @@ Rules:
     codeArchitectureHazardAbortRef.current=record?.running?record.controller:null;
     setIsRunningCodeArchitectureHazard(Boolean(record?.running));
     setCodeArchitectureHazardProgress(record?.progress || {step:0,message:''});
-    if(record?.progress?.scenarioRecovery)setCodeArchitectureHazardMethod(record.progress.method);
     if(record?.run)setCodeArchitectureHazardRun(record.run);
   }, [activeCodeArchitectureProjectId, hazardConnectionId]);
 
@@ -14804,9 +14804,9 @@ Rules:
     if(!options.automaticReview)resumeAutomaticStpaReview(runScope);
     const abortController=record.controller;
     codeArchitectureHazardAbortRef.current=abortController;
-    setCodeArchitectureHazardMethod(selectedMethod);
     setIsRunningCodeArchitectureHazard(true);
     setCodeArchitectureHazardProgress({
+      method: selectedMethod,
       step: 0,
       total: stepDescriptionsMap[selectedMethod]?.total || 9,
       message: "Starting code architecture hazard analysis...",
@@ -14829,14 +14829,10 @@ Rules:
         scenarioRecovery: options.scenarioRecovery,
         enableScenarioResume: true,
         incremental: options.incremental===true,
-        confirmScenarioReuse: () => {
-          if (!isCurrentRun()) return false;
-          if (window.confirm('An interrupted STPA has a matching plan. Reuse validated parts with identical prompts?')) return true;
-          return isCurrentRun() && window.confirm('Start fresh and replace the interrupted checkpoint? This may repeat paid requests. Cancel keeps the checkpoint and stops the run.') ? 'fresh' : false;
-        },
-        confirmScenarioRequests: ({remaining,scenarios,relationships,focused,retryLimit,checkpoint,concurrency,incremental,crossScenario}) => isCurrentRun() && window.confirm(
-          `This scope covers ${relationships.toLocaleString()} eligible relationships across ${scenarios} scenario(s). ${crossScenario ? 'Later scenarios can reuse validated software actions and constraints from the first scenario. Guide decisions are evaluated separately. ' : ''}${focused ? 'All interactions are indexed. Only selected evidence is sent for detailed analysis. Other rows remain unassessed. ' : ''}${incremental ? 'Matching saved model responses will be revalidated. Manual report edits are not carried forward. ' : ''}xHandle may send up to ${remaining} planned request(s) to the configured model.${concurrency ? ' Up to '+concurrency+' independent requests can run together.' : ''}${retryLimit ? ' Failed validation may trigger up to '+retryLimit+' additional correction request(s), at most one per part or shared plan.' : ''} Each request may incur charges.${checkpoint ? ' Validated parts are stored locally for recovery until completion or expiry after 24 hours.' : ''} Review interactions across parts in the saved draft. Continue?`
-        ),
+        // Run authorizes the selected scope. Keep the stale-scope and stop
+        // guards for the asynchronous planning and checkpoint lookup steps.
+        confirmScenarioReuse: isCurrentRun,
+        confirmScenarioRequests: isCurrentRun,
         onScenarioRecovery: value => { scenarioRecovery = value; },
         cbaRows: projectScopedHazardRows,
         method: selectedMethod,
@@ -14864,7 +14860,7 @@ Rules:
           const message = nextProgress?.message
             || stepDescriptionsMap[selectedMethod]?.steps?.[step]
             || "Running code architecture hazard analysis...";
-          record.progress={step,total,message,...codeHazardActivityDetail(nextProgress),scenarioStages:nextProgress?.scenarioStages};
+          record.progress={method:selectedMethod,step,total,message,...codeHazardActivityDetail(nextProgress),scenarioStages:nextProgress?.scenarioStages};
           if (isCurrentRun()) setCodeArchitectureHazardProgress(record.progress);
           reportUpdate(actId, {
             step,
@@ -14879,7 +14875,7 @@ Rules:
           const step = patch?.step ?? 0;
           const total = patch?.indeterminate ? 0 : patch?.total || stepDescriptionsMap[selectedMethod]?.total || 9;
           const message = patch?.message || "Running code architecture hazard analysis...";
-          record.progress={step,total,message,...codeHazardActivityDetail(patch)};
+          record.progress={method:selectedMethod,step,total,message,...codeHazardActivityDetail(patch)};
           if (isCurrentRun()) setCodeArchitectureHazardProgress(record.progress);
           reportUpdate(actId, {
             step,
@@ -15010,7 +15006,6 @@ Rules:
       const restored = await getLatestCodeArchitectureHazardRun(scope, { paged: true, workingSet: true });
       if (hazardContextScope.current !== `${scope.projectId}:${snapshot.contextRepoId}`) return;
       commitCodeArchitectureHazardRun(restored);
-      if (restored?.hazardMethod) setCodeArchitectureHazardMethod(restored.hazardMethod);
       setCodeArchitectureHazardContexts(contexts);
       setSelectedCodeArchitectureHazardContextId('all');
       setCodeHazardResetStatus({ kind: 'restored', canUndo: false, message: 'The cleared hazard analysis was restored.' });
@@ -18462,6 +18457,7 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
                       organizationContext={currentCbaOrganizationContext}
                       importInputRef={codeArchitectureHazardCsvInputRef}
                       cbaRows={projectScopedHazardRows}
+                      startBlocked={!!projectScenarioError || !!hazardSelectionError || codeHazardResetBusy}
                       analysisBlocked={projectHazardScope.blocked || !!projectScenarioError || !!hazardSelectionError}
                       analysisScopeControl={<><ProjectHazardScopeControl scope={{...projectHazardScope, savedHazards:savedScopeHazards}} disabled={isRunningCodeArchitectureHazard || codeHazardResetBusy}/>{(projectScenarioError || hazardSelectionError) && <p role="alert">{projectScenarioError || hazardSelectionError}</p>}</>}
                       latestRun={hazardRestoration.scopeReady ? codeArchitectureHazardRun : null}

@@ -365,6 +365,12 @@ async function analyze(options,openResume) {
     if (recovery) options.onScenarioRecovery?.(recovery);
     throw new Error('Scenario-first STPA stopped before sending any new requests.');
   }
+  if (remaining) {
+    const planned=remaining+Number(semantic && !recovery);
+    setProgress({indeterminate:true,statusLabel:'xHandle · Request plan',
+      message:contexts.length+' scenario(s) · '+selectionInput.ids.length.toLocaleString()+' relationships · up to '+planned+' requests'+
+        (retryLimit ? ' and '+retryLimit+' validation retries' : '')});
+  }
   let priorAudit;
   const prior=options.previousRun;
   if (options.incremental && semantic && !recovery && !options.regenerate && !focusedMode &&
@@ -808,7 +814,7 @@ async function analyze(options,openResume) {
     organizationProfileProvenance:provenance,
     generatedSheets:{Summary,'Scenario Audit':audit, 'Functional Decomposition':decomposition, 'Guide Phrase Decisions':decisions},
   }, {repoMeta});
-  setProgress({indeterminate:true,statusLabel:'xHandle · Local storage',progressLabel:results.length + ' findings',message:'Saving scenario-first STPA draft · ' + coverage});
+  setProgress({indeterminate:true,statusLabel:'xHandle · Local storage',progressLabel:results.length + ' findings',message:'Saving STPA draft · ' + coverage});
   await ready();
   guard(signal);
   let nextSaveUpdate=0;
@@ -819,12 +825,12 @@ async function analyze(options,openResume) {
       if(Date.now()<nextSaveUpdate)return;
       nextSaveUpdate=Date.now()+1000;
       setProgress({indeterminate:true,statusLabel:'xHandle · Local storage',
-        message:'Saving scenario-first STPA draft',
+        message:'Saving STPA draft',
         progressLabel:results.length+' findings · '+completed.toLocaleString()+' pages written'});
     },
   });
   if (cache) await cache.clear().catch(cacheWarning);
   if (recovery || crossScenario) clearCheckpoint(checkpointKey(input.projectId,input.repoId,options.selectedOperationalContextId),scope);
-  setProgress({step:100,total:100,message:'Scenario-first STPA draft saved · ' + coverage + (reused.size ? ' · '+reused.size+' parts reused' : '')});
+  setProgress({step:100,total:100,message:'STPA draft saved · ' + coverage + (reused.size ? ' · '+reused.size+' parts reused' : '')});
   return run;
 }

@@ -1,3 +1,4 @@
+import {useEntireProjectStart} from './HazardAnalysisStart';
 import React, {useEffect, useMemo, useState} from 'react';
 import CodeArchitectureHazardPanel from './SavedHazardPanelLoader';
 import {getCodeArchitectureHazardRunById} from './codeArchitectureHazardStore';
@@ -11,7 +12,8 @@ export default function ScopeAwareHazardPanel({savedCatalog, hazardScope, projec
   const [loaded, setLoaded] = useState({});
   const runs = useMemo(() => matchingScopeHazards(savedCatalog.runs, hazardScope), [savedCatalog.runs, hazardScope]);
   const explicit = choice?.selection === selection ? choice.id : undefined;
-  const canBrowse = !props.isRunning && !props.isResetting && !hazardScope.awaitingSelection && hazardScope.mode !== 'legacy';
+  const analysisStart = useEntireProjectStart({...props, hazardScope, projectId});
+  const canBrowse = !analysisStart.pending && !props.isRunning && !props.isResetting && !hazardScope.awaitingSelection && hazardScope.mode !== 'legacy';
   const selectedId = canBrowse ? explicit ?? (props.restoration?.status === 'empty' ? runs[0]?.id : '') : '';
   const metadata = runs.find(run => run.id === selectedId);
   const related = metadata && metadata.id !== props.latestRun?.id;
@@ -42,7 +44,7 @@ export default function ScopeAwareHazardPanel({savedCatalog, hazardScope, projec
         selectedOperationalContextId="all" restoration={{status:'loaded'}}
         toolbarCollapsed={props.toolbarCollapsed} onToolbarCollapsedChange={props.onToolbarCollapsedChange}
       /> : <p role={current.error ? 'alert' : 'status'} className="p-3">{current.error || 'Loading saved analysis…'}</p>
-      : <CodeArchitectureHazardPanel {...props}/>}
+      : <CodeArchitectureHazardPanel {...props} analysisStart={analysisStart} hazardScope={hazardScope}/>}
     </div>
   </div>;
 }

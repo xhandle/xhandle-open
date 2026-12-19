@@ -1,3 +1,4 @@
+import HazardAnalysisStart from './HazardAnalysisStart';
 import {sheetReadOptions} from './hazardSheetProjection';
 import {downloadHazardFile} from './downloadHazardFile';
 import {hazardCsvParts} from './hazardCsvStream';
@@ -47,7 +48,7 @@ import {
   getHazardOperationalContextLabel,
 } from "../project-hazard-analysis/hazardOperationalContexts";
 import {
-  CODE_ARCHITECTURE_HAZARD_METHOD_OPTIONS, SCENARIO_STPA,
+  CODE_ARCHITECTURE_HAZARD_METHOD_OPTIONS, SCENARIO_STPA, unfinishedLegacyMethod,
 } from "./codeArchitectureHazardTypes";
 import { effectiveCodeArchitectureHazardRows, isCodeArchitectureHazardAnalysisStale } from "./codeArchitectureHazardUtils";
 import { summarizeCodeArchitectureHazardEligibility } from "./codeArchitectureHazardEligibility";
@@ -57,6 +58,8 @@ import CodeArchitectureHazardSummaryTable from "./CodeArchitectureHazardSummaryT
 
 export function PreparedCodeArchitectureHazardPanel({
   analysisScopeControl,
+  analysisStart,
+  hazardScope,
   analysisBlocked = false,
   preparedView,
   tablePage,
@@ -70,7 +73,7 @@ export function PreparedCodeArchitectureHazardPanel({
   splitView = false,
   onSplitViewChange,
   onImportSummary,
-  method,
+  method = SCENARIO_STPA,
   onMethodChange,
   onRunAnalysis,
   onRetrySave,
@@ -237,6 +240,7 @@ export function PreparedCodeArchitectureHazardPanel({
     }) : false,
     [latestRun, cbaRows, operationalContexts, selectedOperationalContextId, organizationContext, preparedView]
   );
+  const resumeMethod = unfinishedLegacyMethod(latestRun);
   const savedProfile = latestRun?.organizationProfileProvenance;
   const eligibilityLabel = method === SCENARIO_STPA
     ? (eligibilitySummary.needsReview ? ' · '+eligibilitySummary.needsReview+' without an eligibility decision' : '')
@@ -246,7 +250,7 @@ export function PreparedCodeArchitectureHazardPanel({
   const statusMessage = sourceFreshnessUnknown ? 'Saved scope results. Freshness against the current architecture has not been checked.' : reviewPending ? 'Automatic Claude Code review is pending. Final results will appear after review.' : isStale ? "Architecture, operational context or organization guidance changed since this run. Re-run before generating new remediation findings." : hasLineItems ? `${summaryCount} saved findings. Line items are counted separately.` : tablePage ? `${summaryCount} saved rows. Scroll to explore the complete table.` : latestRun?.runState === 'incomplete' ? 'Incomplete analysis; validated rows are available for inspection. Continue to finish.' : latestRun
     ? isStale
       ? "Architecture, operational context or organization guidance changed since this run. Re-run before generating new remediation findings."
-      : `Latest ${latestRun.hazardMethod || "hazard"} run has ${summaryCount} summary row${summaryCount === 1 ? "" : "s"}.`
+      : `Latest ${latestRun.hazardMethod === SCENARIO_STPA ? "STPA" : latestRun.hazardMethod || "hazard"} run has ${summaryCount} summary row${summaryCount === 1 ? "" : "s"}.`
     : "Run hazard analysis first for grounded remediation recommendations.";
   const statusTone = !sourceFreshnessUnknown && latestRun && latestRun.runState !== 'incomplete' && !reviewPending && !isStale ? "success" : "default";
 
@@ -290,7 +294,7 @@ export function PreparedCodeArchitectureHazardPanel({
       {restoration.errorCode === HAZARD_SOURCE_INCOMPLETE && !reviewMode && <div className="p-3">
         <button type="button" className="rounded bg-blue-600 px-3 py-2 text-sm text-white disabled:opacity-50"
           disabled={analysisBlocked || !onRunAnalysis || eligibilitySummary.include === 0}
-          onClick={() => onRunAnalysis?.(method, {regenerate:true})}>Start a new hazard analysis</button>
+          onClick={() => onRunAnalysis?.(SCENARIO_STPA, {regenerate:true})}>Start a new hazard analysis</button>
         <p className="mt-2 text-sm text-slate-600">This creates a new analysis from the current architecture. Existing saved records are retained.</p>
       </div>}
     </div>;
@@ -352,19 +356,19 @@ export function PreparedCodeArchitectureHazardPanel({
           {!toolbarCollapsed && <fieldset disabled={isRunning || importing || reviewMode}>{analysisScopeControl}</fieldset>}
           <ProjectTabToolbarField label="Method" collapsed={toolbarCollapsed}>
             <select
-              value={method}
+              aria-label="Hazard method"
+              value={SCENARIO_STPA}
               onChange={(event) => onMethodChange?.(event.target.value)}
               className="w-full rounded-md border border-slate-200 bg-white px-2 py-2 text-xs font-medium text-slate-700"
               disabled={isRunning || importing || reviewMode}
             >
-              {method === 'FHA' && <option value="FHA" disabled>FHA (saved analysis)</option>}
               {CODE_ARCHITECTURE_HAZARD_METHOD_OPTIONS.map((option) => (
                 <option key={option.value} value={option.value}>{option.label}</option>
               ))}
             </select>
           </ProjectTabToolbarField>
           {method === SCENARIO_STPA && !toolbarCollapsed && (
-            <p className="max-w-xs text-xs text-slate-600">Scenario-first v6 · Organization profile — {profileLabel(organizationContext)}. Seven guide phrases per control action. Large scenarios use multiple requests. All line items shows each finding in its own row, followed by uncited records. Findings shows the full analysis.</p>
+            <p className="max-w-xs text-xs text-slate-600">Organization profile — {profileLabel(organizationContext)}. Seven guide phrases per control action. Large scenarios use multiple requests. All line items shows each finding in its own row, followed by uncited records. Findings shows the full analysis.</p>
           )}
           <ProjectTabToolbarField label="Project scenario" collapsed={toolbarCollapsed}>
             <select
@@ -395,29 +399,23 @@ export function PreparedCodeArchitectureHazardPanel({
             tone={eligibilitySummary.needsReview > 0 ? "warning" : "success"}
             title={`${eligibilitySummary.include} included, ${eligibilitySummary.exclude} excluded${eligibilityLabel}`}
           >
-            {eligibilitySummary.include} included · {eligibilitySummary.exclude} excluded{eligibilityLabel}
+            {hazardScope?.awaitingSelection ? 'Eligibility checked when you run' :
+              <>{eligibilitySummary.include} included · {eligibilitySummary.exclude} excluded{eligibilityLabel}</>}
             {eligibilitySummary.needsReview > 0 ? " (unresolved rows will not be analyzed)" : ""}
           </ProjectTabToolbarStatus>
-          {!reviewMode && (
-            <ProjectTabToolbarButton
-              icon={<Sparkles size={17} />}
-              label={method === SCENARIO_STPA ? "Run scenario-first STPA" : latestRun ? "Continue hazard analysis" : "Run hazard analysis"}
-              collapsed={toolbarCollapsed}
-              tone="primary"
-              onClick={() => onRunAnalysis?.(method)}
-              disabled={analysisBlocked || reviewPending || isRunning || importing || eligibilitySummary.include === 0}
-            />
-          )}
+          {!reviewMode && <HazardAnalysisStart start={analysisStart} onRunAnalysis={onRunAnalysis}
+            collapsed={toolbarCollapsed} disabled={reviewPending || isRunning || importing}
+            blocked={analysisBlocked || eligibilitySummary.include === 0} />}
           {latestRun?.hazardMethod===SCENARIO_STPA && method === SCENARIO_STPA && !isRunning && !reviewMode &&
             process.env.REACT_APP_SEMANTIC_STPA==='true' && process.env.REACT_APP_STPA_FOCUSED_EVIDENCE!=='true' && (
             <ProjectTabToolbarButton icon={<Sparkles size={17} />} label="Reuse unchanged STPA parts"
               collapsed={toolbarCollapsed} onClick={() => onRunAnalysis?.(method, {incremental:true})}
               disabled={analysisBlocked || reviewPending || importing || eligibilitySummary.include === 0} />
           )}
-          {latestRun && method !== SCENARIO_STPA && !isRunning && !reviewMode && (
-            <ProjectTabToolbarButton icon={<Sparkles size={17} />} label="Regenerate hazard analysis"
-              collapsed={toolbarCollapsed} onClick={() => onRunAnalysis?.(method, {regenerate: true})}
-              disabled={analysisBlocked || importing || eligibilitySummary.include === 0} />
+          {resumeMethod && !isRunning && !reviewMode && (
+            <ProjectTabToolbarButton icon={<Sparkles size={17} />} label="Continue hazard analysis"
+              collapsed={toolbarCollapsed} onClick={() => onRunAnalysis?.(resumeMethod)}
+              disabled={analysisBlocked || importing || !onRunAnalysis || eligibilitySummary.include === 0} />
           )}
           {isRunning && !reviewMode && (
             <ProjectTabToolbarButton
@@ -555,7 +553,7 @@ export function PreparedCodeArchitectureHazardPanel({
           <p className="mt-2 text-slate-500">Corrections are applied automatically. Final results will appear when review and validation finish.</p>
         </div> : (isRunning || showSummary) ? (
           <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-3">
-            {isRunning && (method === SCENARIO_STPA
+            {isRunning && ((progress?.method || method) === SCENARIO_STPA
               ? <ScenarioStpaProgress progress={progress} />
               : <TablePreparationProgress label={progress?.message || "Running code architecture hazard analysis"} />)}
             {SHOW_TABLE_REVIEW_NOTICES && !hasLineItems && unresolvedApplicabilityCount > 0 && (
@@ -598,7 +596,7 @@ export function PreparedCodeArchitectureHazardPanel({
           </div>
         ) : (
           <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-sm text-slate-500">
-            {eligibilitySummary.include === 0
+            {hazardScope?.awaitingSelection ? 'Run hazard analysis for the entire project or choose specific CSCIs.' : eligibilitySummary.include === 0
               ? `No eligible interfaces are available: ${eligibilitySummary.exclude} excluded${eligibilityLabel}. Open Architecture Diagram → Table to review Hazard Analysis Eligibility and its rationale, or generate the Functional model. Adding a scenario does not change eligibility.`
               : 'Run the code architecture hazard analysis to populate reviewable results.'}
           </div>

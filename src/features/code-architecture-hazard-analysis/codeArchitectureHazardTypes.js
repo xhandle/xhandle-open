@@ -9,9 +9,15 @@ export const CODE_ARCHITECTURE_HAZARD_REVIEW_STATUSES = {
 export const SCENARIO_STPA = "STPA-Scenario";
 
 export const CODE_ARCHITECTURE_HAZARD_METHOD_OPTIONS = [
-  { value: "STPA-Textbook", label: "STPA" },
-  { value: SCENARIO_STPA, label: "STPA – Scenario-first" },
-  { value: "HARA", label: "HARA" },
+  { value: SCENARIO_STPA, label: "STPA" },
 ];
 
 export const CODE_ARCHITECTURE_HAZARD_ARTIFACT_TYPE = "code_architecture_hazard_summary_table";
+
+// An interrupted analysis keeps its original method independently of the picker.
+export function unfinishedLegacyMethod(run) {
+  const attempt = run?.pendingAttempt || run;
+  if (attempt?.runState !== "incomplete") return null;
+  const method = attempt.hazardMethod || run.hazardMethod || (run.hazardGenerationMode === "bounded" ? "STPA-Textbook" : null);
+  return ["STPA-Textbook", "HARA"].includes(method) ? method : null;
+}

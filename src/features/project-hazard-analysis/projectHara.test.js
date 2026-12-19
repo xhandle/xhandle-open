@@ -59,8 +59,8 @@ test('equivalent outcome wording shares one consolidated goal and highest linked
   expect(read(result.Summary[1],'Safety Goal ID')).toBe(read(result.Summary[2],'Safety Goal ID'));
   expect(result['Safety Goals'][1][2]).toBe('ASIL D');
 });
-test('HARA is selectable in Projects; FHA is removed only from new CBA method options', () => {
+test('Projects retain HARA while new code architecture analyses use STPA', () => {
   expect(normalizeProjectHazardMethod(' HARA ')).toBe('HARA');
   expect(normalizeProjectHazardMethod('STPA')).toBe('STPA-Textbook');
-  expect(CODE_ARCHITECTURE_HAZARD_METHOD_OPTIONS.map(item => item.value)).toEqual(['STPA-Textbook','STPA-Scenario','HARA']);
+  expect(CODE_ARCHITECTURE_HAZARD_METHOD_OPTIONS).toEqual([{value:'STPA-Scenario',label:'STPA'}]);
 });

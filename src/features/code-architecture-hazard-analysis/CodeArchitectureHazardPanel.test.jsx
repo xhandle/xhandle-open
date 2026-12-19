@@ -34,7 +34,7 @@ it('offers explicit regeneration for missing source data without treating it as 
     const button=[...host.querySelectorAll('button')].find(item=>item.textContent==='Start a new hazard analysis');
     expect(button).toBeTruthy();expect(button.disabled).toBe(false);
     expect(onRunAnalysis).not.toHaveBeenCalled();act(()=>button.click());
-    expect(onRunAnalysis).toHaveBeenCalledWith('STPA-Textbook',{regenerate:true});
+    expect(onRunAnalysis).toHaveBeenCalledWith('STPA-Scenario',{regenerate:true});
     expect(host.textContent).toContain('Existing saved records are retained');
     expect(host.textContent).not.toContain('Upgrade saved table storage');
   } finally {act(()=>root.unmount());host.remove();}
@@ -73,7 +73,7 @@ describe("CodeArchitectureHazardPanel eligibility gate", () => {
         .find((button) => button.textContent.includes("Run hazard analysis"));
       expect(runButton.disabled).toBe(false);
       act(() => runButton.click());
-      expect(onRunAnalysis).toHaveBeenCalledWith("STPA-Textbook");
+      expect(onRunAnalysis).toHaveBeenCalledWith("STPA-Scenario");
     } finally {
       act(() => root.unmount());
       host.remove();
@@ -276,12 +276,32 @@ it('prepares a blank CSV only on explicit request and exposes cancellation',()=>
  }finally{act(()=>root.unmount());host.remove();}
 });
 
+it.each(['HARA', 'STPA-Textbook'])('keeps saved %s separate from the new STPA action', hazardMethod => {
+  const onRunAnalysis = jest.fn();
+  const latestRun = {id:'saved', hazardMethod, runState:'incomplete',
+    generatedSheets:{Summary:[['Hazard'],['Saved finding']]}};
+  const {host,root} = renderPanel({method:undefined, latestRun, onRunAnalysis,
+    cbaRows:[{from:'Monitor',action:'Report status',to:'Display',hazardAnalysisEligibility:'Include',hazardAnalysisEligibilitySource:'manual'}]});
+  try {
+    const picker = host.querySelector('[aria-label="Hazard method"]');
+    expect([...picker.options].map(o=>[o.value,o.text])).toEqual([['STPA-Scenario','STPA']]);
+    const click = label => act(()=>[...host.querySelectorAll('button')].find(b=>b.textContent===label).click());
+    click('Continue hazard analysis');
+    expect(onRunAnalysis).toHaveBeenLastCalledWith(hazardMethod);
+    click('Run hazard analysis');
+    expect(onRunAnalysis).toHaveBeenLastCalledWith('STPA-Scenario');
+    expect(latestRun.hazardMethod).toBe(hazardMethod);
+  } finally {act(()=>root.unmount());host.remove();}
+});
+
 it('offers scenario-first STPA and runs the selected method', () => {
   const onRunAnalysis = jest.fn();
   const {host,root} = renderPanel({method:'STPA-Scenario',onRunAnalysis,
     cbaRows:[{from:'Scheduler',action:'Set speed',to:'Drive',hazardAnalysisEligibility:'Include',hazardAnalysisEligibilitySource:'manual'}]});
-  expect(host.querySelector('option[value="STPA-Scenario"]').selected).toBe(true);
-  const button = [...host.querySelectorAll('button')].find(item => item.textContent.includes('Run scenario-first STPA'));
+  const picker=host.querySelector('[aria-label="Hazard method"]');
+  expect([...picker.options].map(o=>[o.value,o.text])).toEqual([['STPA-Scenario','STPA']]);
+  expect(picker.value).toBe('STPA-Scenario');
+  const button = [...host.querySelectorAll('button')].find(item => item.textContent.includes('Run hazard analysis'));
   act(() => button.click());
   expect(onRunAnalysis).toHaveBeenCalledWith('STPA-Scenario');
   act(() => root.unmount());
@@ -293,7 +313,7 @@ it('shows the live scenario stage, model and observed counters', () => {
     message:'System hazards and constraints',statusLabel:'Test model',progressLabel:'3 hazards · 9s elapsed',
     scenarioStages:[{tool:'Source indexing',task:'Grouping functions'},{tool:'Test model',task:'System hazards and constraints'}],
   }});
-  const panel = host.querySelector('[aria-label="Scenario-first STPA activity"]');
+  const panel = host.querySelector('[aria-label="STPA activity"]');
   expect(panel.textContent).toContain('Test model');
   expect(panel.textContent).toContain('3 hazards · 9s elapsed');
   expect(panel.textContent).toContain('Grouping functions');

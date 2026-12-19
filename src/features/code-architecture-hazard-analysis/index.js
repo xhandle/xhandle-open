@@ -3,6 +3,7 @@ export { default as CodeArchitectureHazardSummaryTable } from "./CodeArchitectur
 export {
   CODE_ARCHITECTURE_HAZARD_ARTIFACT_TYPE,
   CODE_ARCHITECTURE_HAZARD_METHOD_OPTIONS,
+  SCENARIO_STPA,
   CODE_ARCHITECTURE_HAZARD_REVIEW_STATUSES,
   CODE_ARCHITECTURE_HAZARD_SOURCE_TYPE,
 } from "./codeArchitectureHazardTypes";
