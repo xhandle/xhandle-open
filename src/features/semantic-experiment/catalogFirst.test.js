@@ -1,4 +1,4 @@
-import { scanPython, generateCatalogFirst } from './catalogFirst';
+import { distinguishRoles, scanPython, generateCatalogFirst } from './catalogFirst';
 import { verify } from './live';
 import { parse } from './catalog';
 
@@ -14,6 +14,19 @@ const roles = [
 ];
 const edge = { refs: [1], to: 'write', action: 'Submit sample', details: 'Pass sample for recording', kind: 'data' };
 const response = async (_, signal, { kind }) => kind === 'capabilities' ? { roles } : { edges: [edge] };
+
+test('role qualifiers preserve existing names and distinguish repeated callers in one file', () => {
+  const names = ['Read', 'Read', 'Read', 'Read (sensor.py)', 'Read', 'Read'];
+  const entries = names.map((name, i) => ({
+    name, key: 'role' + i, path: ['System', 'Inputs', i === 4 ? 'Other' : 'Sampler']
+  }));
+  const qualify = () => distinguishRoles(entries, role => role.key === 'role5' ? undefined : 'sensor.py');
+  qualify();
+  const expected = ['Read', 'Read (sensor.py) #2', 'Read (sensor.py) #3', 'Read (sensor.py)', 'Read', 'Read (role5)'];
+  expect(entries.map(role => role.name)).toEqual(expected);
+  qualify();
+  expect(entries.map(role => role.name)).toEqual(expected);
+});
 
 test('selection preserves unselected evidence outside the importable functional CSV', async () => {
   const scan = await scanPython(provider);

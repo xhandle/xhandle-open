@@ -1,5 +1,5 @@
 import {focusReview,overviewBatches,reviewBatches} from './focusedReview';
-import { compileEdges, label } from './catalogFirst';
+import { compileEdges, distinguishRoles, label } from './catalogFirst';
 import { serialize,index } from './catalog';
 
 const check=(ok,msg)=>{if(!ok)throw Error(msg);};
@@ -135,14 +135,7 @@ export async function abstractGraph(scan,{run,ask,requests}){
   }
   const final=combine(edges,results.flatMap(x=>x.merges||[]));
   const visible=new Set(final.flatMap(e=>[e.from,e.to]));
-  if(scan.fresh){
-    const identities=new Set();
-    for(const r of roles.filter(r=>visible.has(r.key))){
-      const id=JSON.stringify([r.path,r.name]);
-      if(identities.has(id)) r.name+=' ('+(callers[r.callers[0]-1]?.[1]||r.key)+')';
-      identities.add(id);
-    }
-  }
+  distinguishRoles(roles.filter(r=>visible.has(r.key)), r=>callers[r.callers[0]-1]?.[1]);
   const matrix=new Map(),catalog=new Map();
   for(const r of roles.filter(r=>visible.has(r.key))){
     const k=JSON.stringify(r.path.slice(1));

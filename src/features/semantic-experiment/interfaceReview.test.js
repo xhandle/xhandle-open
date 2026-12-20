@@ -1,4 +1,5 @@
 import {matchInterfaces,consolidate,reviewInterfaces} from './interfaceReview';
+import {parse} from './catalog';
 import {verify} from './live';
 jest.mock('../../components/LiteSummaryDiagramReactFlowGitHub',()=>()=>null);
 const pub={role:'a',channel:'/samples',type:'pkg::Sample',refs:[1,3],kind:'publisher',conditions:[]};
@@ -99,4 +100,23 @@ test('declaration-only actions stay paired and virtual operations preserve their
   verify(result.candidate);
   contracts[0].support=[99];
   await expect(reviewInterfaces(scan,options)).rejects.toThrow(/Invalid dispatch/);
+});
+
+test('regrouping capabilities keeps same-named endpoints distinct and preserves their evidence',async()=>{
+  const roles=['Input','Output'].map((area,i)=>({
+    key:String(i),callers:[i+1],name:'Check sample',details:'Validate '+area,path:['System',area,'Validation']
+  }));
+  const ledger=[1,2,3].map(ref=>({ref,trace:'t'+ref,evidence:{to:'sample'},decision:[ref,'A']}));
+  const scan={fresh:true,files:[],callers:[[1,'input.cpp','check'],[2,'output.cpp','check']],sites:[],
+    baseline:{roles,ledger,edges:[]},
+    interfaces:{ports:[{...pub,role:'0'},{...sub,role:'1'}],links:[[0,1]],config:[],extra:[],gaps:[]}};
+  const result=await reviewInterfaces(scan,{profile:{report:{stages:{}},header:()=>''},send:async(p,s,{kind})=>
+    kind==='hierarchy'?{groups:[['Samples',[1,2]]]}:{findings:[],explained:[]}});
+  expect(result.counts.endpoints).toBe(2);
+  expect(result.roles[0].name).toBe('Check sample');
+  expect(result.roles[1].name).toContain('output.cpp');
+  const [[interaction,from,to]]=parse(result.candidate);
+  expect(from).not.toBe(to);
+  for(const item of result.ledger)expect(item.interactions).toEqual([interaction]);
+  verify(result.candidate);
 });

@@ -158,6 +158,33 @@ export async function generateCatalogFirst(scan, { send, signal, progress = () =
     unselected: sites.length - counts.traces };
 }
 
+// Function IDs depend on the final hierarchy and name. Reserve original names
+// first so a generated suffix cannot take another role's existing identity.
+export function distinguishRoles(roles, qualifier) {
+  const identity = (role, name = role.name) => JSON.stringify([role.path, name]);
+  const reserved = new Set(roles.map(role => identity(role)));
+  const seen = new Set();
+  const next = new Map();
+  for (const role of roles) {
+    const original = identity(role);
+    if (!seen.has(original)) {
+      seen.add(original);
+      continue;
+    }
+    const base = role.name + ' (' + (qualifier(role) || role.key) + ')';
+    const key = identity(role, base);
+    let number = next.get(key) || 1;
+    let name;
+    do {
+      name = number === 1 ? base : base + ' #' + number;
+      number++;
+    } while (reserved.has(identity(role, name)));
+    next.set(key, number);
+    reserved.add(identity(role, name));
+    role.name = name;
+  }
+}
+
 export function compileEdges(edges, keys, ledger, source) {
   const roleId = role => 'functional-function:' + digest([role.path, role.name]);
   return edges.map(edge => {

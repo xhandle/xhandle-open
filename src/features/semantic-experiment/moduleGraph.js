@@ -1,7 +1,7 @@
 import {focusReview,reviewBatches} from './focusedReview';
 import { profileInstruction } from './profileExperiment';
 import { enrichSites, hybridPrompts } from './hybrid';
-import { compileEdges, digest, label } from './catalogFirst';
+import { compileEdges, distinguishRoles, digest, label } from './catalogFirst';
 import { index, serialize } from './catalog';
 import { inspectCoverage, decisionsFor } from './coverage';
 import parseJson from '../code-architecture-context/parseCodeAnalysisJson';
@@ -364,16 +364,10 @@ export async function generateModular(scan,{send,signal,progress=()=>{},cache,pr
     if(code==='A')edges.push({refs:[ref],from,to,kind,action,details});
   }
   check((edges.length || scan.interfaces?.ports?.length || scan.interfaces?.contracts?.length) && decisions.size===sites.length,'Incomplete model');
-  const identities = new Set();
-  for(const role of roles) {
-    const key = JSON.stringify([role.path,role.name]);
-    if(identities.has(key)) {
-      const [id] = role.callers;
-      check(id, 'Duplicate provider role');
-      role.name += ' (' + callers[id-1][1] + ' · ' + callers[id-1][2] + ')';
-    }
-    identities.add(JSON.stringify([role.path,role.name]));
-  }
+  distinguishRoles(roles, role => {
+    const caller = callers[role.callers[0]-1];
+    return caller && caller[1] + ' · ' + caller[2];
+  });
   const rows=compileEdges(edges,keys,ledger,'screening-deferred');
   for (const row of rows) row[5]='Hazard eligibility deferred to hazard analysis.';
   const {counts}=index(rows);

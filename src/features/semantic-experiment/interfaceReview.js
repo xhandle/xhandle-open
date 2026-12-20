@@ -2,7 +2,7 @@ import {focusReview,portOwners,reviewBatches} from './focusedReview';
 import { abstractGraph } from "./abstraction";
 import { allocateDomains } from "./domainCatalog";
 import parseJson from '../code-architecture-context/parseCodeAnalysisJson';
-import { compileEdges, digest, label } from './catalogFirst';
+import { compileEdges, distinguishRoles, digest, label } from './catalogFirst';
 import { serialize, index } from './catalog';
 import { profileInstruction } from './profileExperiment';
 
@@ -268,6 +268,7 @@ export async function reviewInterfaces(scan,{send,cache,profile,signal,progress=
   const final=[...unique.values()];
   if(scan.domainCatalog)allocateDomains(roles,final,scan.callers,scan.domainCatalog);
   const visible=new Set(final.flatMap(e=>[e.from,e.to]));
+  distinguishRoles(roles.filter(r=>visible.has(r.key)), r=>sourceKeys.get(r.callers[0])?.[0]);
   const orphan=roles.filter(r=>r.callers.length&&!visible.has(r.key));
   const sections=chunk(final.map((e,i)=>[i+1,e.from,e.to,e.kind,e.action.slice(0,75),ledger[e.refs[0]-1].evidence.to?.slice(0,65),e.details.slice(0,115)]),80);
   const selected=scan.fresh?focusReview(sections.flat(),([id])=>{
