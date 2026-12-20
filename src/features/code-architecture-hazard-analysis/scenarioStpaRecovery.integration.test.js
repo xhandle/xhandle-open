@@ -1164,3 +1164,136 @@ if (process.env.STPA_SYNTHETIC_MEMORY_TEST==='true') {
     }
   },240000);
 }
+
+function completePart(prompt) {
+  const data=JSON.parse(prompt.split('\n').at(-1));
+  const id=data.evidence[0][3][0][0];
+  const draft=compactDraft();
+  for (const action of draft.controlActions) {
+    action.anchorRowIds=[id];
+    for (const key of keys) for (const f of action[key].findings) f.sourceRowIds=[id];
+  }
+  return JSON.stringify(draft);
+}
+
+const truncatePart=async (prompt,b,c,d,options)=>{
+  options.onStreamText('{"incomplete":');
+  options.onResponseMetadata({finishReason:'max_tokens'});
+};
+
+test('a truncated shared plan retries with fewer examples without narrowing scenario evidence',async()=>{
+  const input=automaticInput('synthetic-plan-limit');
+  fetchLLMResponse.mockReset().mockImplementationOnce(truncatePart)
+    .mockResolvedValueOnce(JSON.stringify(candidatePlan())).mockImplementation(completePart);
+  const sheets=(await run(input)).generatedSheets;
+  const first=JSON.parse(sheets['Scenario Audit'][1][1]);
+  expect(first.review.semantic.plan.stats.sampleIds).toHaveLength(4);
+  expect(first.selection.ids).toEqual([2,3,4,5,6,7,8]);
+  expect(fetchLLMResponse).toHaveBeenCalledTimes(6);
+});
+
+test('a parallel output limit splits only the failed part and restores both children in order',async()=>{
+  const input=automaticInput('synthetic-parallel-limit');
+  let interrupted=true;
+  fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan()))
+    .mockImplementation(async (prompt,...args)=>{
+      const data=JSON.parse(prompt.split('\n').at(-1));
+      if (data.context.scenario==='Midday') {
+        if (!data.subpart) return truncatePart(prompt,...args);
+        if (data.subpart==='B' && interrupted) throw Error('Synthetic interruption');
+      }
+      return completePart(prompt);
+    });
+  await expect(run(input)).rejects.toThrow('Synthetic interruption');
+  interrupted=false;
+  // The pool stops admitting new work on a transport error. The last
+  // scenario may still be unsent, but completed peers must never repeat.
+  const sentLast=fetchLLMResponse.mock.calls.slice(1).some(([p])=>p.includes('"scenario":"Overnight"'));
+  fetchLLMResponse.mockClear();
+  const sheets=(await run(input)).generatedSheets;
+  const audit=sheets['Scenario Audit'].slice(1).map(row=>JSON.parse(row[1]));
+  expect(audit.map(r=>r.context.scenario)).toEqual(['Morning','Midday','Midday','Evening','Overnight']);
+  expect(audit.slice(1,3).flatMap(r=>r.selection.ids).sort()).toEqual([2,3,4,5,6,7,8]);
+  expect(audit[1].local).toBe(true);
+  expect(audit[3].local).toBe(true);
+  const resumed=fetchLLMResponse.mock.calls.map(([p])=>JSON.parse(p.split('\n').at(-1)));
+  expect(resumed.map(d=>d.subpart || d.context.scenario).sort()).toEqual(sentLast ? ['B'] : ['B','Overnight']);
+  expect(sheets['Guide Phrase Decisions']).toHaveLength(5*2*7+1);
+  expect(sheets.Summary.every(row=>row.length===sheets.Summary[0].length)).toBe(true);
+});
+
+test('repeated output limits stop at four subdivisions without publishing incomplete data',async()=>{
+  const input={...automaticInput('synthetic-repeated-limit'),...largeInventory(64,'synthetic-repeated-limit')};
+  input.operationalContexts=input.operationalContexts.slice(0,1);
+  fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan())).mockImplementation(truncatePart);
+  await expect(run(input)).rejects.toThrow('token output limit');
+  expect(fetchLLMResponse).toHaveBeenCalledTimes(6);
+  expect(await getLatestCodeArchitectureHazardRun({projectId:input.projectId,repoId:'reports'})).toBeFalsy();
+});
+
+test('large automatic scope covers each relationship once after output-aware planning and subdivision',async()=>{
+  const input={...automaticInput('synthetic-bounded'),...largeInventory(1300,'synthetic-bounded')};
+  input.operationalContexts=input.operationalContexts.slice(0,1);
+  fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan()))
+    .mockImplementationOnce(truncatePart).mockImplementation(completePart);
+  const sheets=(await run(input)).generatedSheets;
+  const audit=sheets['Scenario Audit'].slice(1).map(row=>JSON.parse(row[1]));
+  expect(audit.length).toBeGreaterThan(2);
+  expect(audit.flatMap(r=>r.review.semantic.routing.map(([id])=>id)).sort((a,b)=>a-b))
+    .toEqual(input.cbaRows.map((_,i)=>i+2));
+  for (const {selection} of audit) expect(selection.ids.length).toBeLessThanOrEqual(Math.floor(selection.maxTokens/100));
+  expect(sheets['Guide Phrase Decisions']).toHaveLength(audit.length*14+1);
+});
+
+test('manual recovery keeps a completed half and rejects a different split history',async()=>{
+  const input=automaticInput('synthetic-subdivision-recovery');
+  input.operationalContexts=input.operationalContexts.slice(0,1);
+  let saved;
+  fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan()))
+    .mockImplementationOnce(truncatePart).mockImplementationOnce(completePart).mockRejectedValueOnce(Error('Stopped'));
+  await expect(run({...input,onScenarioRecovery:value=>{saved=value;}})).rejects.toThrow('Stopped');
+  expect(saved.subdivisions).toEqual([0]);
+  expect(saved.responses).toHaveLength(1);
+  fetchLLMResponse.mockReset().mockImplementation(completePart);
+  await expect(run({...input,scenarioRecovery:{...saved,subdivisions:[]}})).rejects.toThrow('request plan changed');
+  const sheets=(await run({...input,scenarioRecovery:saved})).generatedSheets;
+  expect(fetchLLMResponse).toHaveBeenCalledTimes(1);
+  expect(sheets['Scenario Audit'].slice(1).map(([id])=>id)).toEqual(['OS-01-P01A','OS-01-P01B']);
+});
+
+test('a single relationship cannot be subdivided or published from a partial stream',async()=>{
+  const input={...automaticInput('synthetic-single'),...largeInventory(1,'synthetic-single')};
+  input.operationalContexts=input.operationalContexts.slice(0,1);
+  fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan())).mockImplementation(truncatePart);
+  await expect(run(input)).rejects.toThrow('token output limit');
+  expect(fetchLLMResponse).toHaveBeenCalledTimes(2);
+});
+
+test('pre-limit automatic checkpoints retain the original request layout across restart',async()=>{
+  const {openDB}=require('idb');
+  const legacyDb=await openDB('xhandle-scenario-resume',1,{
+    upgrade(db) { db.createObjectStore('parts').createIndex('expires','expires'); },
+  });
+  const prior=new Set((await legacyDb.getAllKeys('parts')).map(k=>k[0]));
+  legacyDb.close();
+  const input={...automaticInput('synthetic-legacy-layout'),...largeInventory(180,'synthetic-legacy-layout')};
+  input.operationalContexts=input.operationalContexts.slice(0,1);
+  fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan())).mockRejectedValueOnce(Error('Stopped'));
+  await expect(run(input)).rejects.toThrow('Stopped');
+  const db=await openDB('xhandle-scenario-resume');
+  try {
+    const keys=await db.getAllKeys('parts');
+    const [key]=keys.filter(k=>!prior.has(k[0]) && k[1]===-1 && JSON.parse(k[0]).at(-1)===2);
+    const value=await db.get('parts',key);
+    const identity=JSON.parse(key[0]);
+    identity[identity.length-1]=1;
+    delete value.value.rowLimit;
+    delete value.value.subdivisions;
+    await db.delete('parts',key);
+    await db.put('parts',value,[JSON.stringify(identity),-1]);
+  } finally { db.close(); }
+  fetchLLMResponse.mockReset().mockImplementation(completePart);
+  const sheets=(await run(input)).generatedSheets;
+  expect(fetchLLMResponse).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(sheets['Scenario Audit'][1][1]).selection.ids).toHaveLength(180);
+});

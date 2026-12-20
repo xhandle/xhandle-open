@@ -11,7 +11,7 @@ const partInstruction = 'This is one part of a larger scenario. Use only this pa
 
 // A request carries its own evidence and citation allow-list, but relationship
 // numbers always refer to the original, complete saved source inventory.
-export async function scenarioRequests({data,yieldTask,groups,records,selection,version,instructions,budget,namedLosses,numberedHazards,governed,concise,semantic=false,compactDecisions=false,sharedText=false}) {
+export async function scenarioRequests({data,yieldTask,groups,records,selection,version,instructions,budget,namedLosses,numberedHazards,governed,concise,semantic=false,compactDecisions=false,sharedText=false,rowLimit=Infinity}) {
   const selected = new Set(selection.ids);
   const callers = groups.map(group=>({...group,rows:group.rows.filter(id=>selected.has(id))})).filter(g=>g.rows.length);
   const checklist=governed || concise ? {
@@ -39,7 +39,8 @@ export async function scenarioRequests({data,yieldTask,groups,records,selection,
     const prefix = instructions + referenceRules + rules + JSON.stringify(wire);
     const samples = part.details ? directory(part.groups,records,new Set(part.samples)) : part.samples;
     return prefix+'\n'+JSON.stringify({...data,selectionRationale:selection.rationale,
-      ...(part.parts>1 ? {partition:partInstruction,part:part.part,parts:part.parts,sharedScenario:scenario} : {}),
+      ...(part.branch ? {subpart:part.branch} : {}),
+      ...(part.parts>1 || part.branch ? {partition:partInstruction,part:part.part,parts:part.parts,sharedScenario:scenario} : {}),
       ...(part.details ? {samples} : {sampleRelationshipIds:samples}),format,
       evidence:directory(part.groups,records,new Set(part.ids),part.details),
       ...(checklist ? {checklist:feedback ? {...checklist,responseStyle:feedback} : checklist} : {})});
@@ -74,7 +75,7 @@ export async function scenarioRequests({data,yieldTask,groups,records,selection,
     }
   }
   let parts;
-  if (overhead+compactBytes<=budget+callers.length+3) {
+  if (selected.size<=rowLimit && overhead+compactBytes<=budget+callers.length+3) {
     if (overhead+compactBytes+detailsBytes<=budget+callers.length+3+selected.size) {
       const detailed = {...whole,details:true};
       if (hazardPromptBytes(render(detailed))<=budget) parts=[detailed];
@@ -93,27 +94,29 @@ export async function scenarioRequests({data,yieldTask,groups,records,selection,
     const reserve=(proposed ? 2048 : 0)+(governed ? Math.min(5000,Math.max(0,spare-largest)) : 0);
     const capacity=budget-hazardPromptBytes(render(empty,proposed ? '' : undefined))-reserve;
     parts=[];
-    let slice=[], remaining=capacity;
+    let slice=[], remaining=capacity, rows=0;
     const flush=()=>{
       if (slice.length) parts.push(makePart(slice));
       slice=[];
       remaining=capacity;
+      rows=0;
     };
     for (const group of callers) {
       const header=callerCosts.get(group.id);
       const total=group.rows.reduce((n,id)=>n+costs.get(id),header);
       // Keep caller groups together unless one group alone exceeds capacity.
-      if (total>remaining && total<=capacity) flush();
+      if ((total>remaining && total<=capacity) || (rows+group.rows.length>rowLimit && group.rows.length<=rowLimit)) flush();
       for (const id of group.rows) {
         const cost=costs.get(id);
         if (header+cost>capacity) throw Error('Scenario-first STPA input budget cannot fit relationship '+id+' with the shared context. Check that record and the project or scenario text. No evidence was omitted.');
-        if (cost+(slice.at(-1)?.id===group.id ? 0 : header)>remaining) flush();
+        if (rows===rowLimit || cost+(slice.at(-1)?.id===group.id ? 0 : header)>remaining) flush();
         if (slice.at(-1)?.id!==group.id) {
           slice.push({...group,rows:[]});
           remaining-=header;
         }
         slice.at(-1).rows.push(id);
         remaining-=cost;
+        rows++;
       }
     }
     flush();
@@ -130,9 +133,28 @@ export async function scenarioRequests({data,yieldTask,groups,records,selection,
     if (hazardPromptBytes(render(part))>budget) throw Error('Scenario request planning exceeded the input budget.');
   }
   if (covered.size!==selected.size) throw Error('Incomplete scenario evidence partition.');
-  return parts.map(part=>({
-    selection:{...selection,ids:part.ids,samples:part.samples,details:part.details,
-      groupIds:part.groups.map(g=>g.id),part:part.part,parts:part.parts},
-    prompt:(scenario,feedback,baseline)=>render(part,scenario,feedback,baseline),
-  }));
+  function job(part) {
+    return {
+      selection:{...selection,ids:part.ids,samples:part.samples,details:part.details,
+        groupIds:part.groups.map(g=>g.id),part:part.part,parts:part.parts,
+        ...(part.branch ? {subpart:part.branch} : {})},
+      prompt:(scenario,feedback,baseline)=>render(part,scenario,feedback,baseline),
+      // Rebuild the directory, samples and both citation enums for each half.
+      // Preserve the original part number so completed siblings remain reusable.
+      bisect:()=>{
+        if (part.ids.length<2) throw Error('Cannot subdivide a single STPA relationship.');
+        const left=[],right=[];
+        let remaining=Math.ceil(part.ids.length/2);
+        for (const group of part.groups) {
+          const cut=Math.min(remaining,group.rows.length);
+          if (cut) left.push({...group,rows:group.rows.slice(0,cut)});
+          if (cut<group.rows.length) right.push({...group,rows:group.rows.slice(cut)});
+          remaining-=cut;
+        }
+        return [left,right].map((groups,i)=>job({...makePart(groups,part.details),
+          part:part.part,parts:part.parts,branch:(part.branch || '')+(i?'B':'A')}));
+      },
+    };
+  }
+  return parts.map(job);
 }

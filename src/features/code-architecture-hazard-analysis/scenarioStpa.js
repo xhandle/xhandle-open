@@ -1,3 +1,4 @@
+import {maxSubdivisions,scenarioPartitions,scenarioRowLimit,shiftLaterEntries} from './scenarioStpaPartitions';
 import {scenarioPressureGate} from './scenarioStpaPressure';
 import {collectBaseline,baselineFor,expandBaseline} from './scenarioStpaBaseline';
 import {endpointRepair,validationFeedback,retryRules} from './scenarioStpaRepair';
@@ -107,7 +108,7 @@ async function request(prompt, maxTokens, signal, progress, version, metrics, ca
         }
         if (finishReason && !['stop','end_turn','stop_sequence'].includes(finishReason)) {
           if (finishReason==='length' || finishReason==='max_tokens') {
-            throw new Error(model+' reached the '+maxTokens+' token output limit, including reasoning. No incomplete draft was saved.');
+            throw Object.assign(new Error(model+' reached the '+maxTokens+' token output limit, including reasoning. No incomplete draft was saved.'),{name:'TruncatedResponseError'});
           }
           throw new Error('STPA generation stopped (' + finishReason + '). No draft saved. Check the model output limit or reduce the scope.');
         }
@@ -267,10 +268,34 @@ async function analyze(options,openResume) {
   const planning=semantic && plannerPrompt(inventory,records,contexts,organizationContext,
     [input.analysisContext?.text,repoMeta.operationalContext],budget);
   const reserve=semantic ? 20000 : 0;
+  const automatic=semantic && version===6 && !!options.confirmScenarioRequests && !!options.enableScenarioResume;
   const focusedJobs=[];
   const focusedMode=semantic && (recovery ? recovery.focusedMode===true :
     options.focusedEvidence ?? process.env.REACT_APP_STPA_FOCUSED_EVIDENCE==='true');
   if (recovery && semantic) validatePlan(recovery.semanticPlan.catalog,planning.allowed);
+  let cache,previous,restore=false;
+  const cacheWarning=()=>setProgress({indeterminate:true,statusLabel:'xHandle · Local storage',
+    message:'Automatic checkpoint unavailable. Keep this analysis open.'});
+  const savePart=async (i,value)=>{
+    if (cache) await cache.write(i,value).catch(cacheWarning);
+  };
+  const promptHash=semantic && sha256().update(planning.prompt).digest('hex');
+  if (automatic && (!recovery || compactDecisions)) {
+    try {
+      cache=await openResume([scope,promptHash,version,focusedMode,budget]);
+      if (!recovery) previous=await cache.previousPlan();
+    } catch { cacheWarning(); }
+    guard(signal);
+    if (previous?.plan?.stats?.promptHash===promptHash) {
+      const choice=await options.confirmScenarioReuse?.();
+      guard(signal);
+      if (choice===true) restore=true;
+      else if (choice!=='fresh') throw new Error('STPA stopped. The interrupted checkpoint was kept. No new requests were sent.');
+    }
+  }
+  const rowLimit=recovery ? recovery.rowLimit : restore ? previous.plan.rowLimit :
+    automatic && !focusedMode ? scenarioRowLimit(planningTokens) : undefined;
+  if (rowLimit!==undefined && rowLimit!==scenarioRowLimit(planningTokens)) changed();
   for (const [contextIndex,context] of contexts.entries()) {
     await ready();
     setProgress({indeterminate:true,statusLabel:'xHandle · Evidence lookup',message:'Planning requests for the selected scope',
@@ -283,7 +308,7 @@ async function analyze(options,openResume) {
       groups=groups.map(group=>({...group,priority:group.rows.reduce((best,id)=>Math.max(best,rank(id)),0)}))
         .sort((a,b)=>b.priority-a.priority);
     }
-    const requestPlan = selection => scenarioRequests({data,yieldTask,groups,records,selection,version,semantic,compactDecisions,sharedText,budget:budget-reserve,namedLosses,numberedHazards,governed,concise,
+    const requestPlan = selection => scenarioRequests({data,rowLimit,yieldTask,groups,records,selection,version,semantic,compactDecisions,sharedText,budget:budget-reserve,namedLosses,numberedHazards,governed,concise,
       instructions:(semantic ? semanticInstructions : '')+instructions(version === 6 ? sevenGuideInstructions(lossRule)+(planWithGrounding ? '\n'+groundingRules(numberedHazards) : '') : legacyInstructions,namedLosses,numberedHazards,governed)});
     let parts=await requestPlan(selectionInput);
     let focused=false;
@@ -306,7 +331,11 @@ async function analyze(options,openResume) {
     for (const part of parts) jobs.push({...part,context,contextIndex,routes,focused,present});
     await yieldTask();
   }
-  const split = jobs.length>contexts.length;
+  const partitions=scenarioPartitions(jobs);
+  if (restore && previous.count!==partitions.roots) changed();
+  cache?.bind(partitions.roots);
+  partitions.restore(restore ? previous.plan.subdivisions : recovery?.subdivisions);
+  let split = jobs.length>contexts.length;
   if (recovery && (recovery.total !== jobs.length || !Array.isArray(recovery.responses) ||
     !recovery.responses.length || recovery.responses.length>jobs.length ||
     !recovery.responses.every((response,i)=>typeof response==='string' &&
@@ -319,10 +348,11 @@ async function analyze(options,openResume) {
   const originals = recovery?.originals?.slice(0,keep) || responses.slice();
   const selections = jobs.map((job,i)=>i<responses.length ? recovery.selections[i] : job.selection);
   // Explicit semantic scenarios share an immutable plan, even across parts.
-  const parallel = (!split || (semantic && contexts.every(c=>c.id!==UNSPECIFIED_HAZARD_CONTEXT_ID))) && version===6 && jobs.length>2 && (recovery ? recovery.parallel===true :
+  // A proposed scenario from the first child must be available to later children.
+  const independent=(!split && !automatic) || (semantic && contexts.every(c=>c.id!==UNSPECIFIED_HAZARD_CONTEXT_ID));
+  const parallel = independent && version===6 && jobs.length>2 && (recovery ? recovery.parallel===true :
     semantic || (options.parallelScenarios ?? process.env.REACT_APP_STPA_PARALLEL_SCENARIOS==='true'));
   const concurrency=semantic ? scenarioConcurrency(options.scenarioConcurrency ?? process.env.REACT_APP_STPA_CONCURRENCY) : 4;
-  const automatic=semantic && version===6 && !!options.confirmScenarioRequests && !!options.enableScenarioResume;
   const queuedFailures=new Map();
   const crossScenario=automatic && !focusedMode && contexts.length>1 &&
     contexts.every(c=>c.id!==UNSPECIFIED_HAZARD_CONTEXT_ID) &&
@@ -353,14 +383,20 @@ async function analyze(options,openResume) {
   const remaining = jobs.length-responses.length-pending.size;
   guard(signal);
   // A replacement of a saved invalid response is already included in remaining.
-  const spent=(recovery?.selections?.filter(s=>s?.rejectedAttempt).length || 0)+Number(!!recovery?.semanticPlan?.stats?.rejectedAttempt);
+  const previousPlan=restore ? previous.plan : recovery?.semanticPlan;
+  const spent=(recovery?.selections?.filter(s=>s?.rejectedAttempt).length || 0)+Number(!!previousPlan?.stats?.rejectedAttempt);
   const reserved=Number(retryLast)+queuedFailures.size;
   if (automatic && spent+reserved>10) throw new Error('Automatic recovery would exceed the approved validation retry limit.');
   const retryLimit=automatic ? Math.max(0,Math.min(remaining,Math.ceil(remaining/10),10-spent-reserved)) : 0;
   let retriesLeft=retryLimit;
+  // Each replaced request costs two additional calls. A separate allowance
+  // keeps malformed-response retries bounded even for a single initial part.
+  const splitLimit=automatic && !focusedMode && jobs.some(j=>j.selection.ids.length>1)
+    ? maxSubdivisions-partitions.splits.length : 0;
+  let splitsLeft=splitLimit;
   if ((split || retryLast || (semantic && !recovery) || retryLimit) && remaining && options.confirmScenarioRequests && !await options.confirmScenarioRequests({
     ...(crossScenario ? {crossScenario:true} : {}),...(semantic ? {concurrency,incremental:!!options.incremental} : {}),
-    ...(retryLimit ? {retryLimit,checkpoint:automatic} : {}),...(jobs.some(j=>j.focused)?{focused:true}:{}),total:jobs.length+Number(semantic),remaining:remaining+Number(semantic && !recovery),scenarios:contexts.length,relationships:selectionInput.ids.length,
+    ...(splitLimit ? {subdivisionRequests:splitLimit*2} : {}),...(retryLimit ? {retryLimit,checkpoint:automatic} : {}),...(jobs.some(j=>j.focused)?{focused:true}:{}),total:jobs.length+Number(semantic),remaining:remaining+Number(semantic && !recovery),scenarios:contexts.length,relationships:selectionInput.ids.length,
   })) {
     if (recovery) options.onScenarioRecovery?.(recovery);
     throw new Error('Scenario-first STPA stopped before sending any new requests.');
@@ -369,7 +405,8 @@ async function analyze(options,openResume) {
     const planned=remaining+Number(semantic && !recovery);
     setProgress({indeterminate:true,statusLabel:'xHandle · Request plan',
       message:contexts.length+' scenario(s) · '+selectionInput.ids.length.toLocaleString()+' relationships · up to '+planned+' requests'+
-        (retryLimit ? ' and '+retryLimit+' validation retries' : '')});
+        (retryLimit ? ' and '+retryLimit+' validation retries' : '')+
+        (splitLimit ? ' and up to '+splitLimit*2+' smaller requests if output is cut short' : '')});
   }
   let priorAudit;
   const prior=options.previousRun;
@@ -379,35 +416,20 @@ async function analyze(options,openResume) {
     priorAudit=saved?.generatedSheets?.['Scenario Audit'];
     guard(signal);
   }
-  let cache,restore=false;
-  const cacheWarning=()=>setProgress({indeterminate:true,statusLabel:'xHandle · Local storage',
-    message:'Automatic checkpoint unavailable. Keep this analysis open.'});
-  const savePart=async (i,value)=>{
-    if (cache) await cache.write(i,value).catch(cacheWarning);
-  };
   let semanticPlan,planPrefix='';
   if (semantic) {
-    const promptHash=sha256().update(planning.prompt).digest('hex');
     let stats=recovery?.semanticPlan?.stats, catalog;
-    let previous;
-    if (automatic && (!recovery || compactDecisions)) {
-      try {
-        cache=await openResume(JSON.stringify([scope,promptHash,version,focusedMode,budget,jobs.length]));
-        if (!recovery) previous=await cache.read(-1);
-      } catch { cacheWarning(); }
-      guard(signal);
-      if (previous?.stats?.promptHash===promptHash) {
-        const choice=await options.confirmScenarioReuse?.();
-        guard(signal);
-        if (choice===true) {
-          catalog=validatePlan(previous.catalog,planning.allowed);
-          stats=previous.stats;
-          restore=true;
-        } else if (choice!=='fresh') {
-          throw new Error('STPA stopped. The interrupted checkpoint was kept. No new requests were sent.');
-        }
+    if (restore) {
+      catalog=validatePlan(previous.plan.catalog,planning.allowed);
+      stats=previous.plan.stats;
+    }
+    if (cache && !recovery && !restore) {
+      if (previous && previous.count!==partitions.roots) {
+        cache.bind(previous.count);
+        await cache.clear().catch(cacheWarning);
+        cache.bind(partitions.roots);
       }
-      if (cache && !recovery && !restore) await cache.clear().catch(cacheWarning);
+      await cache.clear().catch(cacheWarning);
     }
     if (!restore && priorAudit?.[1]) {
       try {
@@ -435,12 +457,32 @@ async function analyze(options,openResume) {
       progress('Identifying controllers, feedback, losses and hazards','xHandle','Planning');
       for (let attempt=0; ;attempt++) {
         await ready();
-        const raw=await request(planning.prompt,maxTokens,signal,progress,version,stats);
+        const shorter=stats.rejectedAttempt?.reason==='shared plan output limit';
+        const plan=shorter ? plannerPrompt(inventory,records,contexts,organizationContext,
+          [input.analysisContext?.text,repoMeta.operationalContext],budget,Math.ceil(planning.allowed.size/2)) : planning;
+        if (shorter) {
+          stats.sampleIds=[...plan.allowed];
+          stats.promptBytes=hazardPromptBytes(plan.prompt);
+          stats.retryPromptHash=sha256().update(plan.prompt).digest('hex');
+        }
+        let raw;
+        try {
+          raw=await request(plan.prompt,maxTokens,signal,progress,version,stats);
+        } catch (error) {
+          guard(signal);
+          if (error.name!=='TruncatedResponseError' || attempt || !retriesLeft || planning.allowed.size<2) throw error;
+          retriesLeft--;
+          stats.rejectedAttempt={...stats,finishedAt:new Date().toISOString(),reason:'shared plan output limit'};
+          delete stats.usage;
+          stats.startedAt=new Date().toISOString();
+          progress('Retrying with fewer planning examples','xHandle · Recovery','Planning');
+          continue;
+        }
         stats.finishedAt=new Date().toISOString();
         stats.responseCharacters=raw.length;
         stats.responseHash=sha256().update(raw).digest('hex');
         try {
-          catalog=validatePlan(JSON.parse(raw.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'')),planning.allowed);
+          catalog=validatePlan(JSON.parse(raw.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'')),plan.allowed);
           if (hazardPromptBytes('candidatePlan='+JSON.stringify(catalog)+'\n')>reserve) throw Error('Semantic STPA plan exceeds the reserved input budget.');
           break;
         } catch(error) {
@@ -457,7 +499,7 @@ async function analyze(options,openResume) {
     planPrefix='candidatePlan='+JSON.stringify(catalog)+'\n';
     if (hazardPromptBytes(planPrefix)>reserve) throw new Error('Semantic STPA plan exceeds the reserved input budget. No scenario requests sent.');
     semanticPlan={catalog,stats};
-    await savePart(-1,semanticPlan);
+    await savePart(-1,{...semanticPlan,rowLimit,subdivisions:partitions.splits});
     for (const {index:position,focus} of focusedJobs) {
       guard(signal);
       const refined=await focus(catalog);
@@ -577,7 +619,7 @@ async function analyze(options,openResume) {
     }
     const validate=text=>parseScenarioRecords(text,visible,version,governed,semantic);
     if (restore) {
-      const saved=await cache.read(i).catch(cacheWarning);
+      const saved=await cache.read(job.slot).catch(cacheWarning);
       guard(signal);
       if (saved?.selection?.promptHash===selection.promptHash &&
           JSON.stringify(saved.selection.ids)===JSON.stringify(selection.ids) &&
@@ -600,7 +642,7 @@ async function analyze(options,openResume) {
         selection.responseCharacters=match.text.length;
         reused.add(i);
         pending.set(i,{index:i,text:match.text,selection});
-        if (cache) await savePart(i,{text:match.text,selection,digest:sha256().update(match.text).digest('hex')});
+        if (cache) await savePart(job.slot,{text:match.text,selection,digest:sha256().update(match.text).digest('hex')});
         return;
       }
     }
@@ -671,27 +713,29 @@ async function analyze(options,openResume) {
         return;
       }
     }
-    if (cache) await savePart(i,{text,selection,digest:sha256().update(text).digest('hex')});
+    if (cache) await savePart(job.slot,{text,selection,digest:sha256().update(text).digest('hex')});
   };
   let errors;
-  const firstLater=crossScenario ? jobs.findIndex(job=>job.contextIndex>0) : -1;
+  let firstLater=crossScenario ? jobs.findIndex(job=>job.contextIndex>0) : -1;
   let seed;
-  for (const [i,job] of jobs.entries()) {
+  for (let i=0;i<jobs.length;i++) {
+    const job=jobs[i];
     await yieldTask();
     await ready();
     const {context,contextIndex} = job;
-    if (i===firstLater) errors=undefined;
+    if (i===firstLater) { errors=undefined; firstLater=-1; }
     const selection = selections[i];
     const part = job.selection.part;
     const parts = job.selection.parts;
     const scenarioId = 'OS-' + String(contextIndex+1).padStart(2,'0');
-    const partId = parts>1 ? scenarioId+'-P'+String(part).padStart(2,'0') : scenarioId;
-    const namespace = contexts.length===1 && parts===1 ? '' : partId+'-';
+    const branch=job.selection.subpart || '';
+    const partId = parts>1 || branch ? scenarioId+'-P'+String(part).padStart(2,'0')+branch : scenarioId;
+    const namespace = contexts.length===1 && parts===1 && !branch ? '' : partId+'-';
     const progress=progressFor(i);
     const existing = responses[i] != null;
     const visible = new Map(selection.ids.map(id => [id,records.get(id)]));
     progress('Inspecting selected relationships', 'xHandle · Evidence lookup', job.selection.groupIds.length+' caller groups');
-    const checkpoint = {version,scope,...(semantic?{semanticPlan,focusedMode,compactDecisions,sharedText,crossScenario}:{}),...(useResponsibilities?{useResponsibilities:true}:{}),responses,selections,originals,total:jobs.length,split,planningTokens,concise,planWithGrounding,namedLosses,numberedHazards,governed};
+    const checkpoint = {version,scope,rowLimit,subdivisions:partitions.splits,...(semantic?{semanticPlan,focusedMode,compactDecisions,sharedText,crossScenario}:{}),...(useResponsibilities?{useResponsibilities:true}:{}),responses,selections,originals,total:jobs.length,split,planningTokens,concise,planWithGrounding,namedLosses,numberedHazards,governed};
     const snapshot=()=>parallel ? {...checkpoint,parallel:true,pending:[...queuedFailures.values(),...pending.values()]} : checkpoint;
     if (responses[i]==null) {
 
@@ -709,6 +753,25 @@ async function analyze(options,openResume) {
         responses[i]=pending.get(i).text;
         pending.delete(i);
       } catch (error) {
+        guard(signal);
+        if (error.name==='TruncatedResponseError' && splitsLeft>0 && selection.ids.length>1 &&
+            !pending.has(i) && !queuedFailures.has(i) && !(retryLast && i===keep)) {
+          splitsLeft--;
+          const children=partitions.divide(i);
+          selections.splice(i,1,...children.map(child=>child.selection));
+          for (const map of [pending,queuedFailures,errors]) shiftLaterEntries(map,i);
+          for (const n of [...reused].sort((a,b)=>b-a)) if (n>i) {
+            reused.delete(n);
+            reused.add(n+1);
+          }
+          if (i<firstLater) firstLater++;
+          if (!split) for (const row of results) row['Scenario Part']='1 of 1';
+          split=true;
+          await savePart(-1,{...semanticPlan,rowLimit,subdivisions:partitions.splits});
+          progress('Output limit reached. Retrying as two smaller evidence sets','xHandle · Recovery',splitsLeft+' subdivisions left');
+          i--;
+          continue;
+        }
         if (retryLast && i===keep && !signal?.aborted) options.onScenarioRecovery?.(recovery);
         else if (i>0 && !signal?.aborted) options.onScenarioRecovery?.({...snapshot(),index:i-1,retry:true});
         throw error;
@@ -719,8 +782,8 @@ async function analyze(options,openResume) {
     let model;
     try {
       model = parseScenarioRecords(responses[i],visible,version,governed,semantic);
-      if (context.id===UNSPECIFIED_HAZARD_CONTEXT_ID && parts>1 && part===1) {
-        if (jobs.slice(i+1,i+parts).some(next=>hazardPromptBytes(next.prompt(model.plan.scenario))>budget)) {
+      if (context.id===UNSPECIFIED_HAZARD_CONTEXT_ID && (parts>1 || branch) && part===1 && !proposedScenarios.has(contextIndex)) {
+        if (jobs.slice(i+1).some(next=>next.contextIndex===contextIndex && hazardPromptBytes(next.prompt(model.plan.scenario))>budget)) {
           throw new Error('Shorten the proposed scenario title so later parts can reuse it.');
         }
         proposedScenarios.set(contextIndex,model.plan.scenario);
@@ -781,7 +844,7 @@ async function analyze(options,openResume) {
       finding.refs.forEach(ref => cited.add(ref));
       const row = findingRow({context, scenario, scenarioId, model, action, actionId:actionId(action),namespace,canonical,
         key, phrases, finding, sources:records, number:results.length+1});
-      if (split) row['Scenario Part'] = part+' of '+parts;
+      if (split) row['Scenario Part'] = part+branch+' of '+parts;
       results.push(row);
     }
   }

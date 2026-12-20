@@ -1,0 +1,35 @@
+// Reserve room for reasoning and seven decisions per action. Relationship
+// count is a planning heuristic, not an action quota or a coverage claim.
+export const scenarioRowLimit = tokens => Math.max(1,Math.floor(tokens/100));
+
+export const maxSubdivisions=4;
+
+// Only change the ordered queue after the worker pool has settled. Addresses
+// in IndexedDB must stay stable even when an earlier request is subdivided.
+export function scenarioPartitions(jobs) {
+  const roots=jobs.length;
+  const splits=[];
+  jobs.forEach((job,i)=>{job.slot=i;});
+  function divide(i) {
+    const parent=jobs[i];
+    if (!parent || !Number.isInteger(i) || splits.length>=maxSubdivisions) throw Error('Invalid STPA subdivision checkpoint.');
+    const children=parent.bisect().map((part,n)=>({...parent,...part,slot:roots+2*splits.length+n}));
+    splits.push(i);
+    jobs.splice(i,1,...children);
+    return children;
+  }
+  return {roots,splits,divide,restore(indices=[]) {
+    if (!Array.isArray(indices)) throw Error('Invalid STPA subdivision checkpoint.');
+    for (const i of indices) divide(i);
+  }};
+}
+
+export function shiftLaterEntries(map,index) {
+  if (!map) return;
+  map.delete(index);
+  for (const key of [...map.keys()].filter(k=>k>index).sort((a,b)=>b-a)) {
+    const value=map.get(key);
+    map.delete(key);
+    map.set(key+1,value?.index===key ? {...value,index:key+1} : value);
+  }
+}
