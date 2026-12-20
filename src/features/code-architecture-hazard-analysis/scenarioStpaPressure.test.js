@@ -33,11 +33,54 @@ test('six workers share a pause, drain active work and resume automatically afte
   expect(jest.getTimerCount()).toBe(0);
 });
 
-test('permanent pressure stops work without dispatching after timeout',async()=>{
-  const ready=scenarioPressureGate(undefined,jest.fn(),()=>true);
-  const expected=expect(ready()).rejects.toThrow('two minutes');
-  for(let i=0;i<48;i++){jest.advanceTimersByTime(2500);await flush();}
-  await expected;
+test('a long pause keeps progress visible and restarts one request at a time',async()=>{
+  let high=true;
+  const publish=jest.fn(),ready=scenarioPressureGate(undefined,publish,()=>high);
+  const starts=[],releases=[];
+  const jobs=Array.from({length:5},async(_,i)=>{
+    const release=await ready.acquire(6);
+    starts.push(i);
+    releases.push(release);
+  });
+  for(let i=0;i<60;i++){jest.advanceTimersByTime(2500);await flush();}
+  expect(starts).toHaveLength(0);
+  expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({progressLabel:expect.stringContaining('150s paused')}));
+  high=false;
+  for(let i=0;i<2;i++){jest.advanceTimersByTime(2500);await flush();}
+  expect(starts).toHaveLength(1);
+  for(let i=0;i<3;i++){releases.shift()(true);await flush();}
+  expect(releases).toHaveLength(2);
+  releases.forEach(release=>release(true));
+  await Promise.all(jobs);
+  expect(jest.getTimerCount()).toBe(0);
+});
+
+test('rising heap use reduces new requests and cancellation releases queued sends',async()=>{
+  const previous=Object.getOwnPropertyDescriptor(performance,'memory');
+  const old=window.xhandleDesktop;
+  try {
+    const memory={usedJSHeapSize:1050*1024**2,jsHeapSizeLimit:4*1024**3};
+    Object.defineProperty(performance,'memory',{value:memory,configurable:true});
+    window.xhandleDesktop={memoryPressure:()=>false};
+    const controller=new AbortController(),ready=scenarioPressureGate(controller.signal,jest.fn());
+    const one=await ready.acquire(6),two=await ready.acquire(6);
+    const started=jest.fn();
+    const queued=ready.acquire(6).then(started);
+    await flush();
+    expect(started).not.toHaveBeenCalled();
+    memory.usedJSHeapSize=1190*1024**2;
+    one(true);
+    await flush();
+    expect(started).not.toHaveBeenCalled();
+    expect(ready.detail()).toContain('Request limit 1');
+    controller.abort();
+    await expect(queued).rejects.toMatchObject({name:'AbortError'});
+    two(true);
+  } finally {
+    window.xhandleDesktop=old;
+    if(previous)Object.defineProperty(performance,'memory',previous);
+    else delete performance.memory;
+  }
 });
 
 test('cancelling a pressure pause releases all waiting workers',async()=>{

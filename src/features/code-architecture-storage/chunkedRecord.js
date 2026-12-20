@@ -451,11 +451,11 @@ export async function readRecordFields(db, store, value, names, options = {}) {
 
 // Bounded root prefetch amortizes IndexedDB transaction overhead. Only row
 // descriptors are fetched; nested evidence is still excluded by field projection.
-export async function readRecordFieldsBatch(db, store, values, names, options = {}) {
+async function prefetchRowParts(db, store, values, options, prefetchedParts) {
   if(values.length>128)throw new Error('Metadata read batch exceeds 128 rows.');
   aborted(options.signal);
   const refs=[...new Set(values.filter(isChunkedRecord).map(value=>value.root))];
-  const prefetchedParts=new Map();
+  prefetchedParts.clear();
   if(refs.length){
     const tx=db.transaction(store,'readonly'),done=transactionDone(tx);
     done.catch(()=>{});
@@ -469,7 +469,33 @@ export async function readRecordFieldsBatch(db, store, values, names, options = 
     finally{options.signal?.removeEventListener('abort',stop);}
   }
   aborted(options.signal);
+}
+
+export async function readRecordFieldsBatch(db, store, values, names, options = {}) {
+  const prefetchedParts=new Map();
+  await prefetchRowParts(db,store,values,options,prefetchedParts);
   return Promise.all(values.map(value=>readRecordFields(db,store,value,names,{...options,prefetchedParts})));
+}
+
+// Whole-source reads share immutable evidence across batches. Prefetch only
+// the next row roots, then decode their child chunks with the bounded reader.
+export async function hydrateRecordRows(db,store,record,options={}) {
+  const prefetchedParts=new Map(),reader=recordReader(db,store,{...options,prefetchedParts});
+  const rows=[],batch=[];
+  const consume=async()=>{
+    await prefetchRowParts(db,store,batch,options,prefetchedParts);
+    for(const descriptor of batch){
+      aborted(options.signal);
+      rows.push(isChunkedRecord(descriptor)?await reader.decode(descriptor.root):descriptor);
+    }
+    batch.length=0;
+  };
+  for await(const descriptor of iterateRecordArrayDescriptors(db,store,record,options)){
+    batch.push(descriptor);
+    if(batch.length===128)await consume();
+  }
+  if(batch.length)await consume();
+  return rows;
 }
 
 // One reader per selection preserves shared immutable evidence across rows,

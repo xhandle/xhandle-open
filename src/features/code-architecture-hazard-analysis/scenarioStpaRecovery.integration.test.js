@@ -1297,3 +1297,166 @@ test('pre-limit automatic checkpoints retain the original request layout across 
   expect(fetchLLMResponse).toHaveBeenCalledTimes(1);
   expect(JSON.parse(sheets['Scenario Audit'][1][1]).selection.ids).toHaveLength(180);
 });
+
+function pagedInput(id) {
+  const input={...automaticInput(id),...largeInventory(1,id),confirmScenarioContinuation:jest.fn(()=>true)};
+  input.operationalContexts=input.operationalContexts.slice(0,1);
+  return input;
+}
+
+function respondSection(prompt) {
+  const {guide,after}=JSON.parse(prompt.split('\n').at(-1));
+  const draft=governedDraft(),action=draft.controlActions[0];
+  if (!guide) {
+    for (const key of keys) delete action[key];
+    return JSON.stringify({...draft,links:[]});
+  }
+  if (guide==='NP' && after) action.NP.findings[0].unsafeAction='Omit the second update';
+  return JSON.stringify({...action[guide],more:guide==='NP' && !after});
+}
+
+test('single-relationship output can span multiple pages with all seven guide decisions',async()=>{
+  const input=pagedInput('synthetic-sections');
+  fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan()))
+    .mockImplementationOnce(truncatePart).mockImplementation(respondSection);
+  const sheets=(await run(input)).generatedSheets;
+  expect(input.confirmScenarioContinuation).toHaveBeenCalledTimes(2);
+  expect(sheets['Guide Phrase Decisions']).toHaveLength(8);
+  expect(sheets.Summary).toHaveLength(7);
+  expect(JSON.stringify(sheets.Summary)).toContain('Omit the second update');
+  expect(JSON.parse(sheets['Scenario Audit'][1][1]).selection.sections).toHaveLength(9);
+});
+
+test('declining additional pages saves no partial draft and a restart reuses completed sections',async()=>{
+  const input=pagedInput('synthetic-section-resume');
+  input.confirmScenarioContinuation.mockReturnValueOnce(true).mockReturnValueOnce(false);
+  fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan()))
+    .mockImplementationOnce(truncatePart).mockImplementation(respondSection);
+  await expect(run(input)).rejects.toThrow('before additional requests');
+  expect(fetchLLMResponse).toHaveBeenCalledTimes(10);
+  expect(await getLatestCodeArchitectureHazardRun({projectId:input.projectId,repoId:'reports'})).toBeFalsy();
+  fetchLLMResponse.mockClear();
+  const sheets=(await run(input)).generatedSheets;
+  expect(fetchLLMResponse).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(sheets['Scenario Audit'][1][1]).selection.sections.filter(s=>s.reused)).toHaveLength(8);
+});
+
+test('a repeated finding cannot drive an endless sequence of paid pages',async()=>{
+  const input=pagedInput('synthetic-repeat-pages');
+  fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan()))
+    .mockImplementationOnce(truncatePart).mockImplementation(prompt=>{
+      const data=JSON.parse(prompt.split('\n').at(-1));
+      return respondSection(JSON.stringify({...data,after:''}));
+    });
+  await expect(run(input)).rejects.toThrow('repeated finding');
+  expect(fetchLLMResponse).toHaveBeenCalledTimes(5);
+});
+
+test('approved recovery can continue past four splits without duplicating evidence',async()=>{
+  const input={...pagedInput('synthetic-extended'),...largeInventory(8,'synthetic-extended')};
+  input.operationalContexts=input.operationalContexts.slice(0,1);
+  fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan()))
+    .mockImplementation(async (prompt,...args)=>{
+      const {evidence}=JSON.parse(prompt.split('\n').at(-1));
+      if (evidence.flatMap(row=>row[3]).length>1) return truncatePart(prompt,...args);
+      return completePart(prompt);
+    });
+  const sheets=(await run(input)).generatedSheets;
+  expect(input.confirmScenarioContinuation).toHaveBeenCalledTimes(1);
+  const audit=sheets['Scenario Audit'].slice(1).map(row=>JSON.parse(row[1]));
+  expect(audit.flatMap(r=>r.selection.ids).sort()).toEqual([2,3,4,5,6,7,8,9]);
+  expect(sheets['Guide Phrase Decisions']).toHaveLength(113);
+});
+
+test('additional shared-plan retries shrink examples without cutting the analysis scope',async()=>{
+  const input={...automaticInput('synthetic-small-plan'),confirmScenarioContinuation:jest.fn(()=>true)};
+  fetchLLMResponse.mockReset().mockImplementationOnce(truncatePart).mockImplementationOnce(truncatePart)
+    .mockResolvedValueOnce(JSON.stringify(candidatePlan())).mockImplementation(completePart);
+  const sheets=(await run(input)).generatedSheets;
+  const audit=JSON.parse(sheets['Scenario Audit'][1][1]);
+  expect(audit.review.semantic.plan.stats.sampleIds).toHaveLength(2);
+  expect(audit.selection.ids).toHaveLength(7);
+  expect(input.confirmScenarioContinuation).toHaveBeenCalledTimes(1);
+});
+
+test('a truncated guide falls back to individual findings and rejects foreign citations',async()=>{
+  const input=pagedInput('synthetic-finding-limit');
+  fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan()))
+    .mockImplementationOnce(truncatePart).mockImplementationOnce(respondSection)
+    .mockImplementationOnce(truncatePart).mockImplementationOnce(prompt=>{
+      expect(prompt).toContain('supply one finding.');
+      const page=JSON.parse(respondSection(prompt));
+      page.findings[0].sourceRowIds=[33];
+      return JSON.stringify(page);
+    });
+  await expect(run(input)).rejects.toThrow('source references');
+  expect(await getLatestCodeArchitectureHazardRun({projectId:input.projectId,repoId:'reports'})).toBeFalsy();
+});
+
+test('one synthetic relationship spans hundreds of complete sections beyond a single response',async()=>{
+  const input=pagedInput('synthetic-many-pages');
+  const pageCount=160;
+  let emitted=0;
+  fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan()))
+    .mockImplementationOnce(truncatePart).mockImplementation(prompt=>{
+      const data=JSON.parse(prompt.split('\n').at(-1));
+      if (data.guide!=='NP') return respondSection(prompt);
+      const page=governedDraft().controlActions[0].NP;
+      const start=emitted;
+      if (start) expect(data.after.unsafeAction).toBe('Omit update '+start);
+      page.findings=Array.from({length:4},()=>({...page.findings[0],unsafeAction:'Omit update '+(++emitted)}));
+      return JSON.stringify({...page,more:emitted<pageCount*4});
+    });
+  const sheets=(await run(input)).generatedSheets;
+  const {selection}=JSON.parse(sheets['Scenario Audit'][1][1]);
+  expect(selection.responseCharacters).toBeGreaterThan(200000);
+  expect(selection.sections).toHaveLength(pageCount+7);
+  expect(sheets.Summary).toHaveLength(pageCount*4+5);
+  expect(sheets['Guide Phrase Decisions']).toHaveLength(8);
+  expect(input.confirmScenarioContinuation).toHaveBeenCalledTimes(Math.ceil((pageCount+7)/8));
+},30000);
+
+test('cancelling a memory pause preserves the completed part for the next run',async()=>{
+  const input=automaticInput('synthetic-pressure-restart');
+  const text=JSON.stringify(compactDraft()),plan=JSON.stringify(candidatePlan());
+  const controller=new AbortController(),previous=window.xhandleDesktop;
+  let high=false,paused;
+  try {
+    window.xhandleDesktop={memoryPressure:()=>high};
+    fetchLLMResponse.mockReset().mockResolvedValueOnce(plan).mockResolvedValue(text);
+    await expect(run({...input,signal:controller.signal,setProgress:progress=>{
+      if(progress.statusLabel==='xHandle · Source mapping')high=true;
+      if(progress.statusLabel==='xHandle · Memory pressure'){
+        paused=progress;
+        controller.abort();
+      }
+    }})).rejects.toHaveProperty('name','AbortError');
+    expect(paused.progressLabel).toContain('1 checkpointed');
+    expect(paused.progressLabel).toContain('System memory pressure');
+    expect(fetchLLMResponse).toHaveBeenCalledTimes(2);
+    high=false;
+    fetchLLMResponse.mockClear();
+    const result=await run(input);
+    expect(fetchLLMResponse).toHaveBeenCalledTimes(3);
+    expect(result.generatedSheets['Scenario Audit'].slice(1).map(row=>JSON.parse(row[1]).local)).toEqual([true,false,false,false]);
+  } finally {window.xhandleDesktop=previous;}
+});
+
+test('bounded parallel windows consume saved replies in order before requesting the next window',async()=>{
+  const input=automaticInput('synthetic-windowed');
+  input.scenarioConcurrency=4;
+  input.operationalContexts=Array.from({length:19},(_,i)=>({id:'context-'+i,scenario:'Mode '+i,mode:'Auto'}));
+  let processed=0;
+  const seen=[];
+  fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan()))
+    .mockImplementation(async prompt=>{
+      seen.push(processed);
+      return completePart(prompt);
+    });
+  const result=await run({...input,setProgress:p=>{
+    if(p.statusLabel==='xHandle · Source mapping')processed++;
+  }});
+  expect(seen).toEqual([0,...Array(8).fill(1),...Array(8).fill(9),17,17]);
+  expect(result.generatedSheets['Scenario Audit'].slice(1).map(row=>JSON.parse(row[1]).context.id))
+    .toEqual(input.operationalContexts.map(context=>context.id));
+});

@@ -138,6 +138,8 @@ export async function scenarioRequests({data,yieldTask,groups,records,selection,
       selection:{...selection,ids:part.ids,samples:part.samples,details:part.details,
         groupIds:part.groups.map(g=>g.id),part:part.part,parts:part.parts,
         ...(part.branch ? {subpart:part.branch} : {})},
+      sectionSource:scenario=>({...data,sharedScenario:scenario,format,
+        evidence:directory(part.groups,records,new Set(part.ids),true)}),
       prompt:(scenario,feedback,baseline)=>render(part,scenario,feedback,baseline),
       // Rebuild the directory, samples and both citation enums for each half.
       // Preserve the original part number so completed siblings remain reusable.

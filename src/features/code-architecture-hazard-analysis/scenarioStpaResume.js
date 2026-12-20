@@ -22,6 +22,9 @@ export async function openScenarioResume(identity) {
       if (!Number.isSafeInteger(count) || count<1) return;
       return {count,plan:(await db.get(store,key))?.value};
     },
+    readSection:async (index,key)=>(await db.get(store,[scope,index,key]))?.value,
+    writeSection:(index,key,value)=>db.put(store,{value,expires:Date.now()+86400000},[scope,index,key]),
+    clearSections:index=>db.delete(store,IDBKeyRange.bound([scope,index,''],[scope,index,'\uffff'])),
     read:async index=>(await db.get(store,[scope,index]))?.value,
     write:(index,value)=>db.put(store,{value,expires:Date.now()+86400000},[scope,index]),
     clear:()=>db.delete(store,IDBKeyRange.bound([scope,-1],[scope,Number.MAX_SAFE_INTEGER])),

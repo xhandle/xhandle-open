@@ -2,17 +2,20 @@
 // count is a planning heuristic, not an action quota or a coverage claim.
 export const scenarioRowLimit = tokens => Math.max(1,Math.floor(tokens/100));
 
-export const maxSubdivisions=4;
+export const initialSubdivisions=4;
 
 // Only change the ordered queue after the worker pool has settled. Addresses
 // in IndexedDB must stay stable even when an earlier request is subdivided.
 export function scenarioPartitions(jobs) {
   const roots=jobs.length;
+  // Every split strictly reduces the number of relationships in each child.
+  // Even a restored tree can have at most one leaf per input occurrence.
+  const maximum=jobs.reduce((total,j)=>total+j.selection.ids.length-1,0);
   const splits=[];
   jobs.forEach((job,i)=>{job.slot=i;});
   function divide(i) {
     const parent=jobs[i];
-    if (!parent || !Number.isInteger(i) || splits.length>=maxSubdivisions) throw Error('Invalid STPA subdivision checkpoint.');
+    if (!parent || !Number.isInteger(i) || splits.length>=maximum || parent.selection.ids.length<2) throw Error('Invalid STPA subdivision checkpoint.');
     const children=parent.bisect().map((part,n)=>({...parent,...part,slot:roots+2*splits.length+n}));
     splits.push(i);
     jobs.splice(i,1,...children);

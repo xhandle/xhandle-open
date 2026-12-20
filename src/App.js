@@ -14833,6 +14833,9 @@ Rules:
         // guards for the asynchronous planning and checkpoint lookup steps.
         confirmScenarioReuse: isCurrentRun,
         confirmScenarioRequests: isCurrentRun,
+        confirmScenarioContinuation: ({calls}) => isCurrentRun() && window.confirm(
+          `The model reached its response limit. Continue STPA in smaller sections with up to ${calls} additional model requests? These may incur additional charges. Cancel stops this run without saving an incomplete draft.`
+        ) && isCurrentRun(),
         onScenarioRecovery: value => { scenarioRecovery = value; },
         cbaRows: projectScopedHazardRows,
         method: selectedMethod,

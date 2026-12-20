@@ -57,9 +57,11 @@ test('opening an empty picker records its failure and saved-selection counts wit
 test('picker logs a persistent empty load, then successful category arrival, and a new opening',()=>{
  jest.useFakeTimers();const recordDiagnostic=jest.fn();window.xhandleDesktop={recordDiagnostic};
  render({groups:[],loading:true});act(()=>button('Choose CSCIs').click());
+ expect(document.querySelector('[role="dialog"] .xhandle-working-mark img')).not.toBeNull();
  act(()=>jest.advanceTimersByTime(60000));
  expect(recordDiagnostic.mock.calls.some(([event])=>event.error?.[0]?.code==='HAZARD_PICKER_STILL_LOADING')).toBe(true);
  render({loading:false});
+ expect(document.querySelector('[role="dialog"] .xhandle-working-mark')).toBeNull();
  expect(recordDiagnostic.mock.calls.some(([event])=>event.stage==='complete'&&event.counts.nodes===30)).toBe(true);
  act(()=>button('Cancel').click());act(()=>button('Choose CSCIs').click());
  const starts=recordDiagnostic.mock.calls.map(([event])=>event).filter(event=>event.stage==='start');

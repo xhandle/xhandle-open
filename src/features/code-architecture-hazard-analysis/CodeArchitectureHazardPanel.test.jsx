@@ -580,3 +580,15 @@ it('semantic recovery resumes a saved response without exposing a model-output e
     expect(onRunAnalysis).toHaveBeenCalledWith('STPA-Scenario',{scenarioRecovery:{...recovery,regenerateLast:true}});
   } finally {act(()=>root.unmount());host.remove();}
 });
+
+it('keeps saved results visible with a compact working mark during architecture loading',()=>{
+  const {host,root}=renderPanel({
+    hazardScope:{loading:true},latestRun:{generatedSheets:{Summary:[['Function'],['Saved function']]}},
+  });
+  try {
+    expect(host.textContent).toContain('Summary');
+    expect(host.textContent).toContain('Loading saved project architecture…');
+    expect(host.querySelectorAll('.xhandle-working-mark img')).toHaveLength(1);
+    expect(host.textContent).not.toContain('No current Functional model');
+  } finally {act(()=>root.unmount());host.remove();}
+});

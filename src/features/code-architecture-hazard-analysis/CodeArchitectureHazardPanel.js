@@ -279,6 +279,9 @@ export function PreparedCodeArchitectureHazardPanel({
 
   const restorationNotice = <HazardRestorationNotice restoration={restoration} latestRun={latestRun} isRunning={isRunning} showLoading={!latestRun} />;
   const upgradingSavedResults = !isRunning && restoration?.status === 'upgrading';
+  const loadingScope = hazardScope?.loading && !isRunning;
+  const showScopeLoader = loadingScope && !reviewPending && !(showSummary && hasSummary);
+  const loadingMessage = hazardScope?.loadingMessage || 'Loading saved project architecture…';
   const showDraftPreparation = draftLoading && !isRunning && !upgradingSavedResults;
   // Do not present a draft or generation controls as an absent saved analysis
   // until the authoritative read has completed successfully.
@@ -302,11 +305,19 @@ export function PreparedCodeArchitectureHazardPanel({
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col">
-    <div className="border-b bg-slate-50 px-3 py-2 text-sm">
-      {(preparedView?.functionalReady ?? functionalModelIsReady(cbaRows))
-        ? 'New hazard analyses use the processed Functional model. Existing runs retain their original inputs.'
-        : 'No current Functional model. Generate it in Architecture Diagram → Functional to analyze responsibilities instead of detailed calls.'}
-    </div>
+    {loadingScope && !showScopeLoader && (
+      <div role="status" className="flex shrink-0 items-center gap-2 border-b bg-slate-50 px-3 py-2 text-sm text-slate-700">
+        <XHandleWorkingMark src="/x_Logo.PNG" className="h-6 w-6" />
+        {loadingMessage}
+      </div>
+    )}
+    {!loadingScope && !hazardScope?.awaitingSelection && (
+      <div className="border-b bg-slate-50 px-3 py-2 text-sm">
+        {(preparedView?.functionalReady ?? functionalModelIsReady(cbaRows))
+          ? 'New hazard analyses use the processed Functional model. Existing runs retain their original inputs.'
+          : 'No current Functional model. Generate it in Architecture Diagram → Functional to analyze responsibilities instead of detailed calls.'}
+      </div>
+    )}
     {restorationNotice}
     {(streamingCsvImport ? csvImport.message : importStatus) && <div role={csvImport.status==='error'?'alert':'status'} className="shrink-0 border border-slate-200 bg-slate-50 p-3 text-sm">
       {streamingCsvImport && csvImport.busy && <XHandleWorkingMark className="mr-2 inline-block h-5 w-5 align-middle" />}
@@ -394,7 +405,7 @@ export function PreparedCodeArchitectureHazardPanel({
         </ProjectTabToolbarSection>
 
         <ProjectTabToolbarSection title="Actions" collapsed={toolbarCollapsed}>
-          <ProjectTabToolbarStatus
+          {!loadingScope && <ProjectTabToolbarStatus
             collapsed={toolbarCollapsed}
             tone={eligibilitySummary.needsReview > 0 ? "warning" : "success"}
             title={`${eligibilitySummary.include} included, ${eligibilitySummary.exclude} excluded${eligibilityLabel}`}
@@ -402,9 +413,9 @@ export function PreparedCodeArchitectureHazardPanel({
             {hazardScope?.awaitingSelection ? 'Eligibility checked when you run' :
               <>{eligibilitySummary.include} included · {eligibilitySummary.exclude} excluded{eligibilityLabel}</>}
             {eligibilitySummary.needsReview > 0 ? " (unresolved rows will not be analyzed)" : ""}
-          </ProjectTabToolbarStatus>
+          </ProjectTabToolbarStatus>}
           {!reviewMode && <HazardAnalysisStart start={analysisStart} onRunAnalysis={onRunAnalysis}
-            collapsed={toolbarCollapsed} disabled={reviewPending || isRunning || importing}
+            collapsed={toolbarCollapsed} disabled={loadingScope || reviewPending || isRunning || importing}
             blocked={analysisBlocked || eligibilitySummary.include === 0} />}
           {latestRun?.hazardMethod===SCENARIO_STPA && method === SCENARIO_STPA && !isRunning && !reviewMode &&
             process.env.REACT_APP_SEMANTIC_STPA==='true' && process.env.REACT_APP_STPA_FOCUSED_EVIDENCE!=='true' && (
@@ -503,7 +514,7 @@ export function PreparedCodeArchitectureHazardPanel({
               disabled={isRunning || isResetting || importing || !latestRun}
             />
           )}
-          {!isRunning && (
+          {!isRunning && !loadingScope && (
             <ProjectTabToolbarStatus collapsed={toolbarCollapsed} tone={statusTone} title={statusMessage}>
               {statusMessage}
             </ProjectTabToolbarStatus>
@@ -551,7 +562,14 @@ export function PreparedCodeArchitectureHazardPanel({
           <p>{isRunning ? progress?.message || 'Reviewing STPA with Claude Code…' : latestRun.reviewMessage || 'Automatic STPA review is pending and will resume automatically.'}</p>
           {isRunning && progress?.progressLabel && <p className="mt-2 text-slate-500">{progress.progressLabel}</p>}
           <p className="mt-2 text-slate-500">Corrections are applied automatically. Final results will appear when review and validation finish.</p>
-        </div> : (isRunning || showSummary) ? (
+        </div> : showScopeLoader ? (
+          <div role="status" className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-sm text-slate-600">
+            <XHandleWorkingMark src="/x_Logo.PNG" className="mb-2 h-12 w-12" />
+            <p className="text-base font-semibold text-slate-800">Preparing hazard analysis</p>
+            <p>{loadingMessage}</p>
+            <p className="text-xs text-slate-500">Large projects can take a minute or more to load.</p>
+          </div>
+        ) : (isRunning || showSummary) ? (
           <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-3">
             {isRunning && ((progress?.method || method) === SCENARIO_STPA
               ? <ScenarioStpaProgress progress={progress} />

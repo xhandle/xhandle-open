@@ -298,3 +298,42 @@ test.each([true,false])('legacy outline reuse requires the exact architecture re
   expect((await readFirstArchitectureHazardSource([scope],{selectedKeys:keys('Selected')})).rows).toEqual([make(0)]);
  }finally{db.close();}
 });
+
+test.each([true,false])('whole-source reads preserve evidence and order without per-link cache writes, functional=%s',async functional=>{
+ const input=[make(0),make(1,'Selected','Other'),make(2,'Other')];
+ const rows=functional?restoreFunctionalCsvSnapshot(input.map(row=>({...row,functionalCsvSnapshot:{version:1,kind:'interaction'}}))):input;
+ const {prepareArchitecturePublication,recoverArchitecturePublication}=require('../code-architecture-assurance/codeArchitectureStorage');
+ const checkpoint='functional-decomposition-checkpoint:'+scope+':synthetic';
+ await prepareArchitecturePublication(scope,rows,{fingerprint:'synthetic',scope},{},checkpoint,[]);
+ await recoverArchitecturePublication(scope,checkpoint,undefined,{summaryOnly:true});
+ const db=await openCbaIndexedDB();
+ try{
+  const prototype=Object.getPrototypeOf(db.transaction(store).objectStore(store));
+  const put=jest.spyOn(prototype,'put'),onProgress=jest.fn();
+  const result=await readFirstArchitectureHazardSource([scope],{onProgress});
+  expect(onProgress).not.toHaveBeenCalled();
+  expect(put).not.toHaveBeenCalled();
+  expect(result.groups.map(group=>group.count)).toEqual([2,2]);
+  expect(result.preparedFunctional).toBe(functional);
+  expect(result.rows).toEqual(functional?buildFunctionalModelRows(rows):rows);
+  expect(result.sourceIndices).toEqual(functional?[]:[0,1,2]);
+  const controller=new AbortController();
+  await expect(readFirstArchitectureHazardSource([scope],{signal:controller.signal,onMetrics:()=>controller.abort()})).rejects.toHaveProperty('name','AbortError');
+ }finally{db.close();}
+});
+
+test('whole-source batches share immutable evidence across page boundaries and reject stale Functional inputs',async()=>{
+ const first=make(0);
+ const rows=Array.from({length:130},(_,i)=>({...first,traceId:String(i),rowRef:i+1}));
+ await writeCbaRowsToIndexedDB(scope,rows);
+ const result=await readFirstArchitectureHazardSource([scope]);
+ expect(result.rows.map(row=>row.traceId)).toEqual(rows.map(row=>row.traceId));
+ expect(result.rows[129].codeEvidence.files).toBe(result.rows[0].codeEvidence.files);
+ expect(Object.isFrozen(result.rows[0].codeEvidence.files)).toBe(true);
+ const stale=restoreFunctionalCsvSnapshot([{...first,functionalCsvSnapshot:{version:1,kind:'interaction'}}]);
+ stale[0].action='Changed';
+ await writeCbaRowsToIndexedDB(scope,stale);
+ const invalid=await readFirstArchitectureHazardSource([scope]);
+ expect(invalid.rows).toEqual([]);
+ expect(invalid.error).toMatch(/Functional processing/);
+});

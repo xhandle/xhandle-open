@@ -44,3 +44,35 @@ it.each(['start','cancel','change scenario','change project','storage error'])('
     if(mode==='start')expect(run).toHaveBeenCalledWith(SCENARIO_STPA,2);
   }finally{act(()=>root.unmount());}
 });
+
+it.each(['ready','failed'])('shows scope discovery before Run becomes available and clears it when %s',async outcome=>{
+  const host=document.createElement('div'),root=createRoot(host);
+  const run=jest.fn();
+  let release,fail,report;
+  const gate=new Promise((resolve,reject)=>{release=resolve;fail=reject;});
+  const discover=async(owner,source,signal,{onProgress})=>{
+    report=onProgress;
+    await gate;
+    return loadCatalog(owner,source);
+  };
+  function Probe(){
+    const scope=useProjectHazardScope({project,enabled:true,loadCatalog:discover,loadSource:jest.fn()});
+    return <ScopeAwareHazardPanel projectId={project.id} hazardScope={scope} savedCatalog={{runs:[]}}
+      cbaRows={scope.rows} method={SCENARIO_STPA} onRunAnalysis={run} analysisBlocked={scope.blocked}/>;
+  }
+  const button=()=>[...host.querySelectorAll('button')].find(b=>b.textContent==='Run hazard analysis');
+  try {
+    await act(async()=>root.render(<Probe/>));
+    const mark=host.querySelector('[role="status"] .xhandle-working-mark img');
+    expect(mark.getAttribute('src')).toBe('/x_Logo.PNG');
+    expect(host.textContent).toContain('Preparing hazard analysis');
+    expect(host.textContent).not.toMatch(/No eligible interfaces|No current Functional model|0 included|Eligibility checked when you run/);
+    expect(button().disabled).toBe(true);
+    act(()=>report(320));
+    expect(host.textContent).toContain('320 architecture rows scanned');
+    await act(async()=>{if(outcome==='ready')release();else fail(Error('Cannot read source'));});
+    expect(host.querySelector('.xhandle-working-mark')).toBeNull();
+    expect(button().disabled).toBe(outcome!=='ready');
+    expect(run).not.toHaveBeenCalled();
+  } finally {act(()=>root.unmount());}
+});

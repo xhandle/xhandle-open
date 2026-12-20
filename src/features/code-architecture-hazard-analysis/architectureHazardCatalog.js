@@ -1,8 +1,9 @@
+import {createHazardTaskYield} from './hazardTaskYield';
 import {hazardCheckpoint} from './hazardDiscoveryDiagnostics';
 import {withHazardDiagnostic} from './hazardDiscoveryDiagnostics';
 import {architectureRowScopes} from '../../components/architectureSceneScope';
-import {functionalInputKeyAsync,functionalCatalogKeysReady,functionalCatalogKey,functionalCatalogTraceId,buildCatalogFunctionalRows} from '../code-architecture-context/functionalModel';
-import {readRecord,writeRecord,stageRecord,hydrateRecord,hydrateRecordSelection,isChunkedRecord,iterateRecordArrayDescriptors,readRecordFieldsBatch} from '../code-architecture-storage/chunkedRecord';
+import {buildFunctionalModelRowsAsync,functionalInputKeyAsync,functionalCatalogKeysReady,functionalCatalogKey,functionalCatalogTraceId,buildCatalogFunctionalRows} from '../code-architecture-context/functionalModel';
+import {readRecord,writeRecord,stageRecord,hydrateRecordRows,hydrateRecord,hydrateRecordSelection,isChunkedRecord,iterateRecordArrayDescriptors,readRecordFieldsBatch} from '../code-architecture-storage/chunkedRecord';
 
 const FIELDS=['from','to','fromFunction','toFunction','architecture','fromArchitecture','toArchitecture','functionalAbstraction','lineage','hazardAnalysisEligibility','hazardAnalysisEligibilitySource','lifecyclePhase'];
 const check=signal=>{if(signal?.aborted)throw new DOMException('Loading architecture cancelled.','AbortError');};
@@ -20,14 +21,16 @@ const functionalScopes=row=>{
 // recipes, never hydrated source evidence or precomputed Functional bodies.
 export async function ensureArchitectureHazardCatalog(db,store,scope,record,{signal,rows,allowedScopes=[scope],onProgress=()=>{},catalogOnly=false}={}) {
   check(signal);
-  const key=catalogKey(scope,record),saved=await withHazardDiagnostic('hazard.catalog.read-v4-cache',()=>readRecord(db,store,key,{signal}));
-  if(saved?.version===4 && saved.root===record.root){hazardCheckpoint('hazard.catalog.v4-cache-hit','complete',{sourceRows:saved.sourceRows,nodes:saved.groups.length});return saved;}
-  hazardCheckpoint(saved?'hazard.catalog.v4-cache-rejected':'hazard.catalog.v4-cache-miss','complete');
   const summaryKey=`${scope}:hazard-summary:v1:${revision(record)}`;
   if(catalogOnly){
     const summary=await withHazardDiagnostic('hazard.catalog.read-summary-cache',()=>readRecord(db,store,summaryKey,{signal}));
     if(summary?.version===1 && summary.root===record.root){hazardCheckpoint('hazard.catalog.summary-cache-hit','complete',{sourceRows:summary.sourceRows,nodes:summary.groups.length});return summary;}
     hazardCheckpoint(summary?'hazard.catalog.summary-cache-rejected':'hazard.catalog.summary-cache-miss','complete');
+  }
+  const key=catalogKey(scope,record),saved=await withHazardDiagnostic('hazard.catalog.read-v4-cache',()=>readRecord(db,store,key,{signal}));
+  if(saved?.version===4 && saved.root===record.root){hazardCheckpoint('hazard.catalog.v4-cache-hit','complete',{sourceRows:saved.sourceRows,nodes:saved.groups.length});return saved;}
+  hazardCheckpoint(saved?'hazard.catalog.v4-cache-rejected':'hazard.catalog.v4-cache-miss','complete');
+  if(catalogOnly){
     // Older releases already saved a category outline against this immutable
     // revision. Reuse only its labels/counts; selected rows still use v4 validation.
     const legacy=await withHazardDiagnostic('hazard.catalog.read-v3-cache',()=>readRecord(db,store,`${scope}:hazard-catalog:v3:${revision(record)}`,{signal}));
@@ -40,14 +43,13 @@ export async function ensureArchitectureHazardCatalog(db,store,scope,record,{sig
     }
 
   }
+  const cooperate=createHazardTaskYield(signal);
   const descriptors=[],metadata=[];
   // Bound concurrent metadata reads. Serial row-by-row IndexedDB round trips
   // dominate cold discovery; evidence fields are never requested here.
   let batch=[],index=0,metadataProgress=()=>{};
-  const consume=async()=>{
-    const offset=index,values=rows?batch.map((descriptor,i)=>
-      Object.fromEntries(FIELDS.filter(field=>rows[offset+i][field]!==undefined).map(field=>[field,rows[offset+i][field]])))
-      :await readRecordFieldsBatch(db,store,batch,FIELDS,{signal});
+  const consume=async(inMemoryRows)=>{
+    const values=inMemoryRows || await readRecordFieldsBatch(db,store,batch,FIELDS,{signal});
     check(signal);
     for(let i=0;i<values.length;i++){
       const row=values[i],descriptor=batch[i];
@@ -56,10 +58,18 @@ export async function ensureArchitectureHazardCatalog(db,store,scope,record,{sig
       metadata.push(row);
     }
     index+=values.length;batch=[];onProgress(index);metadataProgress({sourceRows:index});
-    await pause();
+    // IndexedDB already returned control to the event loop during the read.
+    if(inMemoryRows)await cooperate();
   };
   await withHazardDiagnostic('hazard.catalog.scan-metadata',async progress=>{
     metadataProgress=progress;
+    // A save already owns the rows. Avoid walking the stored tree again.
+    if(rows && catalogOnly){
+      for(let i=0;i<rows.length;i+=128){
+        await consume(rows.slice(i,i+128));
+      }
+      return;
+    }
     for await(const descriptor of iterateRecordArrayDescriptors(db,store,record,{signal})){
       batch.push(descriptor);if(batch.length===128)await consume();
     }
@@ -81,7 +91,7 @@ export async function ensureArchitectureHazardCatalog(db,store,scope,record,{sig
         if(!groups.has(allocation.key))groups.set(allocation.key,{...allocation,count:0});
         groups.get(allocation.key).count++;
       }
-      if(i%1024===0){check(signal);await pause();}
+      if(i%1024===0)await cooperate();
     }
     const summary={version:1,root:record.root,scope,functional,sourceRows:metadata.length,
       error:!functional && metadata.some(row=>row.functionalAbstraction)?invalidFunctional:'',groups:[...groups.values()]};
@@ -129,6 +139,22 @@ export async function ensureArchitectureHazardCatalog(db,store,scope,record,{sig
     catalog.groups.push({key:group.key,label:group.label,count:group.entries.length,entriesRecord});
   }
   check(signal);await writeRecord(db,store,key,catalog,{signal});return catalog;
+}
+
+// Entire projects need every relationship. Project the saved source once instead
+// of building CSCI memberships and persisting a separate cache entry per link.
+export async function readEntireArchitectureHazardSource(db,store,record,allowedScopes,{signal,onMetrics}={}) {
+  const rows=await hydrateRecordRows(db,store,record,{signal,onMetrics,immutableEvidence:true});
+  check(signal);
+  for(const row of rows){
+    if(row.lineage?.scope && !allowedScopes.includes(row.lineage.scope))throw new Error('Saved architecture contains rows owned by another project or repository.');
+  }
+  if(!rows.some(row=>row.functionalAbstraction)){
+    return {rows,sourceIndices:rows.map((_,index)=>index),preparedFunctional:false};
+  }
+  const projected=await buildFunctionalModelRowsAsync(rows,{signal});
+  if(!projected.length)return {rows:[],sourceIndices:[],preparedFunctional:false,error:invalidFunctional};
+  return {rows:projected,sourceIndices:[],preparedFunctional:true};
 }
 
 export async function readArchitectureHazardSelection(db,store,record,catalog,selectedKeys,{signal,onMetrics}={}) {

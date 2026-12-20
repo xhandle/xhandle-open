@@ -197,3 +197,5 @@ export function contractPlan(input,version = 6,governed = false) {
       r.causalScenario,r.derivedConstraint,r.verification,r.sourceRowIds.length ? r.sourceRowIds : '-',r.allocation]),
   };
 }
+
+export {validate as validateScenarioFields};
