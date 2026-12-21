@@ -2,12 +2,21 @@ import {diagnosticMemory} from '../../lib/diagnosticResources';
 
 const MiB=1024*1024;
 
+export function desktopStpaCapacity() {
+  const slots=typeof window!=='undefined' && window.xhandleDesktop?.stpaCapacity?.();
+  return slots===16 || slots===8 ? slots : 0;
+}
+
 function reading() {
   const desktop=typeof window!=='undefined' && window.xhandleDesktop;
   const {heapUsedBytes,heapLimitBytes}=diagnosticMemory();
-  const ceiling=desktop ? Math.min(1280*MiB,heapLimitBytes*0.7) : heapLimitBytes*0.8;
+  // Keep the conservative cap unless the host recently confirmed spare RAM.
+  // Even on large hosts reserve at least 30% of the renderer heap.
+  const slots=desktopStpaCapacity();
+  const desktopCap=slots===16 ? 10240 : slots===8 ? 2560 : 1280;
+  const ceiling=desktop ? Math.min(desktopCap*MiB,heapLimitBytes*0.7) : heapLimitBytes*0.8;
   const ratio=heapUsedBytes && ceiling ? heapUsedBytes/ceiling : 0;
-  return {system:!!desktop?.memoryPressure?.(),ratio,heapUsedBytes};
+  return {slots,system:!!desktop?.memoryPressure?.(),ratio,heapUsedBytes};
 }
 
 export function underPressure() {
@@ -34,15 +43,16 @@ function wait(signal) {
 // requests wait for two consecutive clear samples, however long that takes.
 export function scenarioPressureGate(signal,publish,high=underPressure) {
   let waiting,active=0,epoch=0,recoveryLimit=Infinity,clean=0;
+  let adaptive=desktopStpaCapacity()>0;
   const queue=new Set();
   const check=()=>{if(signal?.aborted)throw new DOMException('STPA cancelled','AbortError');};
-  const limit=ratio=>Math.min(recoveryLimit,ratio>=0.9?1:ratio>=0.8?2:Infinity);
+  const limit=(ratio,slots)=>Math.min(adaptive ? slots || 6 : Infinity,recoveryLimit,ratio>=0.9?1:ratio>=0.8?2:Infinity);
   const detail=()=>{
-    const {heapUsedBytes,ratio,system}=reading();
-    const cap=limit(ratio);
+    const {heapUsedBytes,ratio,system,slots}=reading();
+    const cap=limit(ratio,slots);
     return [system && 'System memory pressure',ratio>=1 && 'High app memory use',
       heapUsedBytes && Math.round(heapUsedBytes/MiB)+' MiB JS heap',
-      Number.isFinite(cap) && 'Request limit '+cap].filter(Boolean).join(' · ');
+      Number.isFinite(cap) && 'Request limit '+cap+(recoveryLimit===cap && ratio<0.8 ? ' (memory recovery)' : '')].filter(Boolean).join(' · ');
   };
   async function drain() {
     epoch++;
@@ -72,7 +82,9 @@ export function scenarioPressureGate(signal,publish,high=underPressure) {
     for(;;){
       await ready();
       check();
-      if(active<Math.min(max,limit(reading().ratio)))break;
+      const {ratio,slots}=reading();
+      if(slots)adaptive=true;
+      if(active<Math.min(max,limit(ratio,slots)))break;
       await new Promise((resolve,reject)=>{
         const wake=()=>{queue.delete(wake);signal?.removeEventListener('abort',abort);resolve();};
         const abort=()=>{queue.delete(wake);reject(new DOMException('STPA cancelled','AbortError'));};

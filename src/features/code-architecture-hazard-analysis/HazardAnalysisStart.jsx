@@ -18,7 +18,7 @@ export function useEntireProjectStart(props) {
   };
   useEffect(() => {
     if (!pending || intent.current !== pending) return;
-    if (!available || pending.projectId !== projectId || pending.scopeId !== scope.id ||
+    if (!available || pending.method !== props.method || pending.projectId !== projectId || pending.scopeId !== scope.id ||
         pending.contextId !== selectedOperationalContextId || pending.contexts !== props.operationalContexts ||
         pending.organization !== props.organizationContext || props.latestRun?.runState === 'reviewing') {
       cancel();
@@ -26,15 +26,16 @@ export function useEntireProjectStart(props) {
     }
     if (scope.awaitingSelection || scope.loading) return;
     cancel();
-    if (!scope.blocked && !props.analysisBlocked && scope.rows.length) onRunAnalysis(SCENARIO_STPA);
+    if (!scope.blocked && !props.analysisBlocked && scope.rows.length) onRunAnalysis(pending.method || SCENARIO_STPA);
   });
   const prepare = () => {
     if (!canPrepare || intent.current) return;
-    const next = {projectId, scopeId:scope.id, contextId:selectedOperationalContextId,
+    const next = {method:props.method, projectId, scopeId:scope.id, contextId:selectedOperationalContextId,
       contexts:props.operationalContexts, organization:props.organizationContext};
     intent.current = next;
     setPending(next);
-    scope.change('entire', []);
+    if(scope.prepareEntire)scope.prepareEntire();
+    else scope.change('entire', []);
   };
   return {prepare:canPrepare ? prepare : null, pending:!!pending, cancel};
 }

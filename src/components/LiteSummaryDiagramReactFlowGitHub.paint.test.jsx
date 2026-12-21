@@ -924,6 +924,12 @@ test.each(['node','edge'])('links scenario findings by repository and trace in t
   const onOpenHazardRow = jest.fn(), onRequestHazardDetails = jest.fn();
   await mount('detailed', undefined, {reviewMode:true, rows:[{...rows[0],traceId}, rows[1]],
     hazardProps:{hazardSourceId:'source',hazardSummary,onOpenHazardRow,onRequestHazardDetails}});
+  for(const id of ['paint-a','paint-b']){
+    const element=host.querySelector(`[data-testid="rf__node-${id}"] .x-node`);
+    expect(element.title).toBe('Linked to a safety issue');
+    expect(element.style.borderWidth).toBe('3px');
+    expect(element.style.borderColor).toMatch(/239, 68, 68|#ef4444/i);
+  }
   const target=host.querySelector(type==='node'?'[data-testid="rf__node-paint-a"]':'[data-testid="rf__edge-paint-command"] .react-flow__edge-path');
   document.elementsFromPoint = () => [target];
   await act(async()=>target.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true})));

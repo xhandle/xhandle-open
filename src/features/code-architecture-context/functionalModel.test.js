@@ -1,5 +1,5 @@
 import { processFunctionalModel } from './testSupport/functionalHierarchyFixture';
-import { functionalModelIsReady, buildFunctionalModelRows, restoreFunctionalCsvSnapshot } from './functionalModel';
+import { functionalInputKey, functionalInputKeyAsync, functionalModelIsReady, buildFunctionalModelRows, restoreFunctionalCsvSnapshot } from './functionalModel';
 import { prepareCodeArchitectureHazardInput, buildCodeArchitectureHazardInput, isCodeArchitectureHazardAnalysisStale, normalizeCodeArchitectureHazardRun } from '../code-architecture-hazard-analysis/codeArchitectureHazardUtils';
 jest.mock('../code-architecture-assurance/EngineeringArtifactTable', () => () => null);
 const input = [
@@ -593,4 +593,14 @@ test('all generated functional exchanges enter assessment while imports and anal
  ])expect(project(changes).hazardAnalysisEligibility).toBe('Needs Review');
  expect(project({hazardAnalysisEligibility:'Exclude',hazardAnalysisEligibilitySource:'analyst-override'}).hazardAnalysisEligibility).toBe('Exclude');
  expect(project({functionalCsvSnapshot:{...snapshot,kind:'internal'}}).hazardAnalysisEligibility).toBe('Exclude');
+});
+
+it('preserves functional input keys for bounded and streamed evidence and respects cancellation',async()=>{
+  for(const text of ['quoted "input" 🧪','x'.repeat(400000)]){
+    const row={from:'Source',to:'Target',codeEvidence:{files:[{text}]}};
+    expect(await functionalInputKeyAsync(row)).toEqual(functionalInputKey(row));
+    const controller=new AbortController();
+    controller.abort();
+    await expect(functionalInputKeyAsync(row,{signal:controller.signal})).rejects.toMatchObject({name:'AbortError'});
+  }
 });

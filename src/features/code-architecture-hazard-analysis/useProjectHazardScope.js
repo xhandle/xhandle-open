@@ -10,7 +10,7 @@ registerDiagnosticGuard('inactiveModelCleanup',1);
 const EMPTY = [];
 const EMPTY_CONTEXT = {};
 const EMPTY_STATE = {projectId:null, loading:true, error:''};
-export default function useProjectHazardScope({project, enabled, sourceReady = true, sourceError: ownerError = '', loadSource, loadCatalog, onModeChange, onReload, revision, savedSelection, onSelectionChange}) {
+export default function useProjectHazardScope({project, enabled, deferEntire = false, sourceReady = true, sourceError: ownerError = '', loadSource, loadCatalog, onModeChange, onReload, revision, savedSelection, onSelectionChange}) {
   const loader = useRef(loadSource); loader.current = loadSource;
   const catalogLoader=useRef(loadCatalog);catalogLoader.current=loadCatalog;
   const modeListener=useRef(onModeChange);modeListener.current=onModeChange;
@@ -33,7 +33,13 @@ export default function useProjectHazardScope({project, enabled, sourceReady = t
   },[enabled,Boolean(loadCatalog)]); // eslint-disable-line react-hooks/exhaustive-deps
   const effectiveChoice = choice?.projectId === project?.id ? choice : savedSelection && savedSelection.mode !== 'unselected' ? {projectId:project?.id,...savedSelection} : null;
   const mode = effectiveChoice && effectiveChoice.projectId === project?.id ? effectiveChoice.mode : 'entire';
-  const awaitingSelection=Boolean(loadCatalog) && (!effectiveChoice || effectiveChoice.projectId!==project?.id);
+  // Restoring the saved scope is not a request to read all of its evidence.
+  const deferredEntire=Boolean(loadCatalog && deferEntire && mode==='entire' &&
+    effectiveChoice && (choice?.projectId!==project?.id || !choice.prepare));
+  const awaitingSelection=Boolean(loadCatalog) && (deferredEntire || !effectiveChoice || effectiveChoice.projectId!==project?.id);
+  useEffect(()=>{
+    if(!enabled && deferEntire && choice?.mode==='entire')setChoice(null);
+  },[enabled,deferEntire,choice]);
   useEffect(()=>{modeListener.current?.(mode);},[mode]);
   const selected = effectiveChoice?.selected || EMPTY;
   // React may retain a previous state value in its alternate render tree.
@@ -181,8 +187,12 @@ export default function useProjectHazardScope({project, enabled, sourceReady = t
   const invalid = mode !== 'entire' && mode !== 'legacy' && (!selected.length || missing || (mode === 'single' && selected.length !== 1));
   const id = projectHazardScopeId(mode, selected);
   return {mode, selected, groups, rows, loading, error,
-    loadingMessage:current && state.scannedRows ? `Discovering CSCIs… ${state.scannedRows.toLocaleString()} architecture rows scanned.` : 'Loading saved project architecture…', invalid, awaitingSelection, id, sources:model?.sources || outline?.sources || EMPTY, analyzedSources, context:model?.context || EMPTY_CONTEXT,
+    loadingMessage:current && state.scannedRows ? `Discovering CSCIs… ${state.scannedRows.toLocaleString()} architecture rows scanned.` : 'Loading saved project architecture…', invalid, awaitingSelection, deferredEntire, id, sources:model?.sources || outline?.sources || EMPTY, analyzedSources, context:model?.context || EMPTY_CONTEXT,
     blocked:mode !== 'legacy' && (awaitingSelection || loading || !!error || invalid || !rows.length),
+    prepareEntire:()=>{
+      if(!effectiveChoice)onSelectionChange?.('entire',[]);
+      setChoice({projectId:project.id,mode:'entire',selected:[],prepare:true});
+    },
     change:(nextMode, nextSelected = selected) => {const keys=nextMode === 'single' ? nextSelected.slice(0,1) : nextSelected;onSelectionChange?.(nextMode,keys);setChoice({projectId:project?.id,mode:nextMode,selected:keys});},
     selectForProject:(projectId, nextMode, nextSelected=[]) => setChoice({projectId,mode:nextMode,selected:nextSelected}),
     reload:() => {reloadListener.current?.();retry(value => value + 1);}};

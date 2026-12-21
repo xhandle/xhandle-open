@@ -104,6 +104,22 @@ test('desktop pressure and heap limits independently stop admission',()=>{
     expect(underPressure()).toBe(false);
     memory.usedJSHeapSize=1400*1024**2;
     expect(underPressure()).toBe(true);
+    window.xhandleDesktop.stpaCapacity=()=>8;
+    const gate=scenarioPressureGate(undefined,jest.fn());
+    expect(underPressure()).toBe(false);
+    expect(gate.detail()).toContain('Request limit 8');
+    memory.usedJSHeapSize=2100*1024**2;
+    expect(gate.detail()).toContain('Request limit 2');
+    memory.usedJSHeapSize=2400*1024**2;
+    expect(gate.detail()).toContain('Request limit 1');
+    memory.usedJSHeapSize=2560*1024**2;
+    expect(underPressure()).toBe(true);
+    memory.usedJSHeapSize=1500*1024**2;
+    memory.jsHeapSizeLimit=2*1024**3;
+    expect(underPressure()).toBe(true);
+    memory.jsHeapSizeLimit=4*1024**3;
+    window.xhandleDesktop.memoryPressure=()=>true;
+    expect(underPressure()).toBe(true);
   } finally {
     window.xhandleDesktop=old;
     if(previous) Object.defineProperty(performance,'memory',previous);
@@ -117,4 +133,64 @@ test('small streaming deltas preserve the final progress counts',()=>{
   for(const character of body)meter.add(character);
   expect(meter.snapshot().detail).toContain('1 action · 1 finding');
   expect(meter.snapshot().label).toMatch(/Unsafe actions/);
+});
+
+test('a transient desktop heap spike leaves all four dispatch slots available on a large host',async()=>{
+  const previous=Object.getOwnPropertyDescriptor(performance,'memory');
+  const old=window.xhandleDesktop;
+  try {
+    const memory={usedJSHeapSize:1600*1024**2,jsHeapSizeLimit:4*1024**3};
+    Object.defineProperty(performance,'memory',{value:memory,configurable:true});
+    window.xhandleDesktop={stpaCapacity:()=>16,memoryPressure:()=>false};
+    const publish=jest.fn(),ready=scenarioPressureGate(undefined,publish);
+    const releases=[];
+    const jobs=Array.from({length:4},()=>ready.acquire(4).then(release=>releases.push(release)));
+    await flush();
+    expect(releases).toHaveLength(4);
+    memory.usedJSHeapSize=1010*1024**2;
+    expect(ready.detail()).toContain('Request limit 16');
+    expect(publish).not.toHaveBeenCalled();
+    releases.forEach(release=>release(true));
+    await Promise.all(jobs);
+  } finally {
+    window.xhandleDesktop=old;
+    if(previous)Object.defineProperty(performance,'memory',previous);
+    else delete performance.memory;
+  }
+});
+
+test('server capacity follows available RAM without exceeding the measured renderer heap',async()=>{
+  const previous=Object.getOwnPropertyDescriptor(performance,'memory');
+  const old=window.xhandleDesktop;
+  try {
+    const memory={usedJSHeapSize:1600*1024**2,jsHeapSizeLimit:4*1024**3};
+    Object.defineProperty(performance,'memory',{value:memory,configurable:true});
+    let slots=16;
+    window.xhandleDesktop={stpaCapacity:()=>slots};
+    const ready=scenarioPressureGate(undefined,jest.fn());
+    const releases=await Promise.all(Array.from({length:16},()=>ready.acquire(16)));
+    slots=8;
+    let extra;
+    const queued=ready.acquire(16).then(release=>{ extra=release; });
+    releases.splice(0,8).forEach(release=>release(true));
+    await flush();
+    expect(extra).toBeUndefined();
+    releases.pop()(true);
+    await queued;
+    extra(true);
+    releases.forEach(release=>release(true));
+    slots=0;
+    expect(underPressure()).toBe(true);
+    slots=16;
+    memory.usedJSHeapSize=2.9*1024**3;
+    expect(underPressure()).toBe(true);
+    memory.jsHeapSizeLimit=16*1024**3;
+    expect(underPressure()).toBe(false);
+    memory.usedJSHeapSize=10*1024**3;
+    expect(underPressure()).toBe(true);
+  } finally {
+    window.xhandleDesktop=old;
+    if(previous)Object.defineProperty(performance,'memory',previous);
+    else delete performance.memory;
+  }
 });

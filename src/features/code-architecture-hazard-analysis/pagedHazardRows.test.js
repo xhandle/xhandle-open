@@ -239,3 +239,12 @@ test('line items and audit restore only their requested saved sheets',async()=>{
  expect(audit.generatedSheets['Scenario Audit']).toEqual(run.generatedSheets['Scenario Audit']);
  expect(audit.generatedSheets['Functional Decomposition']).toEqual(run.generatedSheets['Functional Decomposition']);
 });
+test('diagram trace scan returns just the matching endpoints across saved pages',async()=>{
+ const run=fixture();
+ const sheet=run.generatedSheets.Summary;
+ sheet[0].push('Trace ID','Safety Classification');
+ sheet.slice(1).forEach((row,i)=>row.push(i===999?'linked':'other',i===999?'Safety — Direct':'Mission/Reliability'));
+ await saveCodeArchitectureHazardRun(run);
+ const targets=['linked','other'].map(id=>({traces:[id],ref:id,ends:[{id,label:id}]}));
+ expect(await queryHazardRows(await read(),{operation:'diagramSafety',targets})).toEqual(['linked']);
+});

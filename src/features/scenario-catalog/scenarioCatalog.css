@@ -42,3 +42,6 @@
 .scenario-table input{accent-color:#2563eb}
 .scenario-catalog-toolbar{flex-wrap:wrap}
 .csci-scope-modes{display:flex;flex-wrap:wrap;gap:8px}.scenario-catalog .csci-scope-help{margin:12px 0 22px}.csci-card-label{display:flex;align-items:flex-start;gap:12px;font-size:15px;font-weight:600;cursor:pointer;overflow-wrap:anywhere}.csci-card-label input{margin-top:4px;accent-color:#2563eb}.csci-card-label+p{margin-top:12px}.scenario-table.csci-scope-table{min-width:600px}.csci-scope-table th[scope="row"]{font-weight:600;overflow-wrap:anywhere}
+.scenario-project-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.scenario-project-actions label{min-width:0;flex:1 1 320px;flex-wrap:wrap}
+.scenario-project-actions select{min-width:0;flex:1 1 200px}

@@ -1,6 +1,6 @@
 import {scenarioPages} from './scenarioStpaPages';
 import {initialSubdivisions,scenarioPartitions,scenarioRowLimit,shiftLaterEntries} from './scenarioStpaPartitions';
-import {scenarioPressureGate} from './scenarioStpaPressure';
+import {scenarioPressureGate,desktopStpaCapacity} from './scenarioStpaPressure';
 import {collectBaseline,baselineFor,expandBaseline} from './scenarioStpaBaseline';
 import {endpointRepair,validationFeedback,retryRules} from './scenarioStpaRepair';
 import {openScenarioResume} from './scenarioStpaResume';
@@ -376,7 +376,7 @@ async function analyze(options,openResume) {
   const independent=(!split && !automatic) || (semantic && contexts.every(c=>c.id!==UNSPECIFIED_HAZARD_CONTEXT_ID));
   const parallel = independent && version===6 && jobs.length>2 && (recovery ? recovery.parallel===true :
     semantic || (options.parallelScenarios ?? process.env.REACT_APP_STPA_PARALLEL_SCENARIOS==='true'));
-  const concurrency=semantic ? scenarioConcurrency(options.scenarioConcurrency ?? process.env.REACT_APP_STPA_CONCURRENCY) : 4;
+  const concurrency=semantic ? scenarioConcurrency(options.scenarioConcurrency ?? (desktopStpaCapacity() || process.env.REACT_APP_STPA_CONCURRENCY)) : 4;
   const queuedFailures=new Map();
   const crossScenario=automatic && !focusedMode && contexts.length>1 &&
     contexts.every(c=>c.id!==UNSPECIFIED_HAZARD_CONTEXT_ID) &&

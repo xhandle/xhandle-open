@@ -1,6 +1,6 @@
 // Only independent parts enter this pool. Publication stays in plan order.
 export function scenarioConcurrency(value) {
-  return [4,6,8].includes(Number(value)) ? Number(value) : 4;
+  return [4,6,8,16].includes(Number(value)) ? Number(value) : 4;
 }
 
 export async function runScenarioPool(indices, generate, signal, isolated = () => false, ceiling=4) {

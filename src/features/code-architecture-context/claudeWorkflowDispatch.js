@@ -8,7 +8,7 @@ export function getClaudeWorkflowDispatcher(provider) {
   if (!/^(claude|anthropic)$/i.test(String(provider || ''))) return null;
   if (!dispatcher) dispatcher = createAdaptiveClaudeDispatcher({
     maxConcurrency: claudeAnalysisRatePolicy('claude').networkConcurrency,
-    scenarioCeiling:8,
+    scenarioCeiling:16,
   });
   return dispatcher;
 }

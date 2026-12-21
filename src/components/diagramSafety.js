@@ -1,0 +1,91 @@
+import {classifyAssociatedHazard} from './associatedHazardClassification';
+import {functionalCatalogKey,functionalCatalogTraceId} from '../features/code-architecture-context/functionalModel';
+
+export const safetyBorder='3px solid #ef4444';
+const normalized=value=>String(value??'').trim().replace(/\s+/g,' ').toLowerCase();
+const from=/^(function\s*\(from\)|from function|source function|controller|function)$/;
+const to=/^(function\s*\(to\)|to function|target function|controlled process)$/;
+export const functionColumn=header=>from.test(normalized(header)) || to.test(normalized(header));
+
+export function issueIndexes(register){
+  const indexes=new Set();
+  for(const risk of register||[]){
+    for(const index of [risk?.sourceIndex,...(Array.isArray(risk?.sourceIndexes)?risk.sourceIndexes:[])]){
+      if(Number.isInteger(Number(index)) && Number(index)>0)indexes.add(Number(index));
+    }
+  }
+  return indexes;
+}
+
+export function projectSafetyLabels(summary,sourceIndexes,register){
+  const labels=new Set(),issues=issueIndexes(register);
+  if(!issues.size || !summary?.length)return labels;
+  const headers=summary[0],columns=headers.map((h,i)=>functionColumn(h)?i:-1).filter(i=>i>=0);
+  for(let i=1;i<summary.length;i++){
+    const cells=summary[i];
+    if(!issues.has(Number(sourceIndexes?.[i-1]??(i-1))+1) || !Array.isArray(cells) || classifyAssociatedHazard(headers,cells)!=='Safety')continue;
+    for(const column of columns)if(normalized(cells[column]))labels.add(normalized(cells[column]));
+  }
+  return labels;
+}
+
+// Collect only identifiers from the visible architecture page, never the evidence bodies.
+export function diagramTargets(rows,sourceId){
+  return rows.map((row,index)=>{
+    const traces=[row.traceId,...(row.functionalModel?.sourceTraceIds||[])].filter(Boolean);
+    const model=row.functionalAbstraction;
+    if(model?.source?.id){
+      traces.push(functionalCatalogTraceId(row,functionalCatalogKey(row)));
+    }
+    return {traces:sourceId?traces.flatMap(id=>[String(id),JSON.stringify([sourceId,String(id)])]):traces,
+      ref:String(row.rowRef??index+1),ends:['from','to'].flatMap(side=>{
+        const label=row[side+'Function']||row[side];
+        return label?[{id:row[side+'NodeId']||'n:'+label,label:normalized(label)}]:[];
+      })};
+  });
+}
+
+export function safetyCollector(targets){
+  const traces=new Map(),refs=new Map(),names=new Map(),elements=new Map(),matched=new Set();
+  const add=(map,key,id)=>{
+    if(!key)return;
+    if(!map.has(key))map.set(key,new Set());
+    map.get(key).add(id);
+  };
+  for(const target of targets)for(const end of target.ends){
+    for(const trace of target.traces)add(traces,trace,end.id);
+    add(refs,target.ref,end.id);
+    add(elements,'cba-row-'+target.ref,end.id);
+    add(elements,end.id,end.id);
+    add(names,end.label,end.id);
+  }
+  const mark=(map,key)=>map.get(key)?.forEach(id=>matched.add(id));
+  function consume(headers){
+    const fields=headers.map(normalized);
+    const getter=name=>fields.indexOf(name);
+    const trace=getter('trace id'),sources=getter('source trace ids'),scenario=getter('uca / sd id');
+    const ref=getter('architecture row ref'),element=getter('architecture element id'),symbols=getter('source symbols');
+    const endpoints=fields.map((h,i)=>functionColumn(h)?i:-1).filter(i=>i>=0);
+    return cells=>{
+      if(!Array.isArray(cells)||classifyAssociatedHazard(fields,cells)!=='Safety')return;
+      const direct=String(cells[trace]||'').trim(),cited=String(cells[sources]||'').trim();
+      if(direct)mark(traces,direct);
+      if(cited)for(const id of cited.split(/;\s*/))mark(traces,id.trim());
+      // Never fall back to a shared name when a source-specific citation exists.
+      if(direct || cited || cells[scenario])return;
+      if(cells[ref] || cells[element]){
+        for(const key of String(cells[ref]||'').split(/[,;|\n]/))mark(refs,key.trim());
+        for(const key of String(cells[element]||'').split(/[,;|\n]/))mark(elements,key.trim());
+        return;
+      }
+      for(const column of endpoints)mark(names,normalized(cells[column]));
+      for(const name of String(cells[symbols]||'').split(/[,;|\n]/))mark(names,normalized(name));
+    };
+  }
+  return {consume,matched};
+}
+
+export function markSafetyNodes(nodes,matches){
+  return nodes.map(node=>node.type==='bidirectional' && !node.data?.boundaryEndpoint && matches(node,normalized(node.data?.label))
+    ? {...node,data:{...node.data,safetyIssue:true}} : node);
+}

@@ -1,3 +1,5 @@
+import {markSafetyNodes,safetyBorder} from './diagramSafety';
+import useDiagramSafety from './useDiagramSafety';
 import {createHazardAssociationMatcher} from '../features/code-architecture-hazard-analysis/hazardAssociationMatcher';
 import { compactArchBoxSize, stableColorForSystemElement } from './architectureNodeStyle';
 import { captureReportDiagramImages } from './utils/captureReportDiagramImages';
@@ -1069,8 +1071,11 @@ const BidirectionalNode = React.memo(({ id, data, selected }) => {
     previousHandles.current = handleSignature;
   }, [id, handleSignature, updateNodeInternals]);
   const showPort = name => showAllPorts || idleHandles.includes(name);
-  const brandColor = data.brandColor || BRAND.blue;
-  const tint = data.brandTint || rgba(brandColor, 0.08);
+  // Older saved layouts can carry a red category tint. Keep safety exclusively on the border.
+  const saved=normalizeHexColor(data.brandColor, BRAND.blue);
+  const [r,g,b]=saved.slice(1).match(/../g).map(value=>parseInt(value,16));
+  const brandColor = r>Math.max(g,b) && Math.abs(g-b)<(r-Math.min(g,b))*0.6 ? BRAND.blue : saved;
+  const tint = rgba(brandColor, 0.08);
   const border = `1px solid ${rgba(brandColor, THEME.node.borderAlpha)}`;
 
   return (
@@ -1079,7 +1084,7 @@ const BidirectionalNode = React.memo(({ id, data, selected }) => {
         width: THEME.node.w,
         minHeight: THEME.node.h,
         padding: THEME.node.pad,
-        border,
+        border: data.safetyIssue ? safetyBorder : border,
         borderRadius: THEME.radius,
         backgroundColor: "var(--card)",
         backgroundImage: `linear-gradient(${tint}, ${tint})`,
@@ -1090,6 +1095,7 @@ const BidirectionalNode = React.memo(({ id, data, selected }) => {
         transition: 'box-shadow 150ms ease, border-color 150ms ease, transform 120ms ease',
       }}
       className="x-node"
+      title={data.safetyIssue ? 'Linked to a safety issue' : undefined}
       onMouseEnter={() => { if (idleHandles) setPortsActive(true); }}
       onMouseLeave={() => setPortsActive(false)}
       onFocusCapture={() => { if (idleHandles) setPortsActive(true); }}
@@ -2267,7 +2273,13 @@ const DiagramBody = forwardRef(function DiagramBody(
   // update, including a fitted overview where nothing can be culled. Retain
   // the complete graph and transform it without that scan. This also preserves
   // manual routes crossing the viewport with both endpoints offscreen.
-  const renderNodes = useMemo(() => withCsuVisibleHandles(viewNodes, viewEdges, largeCsuCanvas), [viewNodes, viewEdges, largeCsuCanvas]);
+  const hasFunctions=viewNodes.some(node=>node.type==='bidirectional');
+  const safety=useDiagramSafety(rows,hazardSourceId,hasFunctions?hazardSummary:null,hasFunctions?hazardRunDescriptor:null);
+  const renderNodes = useMemo(() => markSafetyNodes(withCsuVisibleHandles(viewNodes, viewEdges, largeCsuCanvas),
+    node=>safety.ids.has(node.id)), [viewNodes, viewEdges, largeCsuCanvas,safety.ids]);
+  useEffect(()=>{
+    if(hasFunctions && !hazardSummary && !hazardRunDescriptor)onRequestHazardDetails?.();
+  },[hasFunctions,hazardSummary,hazardRunDescriptor,onRequestHazardDetails]);
   const viewportIdleTimer = useRef(null);
   const viewportGesture = useRef({ epoch: 0, startedAt: 0, active: false, pointerHeld: false });
   const armViewportIdleFallback = useCallback((event) => {
@@ -4174,6 +4186,7 @@ useEffect(() => {
         {(!reviewMode || allowLayoutChanges) && (canvasToolsTarget === undefined
           ? canvasTools
           : canvasToolsTarget ? createPortal(canvasTools, canvasToolsTarget) : null)}
+        {safety.error && <div role="status" className="absolute left-3 top-3 z-10 rounded border bg-white p-2 text-sm">Safety links could not be loaded.</div>}
         <ReactFlow
           onlyRenderVisibleElements={false}
           onMoveStart={handleViewportMoveStart}

@@ -72,3 +72,36 @@ test('table and cards share project selections and retain table browsing after e
  expect(document.querySelector('table')).toBeTruthy();
  expect(localStorage.getItem('xhandle:scenario-catalog-view')).toBe('table');
 });
+
+test.each(['cards','table'])('selects across pages in %s without updating pinned versions or applying automatically',async view=>{
+ localStorage.setItem('xhandle:scenario-catalog-view',view);
+ const extra={...owners[1],contexts:Array.from({length:13},(_,i)=>({id:'s'+i,scenario:'Condition '+i,mode:'Automatic'}))};
+ const apply=jest.fn();
+ await act(async()=>root.render(<ScenarioCatalogDialog owners={[owners[0],extra]} initialOwner={owners[0]} onApply={apply} onClose={jest.fn()}/>));
+ const record=readScenarioCatalog().records.find(item=>item.versions.some(v=>v.scenario==='Nominal operation'));
+ act(()=>updateCatalogScenario(record.id,1,{id:'edit',scenario:'Nominal operation',mode:'Manual'}));
+ act(()=>button('Select all').click());
+ expect(apply).not.toHaveBeenCalled();
+ expect(button('Select all').disabled).toBe(true);
+ expect(document.body.textContent).toContain('14 selected for this project');
+ act(()=>button('Next').click());
+ expect(document.querySelectorAll('.scenario-catalog-main input[type=checkbox]:checked')).toHaveLength(2);
+ await act(async()=>button('Use selected scenarios').click());
+ expect(apply.mock.calls[0][1]).toHaveLength(14);
+ expect(apply.mock.calls[0][1]).toContainEqual(expect.objectContaining({scenario:'Nominal operation',mode:'Automatic'}));
+});
+
+test('unselect all clears every page only after applying and respects a locked project',async()=>{
+ const owner={...owners[0],contexts:Array.from({length:14},(_,i)=>({id:'c'+i,scenario:'Case '+i,mode:'Manual'}))};
+ const apply=jest.fn();
+ const render=project=>act(async()=>root.render(<ScenarioCatalogDialog owners={[project]} initialOwner={project} onApply={apply} onClose={jest.fn()}/>));
+ await render({...owner,locked:true});
+ expect(button('Unselect all').disabled).toBe(true);
+ await render(owner);
+ act(()=>button('Unselect all').click());
+ expect(button('Unselect all').disabled).toBe(true);
+ expect(button('Select all').disabled).toBe(false);
+ expect(apply).not.toHaveBeenCalled();
+ await act(async()=>button('Use selected scenarios').click());
+ expect(apply).toHaveBeenCalledWith(owner,[]);
+});

@@ -6,7 +6,7 @@ export function classifyAssociatedHazard(headers, cells = []) {
   const classification = value('safety classification');
   if (applicable === 'no' || applicable === 'not applicable' || classification === 'not applicable') return 'Not Applicable';
   if (applicable === 'needs review') return 'Needs Review';
-  const decision = classification || value('safety significant') || value('proposed safety assessment');
+  const decision = classification || value('safety significance') || value('safety significant') || value('proposed safety assessment');
   if (/^needs review$|^unknown$|^uncertain$/.test(decision)) return 'Needs Review';
   if (/^mission\s*\/\s*reliability$/.test(decision) || decision === 'no') return 'Mission/Reliability';
   if (decision === 'yes' || /^safety(?:$|\s*[—–-]\s*(?:direct|related)$|[ -]critical$| significant$)/.test(decision)) return 'Safety';

@@ -3,7 +3,7 @@ const SYSTEM_ELEMENT_COLORS = [
   '#14B8A6',
   '#A855F7',
   '#F59E0B',
-  '#EF4444',
+  '#64748B',
   '#22C55E',
   '#06B6D4',
   '#EC4899',

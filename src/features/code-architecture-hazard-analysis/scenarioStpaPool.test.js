@@ -43,7 +43,7 @@ test('sustained success after throttling restores bounded concurrency',async()=>
   expect(Math.max(...levels.slice(5))).toBe(4);
 });
 
-test.each([4,6,8])('same synthetic workload honors a ceiling of %i',async ceiling=>{
+test.each([4,6,8,16])('same synthetic workload honors a ceiling of %i',async ceiling=>{
   jest.useFakeTimers();
   try {
     let active=0,peak=0;

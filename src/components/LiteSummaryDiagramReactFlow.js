@@ -1,3 +1,4 @@
+import {markSafetyNodes,projectSafetyLabels,safetyBorder} from './diagramSafety';
 import { arrangeCsciNodes, routeCsciEdges } from './csciLayout';
 import { compactArchBoxSize, stableColorForSystemElement } from './architectureNodeStyle';
 import ArchitectureGroupBox from './GroupBoxNode';
@@ -853,7 +854,7 @@ const BidirectionalNode = React.memo(({ id, data, selected }) => {
         height: data.customSize?.height,
         minHeight: data.boundaryEndpoint ? 0 : THEME.node.h,
         padding: data.boundaryEndpoint ? 0 : THEME.node.pad,
-        border: data.boundaryEndpoint ? 'none' : border,
+        border: data.boundaryEndpoint ? 'none' : data.safetyIssue ? safetyBorder : border,
         borderRadius: THEME.radius,
         backgroundColor: data.boundaryEndpoint ? 'transparent' : "var(--card)",
         backgroundImage: data.boundaryEndpoint ? 'none' : `linear-gradient(${tint}, ${tint})`,
@@ -863,6 +864,7 @@ const BidirectionalNode = React.memo(({ id, data, selected }) => {
         position: 'relative',
         transition: 'box-shadow 150ms ease, border-color 150ms ease, transform 120ms ease',
       }}
+      title={data.safetyIssue ? 'Linked to a safety issue' : undefined}
       className={data.boundaryEndpoint ? "x-boundary-endpoint" : "x-node"}
       onMouseEnter={() => setPortsActive(true)}
       onMouseLeave={() => setPortsActive(false)}
@@ -2438,8 +2440,10 @@ const DiagramBody = forwardRef(function DiagramBody(
 
   // Preserve every connected endpoint; expose all other ports on hover/focus/selection.
   const largeFunctionalCanvas = viewNodes.length >= 250 || viewEdges.length >= 500;
-  const renderNodes = useMemo(() => withCsuVisibleHandles(viewNodes, viewEdges,
-    largeFunctionalCanvas), [viewNodes, viewEdges, largeFunctionalCanvas]);
+  const safetyLabels=useMemo(()=>projectSafetyLabels(hazardSummary,hazardRowSourceIndexes,riskRegister),
+    [hazardSummary,hazardRowSourceIndexes,riskRegister]);
+  const renderNodes = useMemo(() => markSafetyNodes(withCsuVisibleHandles(viewNodes, viewEdges,
+    largeFunctionalCanvas),(_,label)=>safetyLabels.has(label)), [viewNodes, viewEdges, largeFunctionalCanvas,safetyLabels]);
 
   const diagramHostRef = useRef(null);
   const viewportIdleTimer = useRef(null);
@@ -2861,7 +2865,7 @@ const DiagramBody = forwardRef(function DiagramBody(
 
   const editSafetyIssues = useMemo(() => {
     if (!Array.isArray(riskRegister) || !riskRegister.length || !editSafetyHazardRows.length) return [];
-    const hazardSourceIndexes = new Set(editSafetyHazardRows.map(({ summaryIndex }) => summaryIndex + 1));
+    const hazardSourceIndexes = new Set(editSafetyHazardRows.map(({ sourceIndex }) => sourceIndex + 1));
     return riskRegister
       .map((risk) => {
         const score = getRiskScore(risk);

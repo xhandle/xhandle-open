@@ -1,3 +1,4 @@
+import {functionColumn,projectSafetyLabels,safetyBorder} from './diagramSafety';
 import React, { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import ReactFlow, { Background, Controls, Handle, Position } from "reactflow";
 import "reactflow/dist/style.css";
@@ -207,7 +208,7 @@ const CustomNode = ({ data, id }) => {
       style={{
         ...((data?.label?.style) || {}),
         color: data?.label?.style?.color || BRAND.text,
-        border: `2px solid ${BRAND.blue}`,
+        border: data.safetyIssue ? safetyBorder : `2px solid ${BRAND.blue}`,
         boxShadow: "0 4px 16px rgba(13, 60, 180, 0.10)",
       }}
     >
@@ -239,7 +240,7 @@ const CustomNode = ({ data, id }) => {
 const customNodeTypes = { custom: CustomNode };
 
 /* ---------------- Main component ---------------- */
-export default function LiteSummaryDiagram({ summaryData, projectId }) {
+export default function LiteSummaryDiagram({ summaryData, projectId, safetySummary, safetySourceIndexes, riskRegister }) {
   const reactFlowInstanceRef = useRef(null);
   const tableFilterRefs = useRef({});
 
@@ -297,6 +298,14 @@ export default function LiteSummaryDiagram({ summaryData, projectId }) {
   const [allNodes, setAllNodes] = useState([]);
   const [allEdges, setAllEdges] = useState([]);
   const [filteredNodes, setFilteredNodes] = useState([]);
+  const paintedNodes=useMemo(()=>{
+    const labels=projectSafetyLabels(safetySummary,safetySourceIndexes,riskRegister);
+    return filteredNodes.map(node=>{
+      const label=node.data?.label?.value??node.data?.label;
+      return functionColumn(summaryData?.Summary?.[0]?.[getColumnIndex(node.id)]) && labels.has(String(label).trim().toLowerCase().replace(/\s+/g,' '))
+        ? {...node,data:{...node.data,safetyIssue:true}} : node;
+    });
+  },[filteredNodes,summaryData,safetySummary,safetySourceIndexes,riskRegister]);
   const [filteredEdges, setFilteredEdges] = useState([]);
   const [activeNodeId, setActiveNodeId] = useState(null);
   const [isIsolated, setIsIsolated] = useState(false);
@@ -1397,7 +1406,7 @@ export default function LiteSummaryDiagram({ summaryData, projectId }) {
           }}
         >
           <ReactFlow
-            nodes={filteredNodes}
+            nodes={paintedNodes}
             edges={filteredEdges}
             nodeTypes={customNodeTypes}
             onInit={(inst) => (reactFlowInstanceRef.current = inst)}

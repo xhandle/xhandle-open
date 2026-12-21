@@ -13,7 +13,7 @@ export default function ScopeAwareHazardPanel({savedCatalog, hazardScope, projec
   const runs = useMemo(() => matchingScopeHazards(savedCatalog.runs, hazardScope), [savedCatalog.runs, hazardScope]);
   const explicit = choice?.selection === selection ? choice.id : undefined;
   const analysisStart = useEntireProjectStart({...props, hazardScope, projectId});
-  const canBrowse = !analysisStart.pending && !props.isRunning && !props.isResetting && !hazardScope.awaitingSelection && hazardScope.mode !== 'legacy';
+  const canBrowse = !analysisStart.pending && !props.isRunning && !props.isResetting && (!hazardScope.awaitingSelection || hazardScope.deferredEntire) && hazardScope.mode !== 'legacy';
   const selectedId = canBrowse ? explicit ?? (props.restoration?.status === 'empty' ? runs[0]?.id : '') : '';
   const metadata = runs.find(run => run.id === selectedId);
   const related = metadata && metadata.id !== props.latestRun?.id;

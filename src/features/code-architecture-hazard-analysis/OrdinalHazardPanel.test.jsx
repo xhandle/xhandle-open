@@ -69,3 +69,15 @@ test('paged results keep working analysis actions inside the collapsible Tools s
   await render({isRunning:true});expect(find('Continue hazard analysis').disabled).toBe(true);expect(host.querySelector('select[aria-label="Operational context"]').disabled).toBe(true);act(()=>find('Stop analysis').click());expect(callbacks.onCancelAnalysis).toHaveBeenCalledTimes(1);
  }finally{act(()=>root.unmount());}
 });
+
+test('diagram safety scan includes later result pages and returns only traced node identifiers',async()=>{
+ const request=(await import('./requestOrdinalHazardRows')).default;
+ const data={...manifest,metadata:{...manifest.metadata,headers:['Trace ID','Safety Classification']}};
+ const store={close:jest.fn(),manifest:async()=>data,readPage:jest.fn(async(id,start,count)=>
+  Array.from({length:count},(_,i)=>({cells:{'Trace ID':'relationship','Safety Classification':start+i===299?'Safety — Related':'Mission/Reliability'}})))};
+ openBoundedHazardStore.mockResolvedValue(store);
+ const targets=[{traces:['relationship'],ref:'12',ends:[{id:'target',label:'receiver'}]}];
+ expect(await request(ordinalRunDescriptor(data),{operation:'diagramSafety',targets})).toEqual(['target']);
+ expect(store.readPage.mock.calls.map(call=>call[2])).toEqual([1,256,44]);
+ expect(store.close).toHaveBeenCalledTimes(1);
+});

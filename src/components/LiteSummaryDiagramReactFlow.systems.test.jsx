@@ -696,6 +696,7 @@ test('system modal inherits nested function hazards, mission results and safety 
     hazardSummary={hazardSummary}
     riskRegister={[{ id: 'risk-1', title: 'Inherited safety issue', sourceIndexes: [1], likelihood: 3, severity: 3 }]} />));
   await tick();
+  expect(mockFlowProps.nodes.find(node=>node.id==='n:Plan').data.safetyIssue).toBe(true);
   act(() => mockFlowProps.onSelectionChange({ nodes: [mockNodes.find(node => node.id === 'g:planning')] }));
   act(() => container.querySelector('button[aria-label="Add system"]').click());
   await tick();

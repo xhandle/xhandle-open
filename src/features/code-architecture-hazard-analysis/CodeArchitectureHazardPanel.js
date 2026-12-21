@@ -414,6 +414,11 @@ export function PreparedCodeArchitectureHazardPanel({
               <>{eligibilitySummary.include} included · {eligibilitySummary.exclude} excluded{eligibilityLabel}</>}
             {eligibilitySummary.needsReview > 0 ? " (unresolved rows will not be analyzed)" : ""}
           </ProjectTabToolbarStatus>}
+          {hazardScope?.deferredEntire && !loadingScope && !reviewMode && !isRunning && (
+            <ProjectTabToolbarButton icon={<Sparkles size={17}/>} label="Check eligibility"
+              collapsed={toolbarCollapsed} disabled={importing || !!hazardScope.error}
+              onClick={hazardScope.prepareEntire} />
+          )}
           {!reviewMode && <HazardAnalysisStart start={analysisStart} onRunAnalysis={onRunAnalysis}
             collapsed={toolbarCollapsed} disabled={loadingScope || reviewPending || isRunning || importing}
             blocked={analysisBlocked || eligibilitySummary.include === 0} />}
@@ -583,7 +588,7 @@ export function PreparedCodeArchitectureHazardPanel({
             {showSummary && showItems && !isRunning &&
               <ScenarioLineItems key={latestRun.id} run={latestRun} contextId={selectedOperationalContextId} onExport={downloadSummaryCsv}
                 onOpenArchitectureTarget={onOpenArchitectureTarget} functionalTraceIds={functionalTraceIds} />}
-            {showSummary && !showItems && (
+            {showSummary && !showItems && !isRunning && (
               <CodeArchitectureHazardSummaryTable
                 suppressLoadingIndicator={showDraftPreparation || upgradingSavedResults || isRunning}
                 summarySheet={summarySheet}

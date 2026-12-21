@@ -43,6 +43,11 @@ export default function ScenarioCatalogDialog({owners=[],initialOwner,onClose,on
   const selectedRecord=records.find(item=>item.id===focused);
   const uses=[...projectUsage,...usage.entries].filter(item=>item.scenarioId===focused);
   const apply=async()=>{if(!owner || saving)return;setSaving(true);setError('');try{await onApply(owner,contextsForScenarioSelection(selection,owner.contexts,catalog));onClose();}catch(e){setError(e.message);}finally{setSaving(false);}};
+  const selectedIds=new Set(selection.map(item=>item.scenarioId));
+  const remaining=records.filter(record=>!selectedIds.has(record.id));
+  const selectAll=()=>setSelection([...selection,...remaining.map(record=>({
+    scenarioId:record.id,version:latestScenario(record).version
+  }))]);
   const toggle=record=>setSelection(previous=>previous.some(item=>item.scenarioId===record.id)?previous.filter(item=>item.scenarioId!==record.id):[...previous,{scenarioId:record.id,version:latestScenario(record).version}]);
   return createPortal(<div className="scenario-catalog-backdrop">
     <section ref={hostRef} className="scenario-catalog" role="dialog" aria-modal="true" aria-labelledby={editor ? "hazard-context-title" : "scenario-catalog-title"} onKeyDown={event=>{
@@ -59,7 +64,12 @@ export default function ScenarioCatalogDialog({owners=[],initialOwner,onClose,on
       <div className="scenario-catalog-toolbar"><button onClick={openQuickSearch}><Search size={16}/>Find with Quick Search</button><span className="scenario-catalog-count">{records.length} scenarios</span><div className="scenario-view-toggle" role="group" aria-label="Catalog view"><button aria-pressed={view==='cards'} onClick={()=>changeView('cards')}><LayoutGrid size={15}/>Cards</button><button aria-pressed={view==='table'} onClick={()=>changeView('table')}><Table2 size={15}/>Table</button></div><button onClick={()=>setEditor({blank:true})}><Plus size={16}/>New scenario</button><button className="scenario-primary" onClick={()=>setEditor({blank:false})}><Sparkles size={16}/>Create with AI</button></div>
       {error&&<p role="alert" className="scenario-error">{error}</p>}
       <div className="scenario-catalog-body"><div className="scenario-catalog-main">
-        <div className="scenario-project"><label>Use in hazard analysis<select aria-label="Scenario project" value={ownerId} disabled={saving} onChange={event=>setOwnerId(event.target.value)}><option value="">Explore catalog only</option>{owners.map(item=><option key={ownerKey(item)} value={ownerKey(item)}>{item.name} · {item.workspaceType==='functional'?'Project':'Code Architecture'}</option>)}</select></label><p>{owner?`${selection.length} selected for this project. Saved analyses keep their original scenarios.`:'Choose a project to select its applicable scenarios. CONOPS sources are selected in Design Management.'}</p>{owner?.error&&<p role="alert" className="scenario-error">{owner.error}</p>}</div>
+        <div className="scenario-project"><div className="scenario-project-actions"><label>Use in hazard analysis<select aria-label="Scenario project" value={ownerId} disabled={saving} onChange={event=>setOwnerId(event.target.value)}><option value="">Explore catalog only</option>{owners.map(item=><option key={ownerKey(item)} value={ownerKey(item)}>{item.name} · {item.workspaceType==='functional'?'Project':'Code Architecture'}</option>)}</select></label>
+          {owner && <><button type="button" onClick={selectAll} disabled={saving||!!owner.error||owner.locked||!remaining.length}
+            title="Select all scenarios across all pages">Select all</button>
+          <button type="button" onClick={()=>setSelection([])} disabled={saving||!!owner.error||owner.locked||!selection.length}
+            title="Unselect all scenarios across all pages">Unselect all</button></>}
+        </div><p aria-live="polite">{owner?`${selection.length} selected for this project. Saved analyses keep their original scenarios.`:'Choose a project to select its applicable scenarios. CONOPS sources are selected in Design Management.'}</p>{owner?.error&&<p role="alert" className="scenario-error">{owner.error}</p>}</div>
         {view==='cards' ? <div className="scenario-grid">{records.slice(currentPage*12,(currentPage+1)*12).map(record=>{
           const value=latestScenario(record), selected=selection.find(item=>item.scenarioId===record.id), count=projectUsage.filter(item=>item.scenarioId===record.id).length;
           return <article key={record.id} className={`scenario-card ${focused===record.id?'scenario-focused':''} ${selected?'scenario-selected':''}`}>

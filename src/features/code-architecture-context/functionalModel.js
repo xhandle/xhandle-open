@@ -1,3 +1,4 @@
+import {fitsArchiveLine} from '../code-architecture-transfer/archiveValueStream';
 import {hazardJsonParts} from '../code-architecture-hazard-analysis/hazardJson';
 import {createHazardTaskYield} from '../code-architecture-hazard-analysis/hazardTaskYield';
 import { isFunctionalTransportError } from './functionalTransportRecovery';
@@ -640,7 +641,12 @@ export function functionalCatalogKeysReady(rows) {
 
 export async function functionalInputKeyAsync(row,{signal}={}) {
   const cooperate=createHazardTaskYield(signal);let a=2166136261,b=5381,length=0;
-  for(const part of hazardJsonParts(functionalInputValue(row))){
+  if(signal?.aborted)throw new DOMException('Loading architecture cancelled.','AbortError');
+  const value=functionalInputValue(row);
+  // Match the original JSON fingerprint. Bound each synchronous allocation and
+  // retain cooperative streaming for unusually large evidence trees.
+  if(fitsArchiveLine(value, 2*1024*1024))return digest(JSON.stringify(value));
+  for(const part of hazardJsonParts(value)){
     for(let i=0;i<part.length;i++){a=Math.imul(a ^ part.charCodeAt(i),16777619);b=Math.imul(b,33)^part.charCodeAt(i);}
     length+=part.length;await cooperate();
   }

@@ -1,3 +1,4 @@
+import {safetyCollector} from '../../components/diagramSafety';
 import {openBoundedHazardStore} from './boundedHazardStore';
 import {PAGED_HAZARD} from './hazardRowIndex';
 // The existing data-source protocol accepts a durable query handle in place of
@@ -10,6 +11,16 @@ export default async function requestOrdinalHazardRows(run,{operation='page',ind
   if(operation==='validate')return {valid:true};
   if(operation==='detail')return {value:manifest.metadata[options.field] || null};
   const first=await store.readPage(run.id,0,1,{signal}),headers=manifest.metadata.headers || Object.keys(first[0]?.cells || {});
+  if(operation==='diagramSafety'){
+   const collector=safetyCollector(options.targets),consume=collector.consume(headers);
+   for(let start=0;start<manifest.committed;start+=256){
+    const page=await store.readPage(run.id,start,Math.min(256,manifest.committed-start),{signal});
+    for(const record of page)consume(headers.map(header=>record.cells[header]??''));
+   }
+   const current=await store.manifest(run.id);
+   if(!current || current.revision!==manifest.revision || current.committed!==manifest.committed)throw Error('Saved results changed.');
+   return [...collector.matched];
+  }
   if(operation==='options')return store.filterOptions(run.id,headers[column],{search:optionSearch,signal});
   const query=indices && !Array.isArray(indices)?indices:await store.prepareQuery(run.id,{...options,filters:Object.fromEntries(Object.entries(filters).map(([key,value])=>[headers[Number(key)] || key,value])),signal});
   if(operation==='query')return {indices:query,total:query.count};

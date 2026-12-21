@@ -3,7 +3,7 @@ import { arrangedNodes } from '../../../components/diagramArrangementGeometry';
 import { codeArchitectureDisplay } from './codeArchitectureDisplay';
 
 const levels = ['subsystem', 'csci', 'csc', 'csu'];
-const colors = ['#7A37FF', '#2D7DFE', '#F3B63F', '#22C55E', '#EF4444', '#14B8A6'];
+const colors = ['#7A37FF', '#2D7DFE', '#F3B63F', '#22C55E', '#64748B', '#14B8A6'];
 
 function retainSavedHierarchy(presentation, nodes, groups, sizes, legacySizes) {
   if (!presentation?.storage) return presentation;

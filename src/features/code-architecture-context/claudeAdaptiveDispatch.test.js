@@ -94,11 +94,11 @@ test('reports quota waiting separately from a backend connectivity outage', asyn
   expect(onStatus).toHaveBeenCalledWith('Claude capacity available; continuing analysis…');
 });
 
-test('only opted-in STPA work can use the two additional slots',async()=>{
-  const run=createAdaptiveClaudeDispatcher({scenarioCeiling:8});
+test.each([8,16])('only opted-in STPA work can use %i slots',async slots=>{
+  const run=createAdaptiveClaudeDispatcher({scenarioCeiling:16});
   const burst=async options=>{
     let active=0,peak=0;
-    const jobs=Array.from({length:48},()=>run(options,async()=>{
+    const jobs=Array.from({length:192},()=>run(options,async()=>{
       peak=Math.max(peak,++active);
       await Promise.resolve();
       active--;
@@ -107,6 +107,6 @@ test('only opted-in STPA work can use the two additional slots',async()=>{
     await Promise.all(jobs);
     return peak;
   };
-  expect(await burst({scenarioConcurrency:8})).toBe(8);
+  expect(await burst({scenarioConcurrency:slots})).toBe(slots);
   expect(await burst({})).toBe(6);
 });

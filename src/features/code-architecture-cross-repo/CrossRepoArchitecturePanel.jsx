@@ -1,3 +1,4 @@
+import {PAGED_HAZARD} from '../code-architecture-hazard-analysis/hazardRowIndex';
 import React, { useEffect, useMemo, useState } from "react";
 import useAutomaticStpaReview from '../code-architecture-hazard-analysis/useAutomaticStpaReview';
 import {isCodeArchitectureHazardAnalysisStale} from '../code-architecture-hazard-analysis/codeArchitectureHazardUtils';
@@ -943,6 +944,7 @@ export default function CrossRepoArchitecturePanel({
       }}
       assuranceArtifacts={repoAssuranceArtifacts}
       hazardSummary={hazardRun?.generatedSheets?.Summary}
+      hazardRunDescriptor={hazardRun?.[PAGED_HAZARD] ? hazardRun : undefined}
       onOpenHazardRow={openHazardSummaryRow}
       forceTableOpenKey={architectureTableOpenKey}
       highlightedRowIndex={highlightedArchitectureRowIndex}

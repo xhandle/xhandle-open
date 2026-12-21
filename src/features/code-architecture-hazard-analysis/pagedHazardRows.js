@@ -1,3 +1,4 @@
+import {safetyCollector} from '../../components/diagramSafety';
 import {createHazardFilterOptions} from './hazardFilterOptions';
 import {validateHazardTableIndex} from './hazardTableIndex';
 import {createHazardAssociationMatcher} from './hazardAssociationMatcher';
@@ -9,7 +10,7 @@ import {createHazardRowNormalizer} from '../project-hazard-analysis/classificati
 import {fillNotApplicableHazardCells} from '../project-hazard-analysis/hazardNotApplicableCells';
 import {createCodeArchitectureHazardLayout} from './codeArchitectureHazardGrouping';
 const check=signal=>{if(signal?.aborted)throw new DOMException('Table read cancelled.','AbortError');};
-export async function queryHazardRows(run,{operation='page',raw=false,field,target,partial=false,offset=0,limit=100,indices,filters={},search='',context='all',column=0,optionSearch='',signal,onProgress=()=>{}}={}){
+export async function queryHazardRows(run,{operation='page',raw=false,field,target,targets,partial=false,offset=0,limit=100,indices,filters={},search='',context='all',column=0,optionSearch='',signal,onProgress=()=>{}}={}){
  const descriptor=run[PAGED_HAZARD];if(!descriptor)throw Error('This run has no saved row provider.');
  const db=await openHazardSchema({signal});const tx=db.transaction(['hazardAnalysisRuns','runMetadata',HAZARD_CHUNKS]);tx.done.catch(()=>{});
  const abort=()=>{try{tx.abort();}catch{}};signal?.addEventListener('abort',abort,{once:true});
@@ -64,6 +65,12 @@ export async function queryHazardRows(run,{operation='page',raw=false,field,targ
    await tx.done;check(signal);return {value};
   }
   const row=async n=>{const value=await readSpan(index.spans[n],8*1024*1024);return raw && operation==='page'?value:fillNotApplicableHazardCells(headers,normalizer.normalizeRow(value,n));};
+  if(operation==='diagramSafety'){
+   const collector=safetyCollector(targets),consume=collector.consume(headers);
+   for(let i=0;i<index.spans.length;i++){check(signal);consume(await row(i));}
+   await tx.done;check(signal);
+   return [...collector.matched];
+  }
   const contextIndex=headers.findIndex(h=>['operational context id','context id'].includes(String(h).toLowerCase()));
   const matchesTarget=createHazardAssociationMatcher(headers,target);
   const text=v=>String(v??'').trim();

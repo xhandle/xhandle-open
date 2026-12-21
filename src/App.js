@@ -7982,6 +7982,10 @@ useEffect(() => {
   }, []);
 
   const projectHazardScope = useProjectHazardScope({
+    // A saved run can require live source rows for continuation or automatic review.
+    deferEntire:!isRunningCodeArchitectureHazard && !(codeArchitectureHazardRun &&
+      codeArchitectureHazardRun.projectId===activeCodeArchitectureProjectId &&
+      codeArchitectureHazardRun.repoId==='project-hazard:all'),
     savedSelection:savedCodeHazardSelection.selection,
     onSelectionChange:savedCodeHazardSelection.setScope,
     onModeChange:setHazardArchitectureScopeMode,
@@ -8031,7 +8035,7 @@ useEffect(() => {
   hazardContextScope.current = `${activeCodeArchitectureProjectId}:${hazardConnectionId || ""}`;
   const diagramAssuranceArtifacts = useDiagramAssuranceArtifacts(activeCodeArchitectureProjectId, activeCodeArchitectureRepo?.id);
   const hazardLoadRepoId = hazardAnalysisRepoMeta.repoId || hazardAnalysisRepoMeta.repoName || "";
-  const hazardPagedView = codeArchitectureWorkspaceTab === 'safety' && hazardRemediationTab === 'hazard-analysis';
+  const hazardPagedView = codeArchitectureWorkspaceTab === 'architecture' || (codeArchitectureWorkspaceTab === 'safety' && hazardRemediationTab === 'hazard-analysis');
   const hazardRestoration = useHazardRunRestoration({
     readMode: hazardPagedView ? 'paged' : 'complete',
     // Architecture-only navigation must not hydrate large saved hazard runs.
@@ -18089,7 +18093,7 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden pb-3">
         <div className="mb-2 flex shrink-0 items-start justify-end gap-2 border-b border-slate-200 pb-1.5">
           {cbaLoading && activeCodeArchitectureRepo && codeArchitectureWorkspaceTab === 'architecture'
-            && savedCodeHazardSelection.firstPageReady && projectHazardEnabled
+            && savedCodeHazardSelection.ready && projectHazardEnabled
             && !codeArchitectureAnalysisAbortRef.current && !isRunningCodeArchitectureHazard && (
             <div className="flex min-w-0 flex-1">
               <button type="button" className="rounded-lg bg-slate-100 px-3 py-1.5 text-sm font-semibold text-slate-700 hover:bg-slate-200"
@@ -19812,6 +19816,7 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
   <LiteSummaryDiagram
   key={`hazards:${activeProjectId}`}
   projectId={activeProjectId}
+  safetySummary={diagramHazardData.summary} safetySourceIndexes={diagramHazardData.sourceIndexes} riskRegister={riskRegister}
   summaryData={{ Summary: [hazardSummaryHeaders, ...filteredHazardSummaryRows.map(({ row }) => row)] }}
   selectedLabel={selectedLabel}
   setSelectedLabel={setSelectedLabel}

@@ -98,7 +98,7 @@ export function createAdaptiveClaudeDispatcher({ maxConcurrency = 6, initialConc
   const run = ({ prompt = '', maxTokens = 7000, signal, onStatus, scenarioConcurrency }, operation) => {
     checkWorkAbort(signal);
     return new Promise((resolve, reject) => {
-      const ceiling=scenarioConcurrency===8 ? scenarioCeiling : maxConcurrency;
+      const ceiling=[8,16].includes(scenarioConcurrency) ? Math.min(scenarioConcurrency,scenarioCeiling) : maxConcurrency;
       const job = { ceiling, operation, resolve, reject, signal, onStatus, inputTokens: Math.ceil(prompt.length / 3) + 1024,
         outputTokens: Math.max(1, Number(maxTokens) || 7000), reservations: new Map() };
       job.abort = () => { const index = queue.indexOf(job); if (index >= 0) queue.splice(index, 1); reject(signal.reason || Object.assign(new Error('Analysis cancelled.'), { name: 'AbortError' })); pump(); };
