@@ -1,4 +1,4 @@
-import {diagramTargets,markSafetyNodes,projectSafetyLabels,safetyCollector} from './diagramSafety';
+import {diagramTargets,safetyAncestors,markSafetyNodes,projectSafetyLabels,safetyCollector} from './diagramSafety';
 import {functionalCatalogKey,functionalCatalogTraceId} from '../features/code-architecture-context/functionalModel';
 const rows=[{fromFunction:'Control',fromNodeId:'a',toFunction:'Act',toNodeId:'b',traceId:'call',functionalModel:{sourceTraceIds:['raw']}},
  {fromFunction:'Control',fromNodeId:'c',traceId:'other'}];
@@ -32,4 +32,16 @@ test('display flags are transient and exclude notes and groups',()=>{
  expect(markSafetyNodes(nodes,()=>true).map(n=>!!n.data.safetyIssue)).toEqual([true,false,false]);
  expect(markSafetyNodes(nodes,()=>false)).toEqual(nodes);
  expect(nodes[0].data.safetyIssue).toBeUndefined();
+});
+
+test('only visible linked functions mark their own parent chain',()=>{
+  const group=(id,parentNode)=>({id,parentNode,type:'groupBox',data:{label:'Shared name'}});
+  const fn=(id,parentNode,data={})=>({id,parentNode,type:'bidirectional',data});
+  const nodes=[group('system'),group('left','system'),group('right','system'),
+    fn('linked','left'),fn('hidden','right'),fn('external','right',{boundaryEndpoint:true}),fn('other','right')];
+  const visible=new Map(nodes.map(n=>[n.id,n.id!=='hidden']));
+  const groups=safetyAncestors(nodes,visible,new Set(['linked','hidden','external','missing']));
+  expect(groups).toEqual(new Set(['left','system']));
+  expect(safetyAncestors(nodes,visible,new Set())).toEqual(new Set());
+  expect(nodes.every(n=>!n.data.safetyIssue)).toBe(true);
 });

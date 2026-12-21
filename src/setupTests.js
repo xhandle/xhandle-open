@@ -23,3 +23,4 @@ jest.mock('./lib/createHazardStorageWorker', () => ({ __esModule: true, default:
 if (!global.CompressionStream) global.CompressionStream = require('stream/web').CompressionStream;
 if (!global.DecompressionStream) global.DecompressionStream = require('stream/web').DecompressionStream;
 if (!global.TextDecoder) global.TextDecoder = require('util').TextDecoder;
+jest.mock('./features/code-architecture-hazard-analysis/createHazardGroupWorker',()=>({__esModule:true,default:jest.fn(()=>{throw new Error('Provide a grouping worker mock for this DOM test.');})}));

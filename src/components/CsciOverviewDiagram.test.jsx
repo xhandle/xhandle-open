@@ -70,3 +70,39 @@ test('distinguishes duplicate CSCI names across pages and reports off-page conne
   expect(captured.rows).toEqual([{fromFunction:key(a), toFunction:'', controlAction:''}]);
   expect(host.textContent).toContain('1 off-page interface.');
 });
+
+test('marks only the cited CSCI across pages even with internal calls and identical CSCI names',async()=>{
+  const other={...a,subsystem:'Another'};
+  const rows=Array.from({length:201},(_,i)=>({...edge(other,b,'Transfer'),traceId:'item'+i}));
+  rows.push({...edge(a,a,'Local'),traceId:'internal'});
+  const overview=await scanCsciOverview(rows);
+  const hazardSummary=[['UCA / SD ID','Source Trace IDs','Safety Significance'],
+    ['SD-01','["source","internal"]','Safety — Direct'],
+    ['SD-02','["other","item1"]','Safety — Related'],
+    ['SD-03','["source","item2"]','Mission/Reliability']];
+  act(()=>root.render(<CsciOverviewDiagram {...overview} rows={rows} hazardSummary={hazardSummary} hazardSourceId="source"/>));
+  expect(captured.safetyNodeIds).toEqual(new Set(['n:'+key(a)]));
+});
+
+test('reads paged safety links for both sides of a cited interface',async()=>{
+  const rows=[{...edge(a,b,'Transfer'),traceId:'cross'}];
+  const overview=await scanCsciOverview(rows);
+  const request=jest.spyOn(require('../features/code-architecture-hazard-analysis/requestHazardRows'),'default')
+    .mockImplementation(async (_,options)=>{
+      const collector=require('./diagramSafety').safetyCollector(options.targets);
+      collector.consume(['Trace ID','Safety Classification'])(['cross','Safety — Related']);
+      return [...collector.matched];
+    });
+  try {
+    await act(async()=>root.render(<CsciOverviewDiagram {...overview} rows={rows} hazardRunDescriptor={{id:'synthetic'}}/>));
+    expect(captured.safetyNodeIds).toEqual(new Set(['n:'+key(a),'n:'+key(b)]));
+    expect(request).toHaveBeenCalledTimes(1);
+  } finally {request.mockRestore();}
+});
+
+test('an overview without traceable endpoints does not wait forever for a safety scan',async()=>{
+  const overview=await scanCsciOverview([edge(a,b,'Data')]);
+  await act(async()=>root.render(<CsciOverviewDiagram {...overview} rows={[]} hazardRunDescriptor={{id:'empty'}}/>));
+  expect(host.textContent).not.toContain('Loading safety links');
+  expect(captured.safetyNodeIds.size).toBe(0);
+});

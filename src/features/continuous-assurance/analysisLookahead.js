@@ -1,7 +1,24 @@
-// One speculative file plus the foreground file. Publication stays with the
-// dependency scheduler; this helper never writes the live architecture.
-export function createAnalysisLookahead({prepare,analyze,signal}) {
-  let pending=null;
+import {digestText} from '../code-architecture-context/codeSourceAcquisition';
+
+// Keep the exact order and include owned evidence beyond the prompt sample.
+// Only one batch of serialized rows is needed at a time.
+export async function contextIdentity(context,signal){
+  if(!Array.isArray(context.ownedRows))return JSON.stringify(context);
+  const {ownedRows,...boundary}=context;
+  const batches=[];
+  for(let i=0;i<ownedRows.length;i+=32){
+    if(signal?.aborted)throw new DOMException('Automatic update stopped','AbortError');
+    batches.push(await digestText(JSON.stringify(ownedRows.slice(i,i+32))));
+  }
+  return digestText(JSON.stringify([boundary,batches]));
+}
+
+// Only the foreground scheduler may publish. Keep a separate slot per path
+// so a changed job can never race an earlier write to the same checkpoint.
+export function createAnalysisLookahead({prepare,analyze,signal,limit=()=>1}) {
+  const pending=new Map();
+  const stats={started:0,reused:0,discarded:0};
+  const slots=()=>Math.max(0,limit()-pending.size);
   const key=args=>JSON.stringify([args.scope,args.observation.targetSha,args.change]);
   const controller=new AbortController();
   const abort=()=>controller.abort();
@@ -11,46 +28,85 @@ export function createAnalysisLookahead({prepare,analyze,signal}) {
   const context=async args=>{check();const value=await prepare({...args,signal:controller.signal});check();return value;};
   return {
     start(args) {
-      if(pending||controller.signal.aborted)return;
+      if(controller.signal.aborted || !slots() || pending.has(args.change.path))return;
       const entry={key:key(args)};
-      pending=entry;
+      pending.set(args.change.path,entry);
+      stats.started++;
       entry.promise=(async()=>{
         const preparedContext=await context(args);
-        entry.context=JSON.stringify(preparedContext);
+        entry.context=await contextIdentity(preparedContext,controller.signal);
+        check();
+        // Capacity may fall while evidence is loading. Keep foreground work
+        // available even if a speculative request can no longer start.
+        const dispatched=[...pending.values()].filter(item=>item.dispatched).length;
+        if(dispatched>=limit()){
+          pending.delete(args.change.path);
+          stats.discarded++;
+          return {skipped:true};
+        }
+        entry.dispatched=true;
         const result=await analyze({...args,signal:controller.signal,preparedContext,onProgress:()=>{}});
         check();return {result};
       })().catch(error=>({error})); // Never leave a rejected speculative promise unhandled.
     },
     async consume(args) {
       check();
-      if(pending?.key===key(args)){
-        const entry=pending;
+      const entry=pending.get(args.change.path);
+      if(entry){
         const preparedContext=await context(args);
         const outcome=await entry.promise;
-        pending=null;
+        pending.delete(args.change.path);
         check();
-        if(entry.context===JSON.stringify(preparedContext)){
+        if(outcome.skipped)return analyze({...args,signal:controller.signal,preparedContext});
+        const matches=entry.key===key(args) && entry.context===await contextIdentity(preparedContext,controller.signal);
+        check();
+        if(matches){
           if(outcome.error)throw outcome.error;
+          stats.reused++;
           return outcome.result;
         }
+        stats.discarded++;
         return analyze({...args,signal:controller.signal,preparedContext});
       }
       return analyze({...args,signal:controller.signal});
     },
-    async close(){abort();signal?.removeEventListener('abort',abort);if(pending)await pending.promise;pending=null;},
-    get busy(){return !!pending;},
+    async close(){
+      abort();
+      signal?.removeEventListener('abort',abort);
+      await Promise.all([...pending.values()].map(entry=>entry.promise));
+      stats.discarded+=pending.size;
+      pending.clear();
+    },
+    get available(){return slots();},
+    has(path){return pending.has(path);},
+    get progress(){return {...stats,pending:pending.size};},
   };
 }
 
-// A candidate must have no unfinished dependencies, and no dependency path in
-// either direction connecting it to the foreground file (including cycles).
-export function independentLookahead(current,pending,dependencies) {
-  const reaches=(from,to,seen=new Set())=>{
-    if(from===to)return true;
-    if(seen.has(from))return false;
-    seen.add(from);
-    return [...(dependencies.get(from)||[])].some(next=>reaches(next,to,seen));
-  };
-  return pending.find(path=>path!==current && !reaches(current,path) && !reaches(path,current) &&
-    !pending.some(other=>other!==path && reaches(path,other)));
+// Stop at the first unfinished dependency. A single traversal from current
+// also rules out every path in its dependency chain, including cycles.
+export function* independentCandidates(current,pending,dependencies,eligible=pending){
+  if(!eligible.length)return;
+  const blockers=new Set(pending);
+  blockers.add(current);
+  const reachable=new Set([current]);
+  for(const path of reachable){
+    for(const target of dependencies.get(path)||[])reachable.add(target);
+  }
+  for(const path of eligible){
+    if(reachable.has(path))continue;
+    const seen=new Set([path]);
+    let blocked=false;
+    search: for(const node of seen){
+      for(const target of dependencies.get(node)||[]){
+        if(target!==path && blockers.has(target)){blocked=true;break search;}
+        seen.add(target);
+      }
+    }
+    if(!blocked)yield path;
+  }
+}
+
+export function independentLookahead(current,pending,dependencies){
+  return independentCandidates(current,pending,dependencies).next().value;
 }

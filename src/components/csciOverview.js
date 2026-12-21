@@ -1,4 +1,4 @@
-import {architectureRowScopes,architectureEndpointResolver} from './architectureSceneScope';
+import {architectureRowScopes,architectureEndpointResolver,architectureScopeKey} from './architectureSceneScope';
 
 // Summarize saved allocations without constructing the detailed function graph.
 export async function scanCsciOverview(rows, {signal} = {}) {
@@ -15,7 +15,7 @@ export async function scanCsciOverview(rows, {signal} = {}) {
     for(const side of ['from','to']) {
       if(!row[side+'Function'] && !row[side])continue;
       const allocation=resolve(row, side);
-      const key=JSON.stringify([String(allocation.subsystem || '').trim() || 'Unassigned subsystem',String(allocation.csci || '').trim() || 'Unassigned CSCI']);
+      const key=architectureScopeKey(allocation);
       endpoints[side]=key;
       const description=String(allocation.descriptions?.csci || '').trim();
       if(description && groups.get(key).descriptions.size<2)groups.get(key).descriptions.add(description);

@@ -161,19 +161,30 @@ export default function PagedHazardPanel(props){
   return sheet;
  });
  const eligibilitySummary=useMemo(()=>summarizeCodeArchitectureHazardEligibility(effectiveCodeArchitectureHazardRows(cbaRows)),[cbaRows]);
+ // Saved attempts and export errors are relevant even when the detailed
+ // findings table (and its search controls) is not mounted.
+ const notices=(message || error || rowCache.error || descriptor.pending || partial) ? <>
+  {message && <div role="status">{message}</div>}
+  {(error || rowCache.error) && <div role="alert">{error || rowCache.error?.message || String(rowCache.error)} <button onClick={()=>{if(props.preparationCache)props.preparationCache.current=null;props.restoration?.retry();if(error)setAttempt(n=>n+1);else rowCache.retry();}}>Retry rows</button></div>}
+  {descriptor.pending && <div><p>An incomplete attempt is saved ({descriptor.partialCount} rows). Continue analysis retries unresolved work.</p><HazardFailureDetails run={run} attempt={descriptor.partialMetadata} partial /><button onClick={()=>{setPartial(value=>!value);setFilters({});setSearch('');}}>{partial?'View published results':'Inspect validated partial results'}</button></div>}
+  {partial && <p>Viewing the incomplete attempt. Export CSV includes its matching rows. Published results remain unchanged.</p>}
+ </> : null;
+ const otherViewControls=(notices || search || Object.keys(filters).length>0) ?
+  <div className="shrink-0 space-y-2 border-b p-3 text-sm">
+   {notices}
+   {(search || Object.keys(filters).length>0) && <p>Findings exports use the filters in Detailed Findings. <button type="button"
+     className="underline" onClick={()=>{setFilters({});setSearch('');}}>Clear findings filters</button></p>}
+  </div> : null;
  const controls=<div className="shrink-0 space-y-2 border-b p-3 text-sm">
   <div className="flex flex-wrap items-center gap-2">
    <input aria-label="Search all saved hazard rows" placeholder="Search all saved rows" value={search} onChange={event=>setSearch(event.target.value)} className="rounded border px-2 py-1" />
    {activeLayout && <span>{activeLayout.total.toLocaleString()} of {(partial?descriptor.partialCount:descriptor.total).toLocaleString()} rows match filters</span>}
   </div>
   {activeLayout && filterPending && busy && <div role="status">{!resolvedLayout && initialLayout?'Preparing groups and filters…':'Updating filters…'}</div>}
-  {message && <div role="status">{message}</div>}
-  {(error || rowCache.error) && <div role="alert">{error || rowCache.error?.message || String(rowCache.error)} <button onClick={()=>{if(props.preparationCache)props.preparationCache.current=null;props.restoration?.retry();if(error)setAttempt(n=>n+1);else rowCache.retry();}}>Retry rows</button></div>}
-  {descriptor.pending && <div><p>An incomplete attempt is saved ({descriptor.partialCount} rows). Continue analysis retries unresolved work.</p><HazardFailureDetails run={run} attempt={descriptor.partialMetadata} partial /><button onClick={()=>{setPartial(value=>!value);setFilters({});setSearch('');}}>{partial?'View published results':'Inspect validated partial results'}</button></div>}
-  {partial && <p>Viewing the incomplete attempt. Export CSV includes its matching rows. Published results remain unchanged.</p>}
+  {notices}
  </div>;
  const loadState={status:activeLayout?'ready':error?'failed':'preparing',progress:layoutProgress};
- const tablePage={...page,preferFindings,scenarioCounts:baseLayout?.scenarioCounts,continuous:true,queryKey:displayQueryKey,layout:activeLayout,loadState,rowError:rowCache.error,rowsByIndex:rowCache.rowsByIndex,requestRows,cacheStats:rowCache.cacheStats,loading:busy||rowCache.loading,partial,hasCsvUndo:!partial && descriptor.details?.includes('csvImportPreviousSummary'),loadUndo:()=>perform(async signal=>(await requestHazardRows(run,{operation:'detail',field:'csvImportPreviousSummary',signal})).value),filters,options,optionsLoading,optionsError,optionsTruncated,optionsRequest,optionsSourceKey,getPreparedOptions,setFilter,requestOptions,cancelOptions,clearFilters:()=>{setFilters({});setSearch('');},copy,exportCsv,loadSummary,controls,unfilteredTotal:partial?descriptor.partialCount:descriptor.total};
+ const tablePage={...page,preferFindings,scenarioCounts:baseLayout?.scenarioCounts,continuous:true,queryKey:displayQueryKey,layout:activeLayout,loadState,rowError:rowCache.error,rowsByIndex:rowCache.rowsByIndex,requestRows,cacheStats:rowCache.cacheStats,loading:busy||rowCache.loading,partial,hasCsvUndo:!partial && descriptor.details?.includes('csvImportPreviousSummary'),loadUndo:()=>perform(async signal=>(await requestHazardRows(run,{operation:'detail',field:'csvImportPreviousSummary',signal})).value),filters,options,optionsLoading,optionsError,optionsTruncated,optionsRequest,optionsSourceKey,getPreparedOptions,setFilter,requestOptions,cancelOptions,clearFilters:()=>{setFilters({});setSearch('');},copy,exportCsv,loadSummary,controls,otherViewControls,unfilteredTotal:partial?descriptor.partialCount:descriptor.total};
  // A viewport fill is not a new editable summary revision (e.g. during CSV validation).
  const summarySheet=useMemo(()=>[activeLayout?.headers || descriptor.headers], [activeLayout?.headers,descriptor.headers]);
  const functionalReady=useMemo(()=>functionalModelIsReady(cbaRows),[cbaRows]);

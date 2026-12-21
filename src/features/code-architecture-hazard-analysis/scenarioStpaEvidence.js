@@ -1,3 +1,4 @@
+import {parseUniqueJson} from './scenarioStpaDraft';
 import {hazardPromptBytes} from './fastHazardBudgets';
 
 // Input metadata sometimes carries a legacy workflow label instead of a
@@ -43,7 +44,7 @@ export function directory(groups,records,visible,details=true) {
 }
 
 export function readJson(text) {
-  return JSON.parse(text.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,''));
+  return parseUniqueJson(text.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,''));
 }
 
 // A caller/file match and a supplemental logical range are a union. Row 1

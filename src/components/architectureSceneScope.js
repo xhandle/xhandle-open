@@ -32,6 +32,10 @@ export function architectureEndpointResolver(rows) {
   };
 }
 
+export function architectureScopeKey(allocation) {
+  return JSON.stringify([text(allocation.subsystem) || 'Unassigned subsystem', text(allocation.csci) || 'Unassigned CSCI']);
+}
+
 export function architectureRowScopes(row, resolve) {
   const scopes = new Map();
   for (const side of ['from', 'to']) {

@@ -137,6 +137,11 @@ export function validatePlan(plan,allowed) {
 // existing contract, citation checks, recovery editor and report builder.
 const aliases={context:'c',unsafeAction:'u',causalScenario:'p',derivedConstraint:'d',verification:'v',
   allocation:'a',sourceRowIds:'s',significance:'g',significanceBasis:'b',verificationType:'t',hazardNumbers:'h'};
+// Translate only explicit field identifiers in static prose. Ordinary words
+// like context and allocation may also refer to the scenario or action.
+export function compactFindingInstructions(text) {
+  return text.replace(/\b(sourceRowIds|hazardNumbers|significanceBasis|derivedConstraint|verificationType)\b/g,key=>aliases[key]);
+}
 export function compactSchema(schema,compactDecisions=false,sharedText=false) {
   if (sharedText) {
     // Reuse only literal, typed text. Every finding keeps its own evidence.
@@ -184,7 +189,8 @@ export function expandSemantic(draft) {
     const findings=decision?.findings;
     if (!Array.isArray(findings)) continue;
     for (const finding of findings) {
-      check(finding && typeof finding==='object','finding');
+      // Leave malformed items intact for the contract validator to report their exact path.
+      if (!finding || typeof finding!=='object' || Array.isArray(finding)) continue;
       for (const [name,short] of Object.entries(aliases)) if (Object.hasOwn(finding,short)) {
         check(!Object.hasOwn(finding,name),'ambiguous finding field');
         const value=finding[short];

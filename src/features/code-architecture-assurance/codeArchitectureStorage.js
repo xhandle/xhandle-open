@@ -506,7 +506,7 @@ export function readFirstArchitectureHazardSource(keys,options={}) {
   const release=()=>{for(const key of unique){const pending=catalogOperations.get(key);pending?.delete(operation);if(!pending?.size)catalogOperations.delete(key);}};
   operation.then(release,release);return operation;
 }
-async function readFirstArchitectureHazardSourceNow(keys,{catalogOnly=false,selectedKeys,signal,onMetrics,onProgress}={}) {
+async function readFirstArchitectureHazardSourceNow(keys,{catalogOnly=false,selectedKeys,signal,onMetrics,onProgress,onRows}={}) {
   const unique=[...new Set(keys.filter(Boolean))];
   if(!unique.length)return {rows:[],groups:[],found:false};
   if(signal?.aborted)throw new DOMException('Loading architecture cancelled.','AbortError');
@@ -538,8 +538,8 @@ async function readFirstArchitectureHazardSourceNow(keys,{catalogOnly=false,sele
       const summary={key,found:true,groups:catalog.groups.map(({entriesRecord,...group})=>group),sourceRows:catalog.sourceRows,error:catalog.error,revision:record.root};
       if(catalogOnly)return summary;
       const result=await withHazardDiagnostic('hazard.catalog.load-selected-rows',()=>entire
-        ? readEntireArchitectureHazardSource(db,XHANDLE_IDB_CBA_STORE,record,unique,{signal,onMetrics})
-        : readArchitectureHazardSelection(db,XHANDLE_IDB_CBA_STORE,record,catalog,selectedKeys,{signal,onMetrics}));
+        ? readEntireArchitectureHazardSource(db,XHANDLE_IDB_CBA_STORE,record,unique,{signal,onMetrics,onRows:count=>onRows?.(count,catalog.sourceRows)})
+        : readArchitectureHazardSelection(db,XHANDLE_IDB_CBA_STORE,record,catalog,selectedKeys,{signal,onMetrics,onRows}));
       const latest=await rawRecord(db,XHANDLE_IDB_CBA_STORE,key,{signal});
       if(latest?.root!==record.root || await rawRecord(db,XHANDLE_IDB_CBA_STORE,`${unique[0]}:storage-deleted`,{signal}))throw Object.assign(new Error('Architecture changed while loading the selected scope. Refresh sources and retry.'),{code:'SOURCE_PUBLICATION_CONFLICT'});
       return {...summary,...result};

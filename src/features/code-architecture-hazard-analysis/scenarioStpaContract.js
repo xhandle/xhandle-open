@@ -2,19 +2,39 @@ import {guidesFor} from './scenarioStpaGuides';
 import {scenarioGenerationSchema} from './scenarioStpaWire';
 import schema from './scenarioStpaSchema.json';
 
+// Paths come from the bundled contract and array indices, never provider keys.
+function invalid(path,detail='') {
+  const error=new Error('Scenario-first STPA validation failed: invalid '+path+detail);
+  const finding=/\.findings(?:\[\d+\])?(?:\.(\w+))?(?=\[|\.|$)/.exec(path);
+  if (finding) {
+    error.invalidFinding=true;
+    error.findingField=finding[1];
+  }
+  throw error;
+}
+
 // Only the keywords used by the bundled, static contract. Never compile provider input.
 function validate(rule, value, path) {
-  const fail = () => { throw new Error('Scenario-first STPA validation failed: invalid ' + path); };
+  const fail = detail => invalid(path,detail);
   if ((path.endsWith('.rationale') || path.endsWith('.significanceBasis')) &&
     /^(?:tbd|tbc|unknown|pending|needs review|requires review|not assessed|undetermined|n\/a|[-—])\.?$/i.test(String(value).trim())) fail();
   if (rule.type === 'object') {
-    if (!value || typeof value !== 'object' || Array.isArray(value) ||
-      Object.keys(value).some(key => !Object.hasOwn(rule.properties,key))) fail();
+    if (!value || typeof value !== 'object' || Array.isArray(value)) fail(' (expected an object)');
+    const keys=Object.keys(value);
+    const extra=keys.findIndex(key=>!Object.hasOwn(rule.properties,key));
+    if (extra>=0) {
+      // Keep arbitrary provider text and values out of diagnostic reports.
+      const key=keys[extra];
+      const field=['base','ref','shared','hazardNumbers','hazardIds','sourceRowIds','guide','controlActionId'].includes(key) ? key : '#'+(extra+1);
+      fail(' (unexpected field '+field+')');
+    }
     for (const key of rule.required) validate(rule.properties[key],value[key],path+'.'+key);
   } else if (rule.type === 'array') {
-    if (!Array.isArray(value)) fail();
+    if (!Array.isArray(value)) fail(value===undefined ? ' (missing required array)' : ' (expected an array)');
+    // Legacy guide arrays are checked together by the coverage reporter.
+    if (path.endsWith('.hazardNumbers') && !value.length) fail(' (expected a nonempty array)');
     value.forEach((item,i) => validate(rule.items,item,path+'['+i+']'));
-  } else if (rule.type === 'integer' ? !Number.isSafeInteger(value) :
+  } else if (rule.type === 'integer' ? !Number.isSafeInteger(value) || (rule.minimum!==undefined && value<rule.minimum) :
     typeof value !== rule.type || (rule.enum && !rule.enum.includes(value)) ||
     (rule.type === 'string' && !value.trim() && !path.endsWith('.noEvidenceStatus') && !path.endsWith('.evidenceStatus'))) fail();
 }
@@ -31,6 +51,7 @@ function flatten(data,version,governed) {
   const named = version===6 && Array.isArray(data.losses) && data.losses.some(loss=>loss?.code!==undefined);
   const numeric = named && Array.isArray(data.hazards) && data.hazards.some(h=>h?.number!==undefined);
   validate(scenarioGenerationSchema(undefined,version,named,numeric,governed),data,'analysis');
+  const declaredNumbers=numeric ? new Set(data.hazards.map(h=>h.number)) : null;
   const hazardId = n => {
     if (!Number.isSafeInteger(n) || n<1) throw new Error('Scenario-first STPA validation failed: invalid hazard number');
     return numbered('H',n);
@@ -80,9 +101,16 @@ function flatten(data,version,governed) {
       const entry = input[guide];
       delete action[guide];
       if (version === 6) decisions[guide] = {applicable:entry.applicable,rationale:entry.rationale};
-      for (const item of version === 6 ? entry.findings : entry) {
+      const items=version === 6 ? entry.findings : entry;
+      for (const [findingIndex,item] of items.entries()) {
         const {hazardNumbers,...finding}=item;
-        if (numeric) finding.hazardIds=hazardNumbers.map(hazardId);
+        if (numeric) finding.hazardIds=hazardNumbers.map((number,position)=>{
+          if (!declaredNumbers.has(number)) {
+            invalid(`analysis.controlActions[${index}].${guide}.findings[${findingIndex}].hazardNumbers[${position}]`,
+              ' (undeclared H ID)');
+          }
+          return hazardId(number);
+        });
         records.push({...finding,controlActionId:id,guide});
       }
     }
@@ -95,6 +123,9 @@ function flatten(data,version,governed) {
 
 // Resolve references against the *original* labels. Never turn an undefined
 // reference into a valid one by allocating the same number to a different ID.
+// Only short, canonical IDs are suitable for diagnostics. Preserve other
+// original labels in the local response, never in exception messages.
+const diagnosticId=id=>/^(?:CA|L|H)-[0-9]{1,12}$/.test(id) ? id : '[redacted]';
 function resolveCatalogs(input) {
   const issues = [];
   const idMappings = [];
@@ -105,9 +136,9 @@ function resolveCatalogs(input) {
     const ids = new Map();
     for (const [i,{id}] of input[name].entries()) {
       const path = name+'['+i+'].id';
-      if (labels.has(id)) issues.push(path+' duplicates '+labels.get(id)+' ('+id+')');
+      if (labels.has(id)) issues.push(path+' duplicates '+labels.get(id)+' ('+diagnosticId(id)+')');
       else if (canonical.test(id)) ids.set(id,id);
-      else if (!alias.test(id)) issues.push(path+' invalid '+prefix+' ID '+JSON.stringify(id));
+      else if (!alias.test(id)) issues.push(path+' invalid '+prefix+' ID '+diagnosticId(id));
       labels.set(id,path);
     }
     let next = 1;
@@ -119,7 +150,7 @@ function resolveCatalogs(input) {
       idMappings.push({from,to});
     }
     return (id,path) => {
-      if (!labels.has(id)) issues.push(path+' references undeclared '+prefix+' ID '+JSON.stringify(id));
+      if (!labels.has(id)) issues.push(path+' references undeclared '+prefix+' ID '+diagnosticId(id));
       return ids.get(id);
     };
   }

@@ -103,7 +103,10 @@ export default forwardRef(function BoundedArchitectureDiagram({Canvas, rows = EM
           </button>;
         })}</div>}
         {overviewView==='table' && <div className="csci-overview-table-wrap"><table className="csci-overview-table" aria-label="CSCI categories"><thead><tr><th>CSCI</th><th>Subsystem</th><th>Saved definition</th><th>Relationships</th><th>Incoming</th><th>Outgoing</th></tr></thead><tbody>{visibleGroups.map(group=>{const [parent,name]=JSON.parse(group.key);return <tr key={group.key}><th scope="row"><button type="button" onClick={()=>choose(group.key)} aria-label={`Open CSCI ${name}`}>{name}</button></th><td>{parent}</td><td>{csciDefinition(group)}</td><td>{group.count.toLocaleString()}</td><td>{group.incoming.toLocaleString()}</td><td>{group.outgoing.toLocaleString()}</td></tr>;})}</tbody></table><p className="csci-overview-note">Incoming and outgoing counts include cross-CSCI relationships only. Saved descriptions may be generated summaries; review them before using them as definitions.</p></div>}
-        {overviewView==='diagram' && <React.Suspense fallback={<div role="status">Preparing CSCI diagram…</div>}><CsciOverviewDiagram storageKey={props.storageKey} groups={visibleGroups} allGroups={groups} interfaces={overview.interfaces} choose={openOverviewDiagram}/></React.Suspense>}
+        {overviewView==='diagram' && <React.Suspense fallback={<div role="status">Preparing CSCI diagram…</div>}><CsciOverviewDiagram
+          rows={rows} hazardSourceId={props.hazardSourceId} hazardSummary={props.hazardSummary}
+          hazardRunDescriptor={props.hazardRunDescriptor} onRequestHazardDetails={props.onRequestHazardDetails}
+          storageKey={props.storageKey} groups={visibleGroups} allGroups={groups} interfaces={overview.interfaces} choose={openOverviewDiagram}/></React.Suspense>}
         </>}
       <footer className="architecture-explorer__overview-footer">
         {scopePages > 1 && <div className="architecture-explorer__pagination"><button type="button" aria-label="Previous CSCIs" disabled={groupPage === 0} onClick={() => setScopePage(groupPage - 1)}><ChevronLeft size={17} /></button><span>{groupPage + 1} / {scopePages}</span><button type="button" aria-label="Next CSCIs" disabled={groupPage + 1 >= scopePages} onClick={() => setScopePage(groupPage + 1)}><ChevronRight size={17} /></button></div>}

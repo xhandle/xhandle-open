@@ -1,5 +1,6 @@
 import {isExcludedArchitecturePath,isTestSourcePath,architectureExclusionReason} from '../code-architecture-context/architectureSourceScope';
-import {createAnalysisLookahead,independentLookahead} from './analysisLookahead';
+import {createAnalysisLookahead,independentCandidates} from './analysisLookahead';
+import {assuranceLookaheadLimit} from './assuranceCapacity';
 import {deferAutomaticBackups} from '../../lib/localBackupEvents';
 import {DependencyReviewScheduler} from './dependencyReviewScheduler';
 import {assessDiagnosticSource,diagnosticCandidate} from './diagnosticSourceImpact';
@@ -127,7 +128,8 @@ async function applyUpdate({scope,repo,observation,openObservations,signal,onPro
   }finally{stateDb.close();}
   const plan={...countsByKind,baselineSha:observation.baselineSha,targetSha:observation.targetSha,previousTarget,
     excludedTests,excludedNonProduction,exclusions,resumed:0,reused:0,additional:0};
-  const onProgress=progress=>emit({...progress,plan:{...plan},updateStage:'aggregate',updateTargetSha:observation.targetSha});
+  let lookahead;
+  const onProgress=progress=>emit({...progress,plan:{...plan,...(lookahead && {lookahead:lookahead.progress})},updateStage:'aggregate',updateTargetSha:observation.targetSha});
   stopped(signal);
   if(previousTarget){
     onProgress({status:'running',phase:'Verifying completed baseline',completed:0});
@@ -160,7 +162,11 @@ async function applyUpdate({scope,repo,observation,openObservations,signal,onPro
   const fileScope = await baselineFileTypes(scope,signal);
   const pairedAssessments=new Map();
   const scheduler=new DependencyReviewScheduler(dependencies,reviewed);
-  const lookahead=stage===stageSourceChange ? createAnalysisLookahead({prepare:scopedProviderContext,analyze:analyzeWithProvider,signal}) : null;
+  const endpoints=new Map();
+  lookahead=stage===stageSourceChange ? createAnalysisLookahead({
+    prepare:args=>scopedProviderContext({...args,endpoints}),
+    analyze:args=>analyzeWithProvider({...args,endpoints}),signal,limit:assuranceLookaheadLimit,
+  }) : null;
   const deferred=new Map();
   const pending=()=>[...jobs.keys()].filter(path=>!reviewed.has(path)&&!deferred.has(path));
   const deferCallers=()=>{
@@ -178,8 +184,10 @@ async function applyUpdate({scope,repo,observation,openObservations,signal,onPro
     }
   };
   try {
-  while(pending().length) {
-    const change=jobs.get(scheduler.next(pending()));
+  for(;;) {
+    const remaining=pending();
+    if(!remaining.length)break;
+    const change=jobs.get(scheduler.next(remaining));
     const completed=[...jobs.keys()].filter(path=>reviewed.has(path)).length;
     stopped(signal);
     if (!reviewed.has(change.path)) {
@@ -220,17 +228,18 @@ async function applyUpdate({scope,repo,observation,openObservations,signal,onPro
           phase:progress.message || 'Analyzing scoped architecture'})};
       if(lookahead){
         args.analyze=lookahead.consume;
-        if(!lookahead.busy){
-          const pending=[...jobs.keys()].filter(path=>!reviewed.has(path)&&!deferred.has(path));
-          const eligible=pending.filter(path=>{
+        if(lookahead.available){
+          const eligible=remaining.filter(path=>{
             const job=jobs.get(path);
-            return !diagnosticCandidate(job) && supportsScopedFile(path) && !path.endsWith('.py') &&
+            return !lookahead.has(path) && job.kind!=='deleted' && !diagnosticCandidate(job) && supportsScopedFile(path) && !path.endsWith('.py') &&
               (job.impacted || (job.kind==='added' && fileScope.types.includes(architectureFileType(path))));
           });
-          const candidate=eligible.find(path=>independentLookahead(change.path,[path,...pending.filter(other=>other!==path)],scheduler.dependencies)===path);
-          if(candidate){
-            const snapshot=await sourceSnapshotForReview(scope);
+          let snapshot;
+          for(const candidate of independentCandidates(change.path,remaining,scheduler.dependencies,eligible)){
+            if(!snapshot)snapshot=await sourceSnapshotForReview(scope);
+            if(snapshot.sequence!==sequence)throw Error('The architecture changed during analysis. Check the repository again.');
             lookahead.start({scope,repo,observation:observed,change:jobs.get(candidate),baseRows:snapshot.current.rows});
+            if(!lookahead.available)break;
           }
         }
       }

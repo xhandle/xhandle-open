@@ -108,12 +108,30 @@ export default function useProjectHazardScope({project, enabled, deferEntire = f
         // outline immediately so the picker does not wait for those row bodies.
         catalog.current={project,revision,attempt,groups,sources:discovered.map(source=>({id:source.id,label:source.label,rowCount:source.sourceRows || 0}))};
         setState({projectId:project.id,project,revision,storageRevision,awaitingSelection,selectionKey,loading:true,error:''});
+        const targets=(project.repos || []).filter(source=>!selectedKeys ||
+          groups.some(group=>group.sourceId===source.id && selectedKeys.has(group.key)));
         async function* scopedSources(){
-          for(const source of project.repos || []){
-            if(selectedKeys && !groups.some(group=>group.sourceId===source.id && selectedKeys.has(group.key)))continue;
-            const data=await loader.current(project,source,controller.signal,{selectedKeys});
+          for(const source of targets){
+            const position=loadedSources+1;
+            let last=-1,finished=false;
+            const onRows=(count,total)=>{
+              if(controller.signal.aborted || finished ||
+                !Number.isSafeInteger(total) || total<=0 || !Number.isSafeInteger(count) || count<0 || count>total)return;
+              const percent=Math.floor(count*100/total);
+              if(percent<=last)return;
+              last=percent;
+              const label=targets.length>1 ? `Source ${position} of ${targets.length} · ` : '';
+              setState(previous=>({...previous,loadingPercent:percent,
+                rowMessage:label+`Architecture rows loaded · ${percent}% (${count.toLocaleString()} of ${total.toLocaleString()})`}));
+            };
+            let data;
+            try { data=await loader.current(project,source,controller.signal,{selectedKeys,onRows}); }
+            finally { finished=true; }
             if(controller.signal.aborted)return;
-            loadedSources++;yield data;
+            loadedSources++;
+            setState(previous=>({...previous,loadingPercent:undefined,rowMessage:
+              position===targets.length ? 'Preparing loaded relationships…' : 'Loading next architecture source…'}));
+            yield data;
           }
         }
         const model=await prepareProjectHazardSources(scopedSources(),{signal:controller.signal,selectedKeys});
@@ -187,7 +205,8 @@ export default function useProjectHazardScope({project, enabled, deferEntire = f
   const invalid = mode !== 'entire' && mode !== 'legacy' && (!selected.length || missing || (mode === 'single' && selected.length !== 1));
   const id = projectHazardScopeId(mode, selected);
   return {mode, selected, groups, rows, loading, error,
-    loadingMessage:current && state.scannedRows ? `Discovering CSCIs… ${state.scannedRows.toLocaleString()} architecture rows scanned.` : 'Loading saved project architecture…', invalid, awaitingSelection, deferredEntire, id, sources:model?.sources || outline?.sources || EMPTY, analyzedSources, context:model?.context || EMPTY_CONTEXT,
+    loadingPercent:current && loading ? state.loadingPercent : undefined,
+    loadingMessage:current && state.rowMessage ? state.rowMessage : current && state.scannedRows ? `Discovering CSCIs… ${state.scannedRows.toLocaleString()} architecture rows scanned.` : 'Loading saved project architecture…', invalid, awaitingSelection, deferredEntire, id, sources:model?.sources || outline?.sources || EMPTY, analyzedSources, context:model?.context || EMPTY_CONTEXT,
     blocked:mode !== 'legacy' && (awaitingSelection || loading || !!error || invalid || !rows.length),
     prepareEntire:()=>{
       if(!effectiveChoice)onSelectionChange?.('entire',[]);

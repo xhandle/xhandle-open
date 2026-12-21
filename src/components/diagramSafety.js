@@ -29,8 +29,8 @@ export function projectSafetyLabels(summary,sourceIndexes,register){
   return labels;
 }
 
-// Collect only identifiers from the visible architecture page, never the evidence bodies.
-export function diagramTargets(rows,sourceId){
+// Keep only relationship identifiers and endpoint labels, never evidence bodies.
+export function diagramTargets(rows,sourceId,groupId){
   return rows.map((row,index)=>{
     const traces=[row.traceId,...(row.functionalModel?.sourceTraceIds||[])].filter(Boolean);
     const model=row.functionalAbstraction;
@@ -40,7 +40,9 @@ export function diagramTargets(rows,sourceId){
     return {traces:sourceId?traces.flatMap(id=>[String(id),JSON.stringify([sourceId,String(id)])]):traces,
       ref:String(row.rowRef??index+1),ends:['from','to'].flatMap(side=>{
         const label=row[side+'Function']||row[side];
-        return label?[{id:row[side+'NodeId']||'n:'+label,label:normalized(label)}]:[];
+        if(!label)return [];
+        const id=row[side+'NodeId']||'n:'+label;
+        return [{id,label:normalized(label),...(groupId && {groupId:groupId(row,side)})}];
       })};
   });
 }
@@ -53,11 +55,14 @@ export function safetyCollector(targets){
     map.get(key).add(id);
   };
   for(const target of targets)for(const end of target.ends){
-    for(const trace of target.traces)add(traces,trace,end.id);
-    add(refs,target.ref,end.id);
-    add(elements,'cba-row-'+target.ref,end.id);
-    add(elements,end.id,end.id);
-    add(names,end.label,end.id);
+    // Resolve citations against the original function, then return its
+    // containing CSCI when the caller is displaying the interface overview.
+    const result=end.groupId || end.id;
+    for(const trace of target.traces)add(traces,trace,result);
+    add(refs,target.ref,result);
+    add(elements,'cba-row-'+target.ref,result);
+    add(elements,end.id,result);
+    add(names,end.label,result);
   }
   const mark=(map,key)=>map.get(key)?.forEach(id=>matched.add(id));
   function consume(headers){
@@ -85,7 +90,28 @@ export function safetyCollector(targets){
   return {consume,matched};
 }
 
-export function markSafetyNodes(nodes,matches){
-  return nodes.map(node=>node.type==='bidirectional' && !node.data?.boundaryEndpoint && matches(node,normalized(node.data?.label))
-    ? {...node,data:{...node.data,safetyIssue:true}} : node);
+// Compact views omit function nodes, so follow the original layout tree.
+// Stop at an already marked ancestor, including cycles in saved layouts.
+export function safetyAncestors(nodes,visibility,ids){
+  const groups=new Set();
+  if(!ids.size)return groups;
+  const byId=new Map(nodes.map(node=>[node.id,node]));
+  for(const id of ids){
+    const node=byId.get(id);
+    if(node?.type!=='bidirectional' || node.data?.boundaryEndpoint || !visibility.get(id))continue;
+    let parent=byId.get(node.parentNode);
+    while(parent?.type==='groupBox' && !groups.has(parent.id)){
+      groups.add(parent.id);
+      parent=byId.get(parent.parentNode);
+    }
+  }
+  return groups;
+}
+
+export function markSafetyNodes(nodes,matches,groups){
+  return nodes.map(node=>{
+    const linked=node.type==='groupBox' ? groups?.has(node.id) :
+      node.type==='bidirectional' && !node.data?.boundaryEndpoint && matches(node,normalized(node.data?.label));
+    return linked ? {...node,data:{...node.data,safetyIssue:true}} : node;
+  });
 }

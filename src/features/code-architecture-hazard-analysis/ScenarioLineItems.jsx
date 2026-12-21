@@ -115,6 +115,10 @@ function LineItemTable({result,onExport,decisions,contextId,sources,onOpenArchit
   return <section aria-label="Scenario line items" className="flex min-h-0 flex-1 flex-col gap-2 text-sm">
     {result.split && <p className="text-xs">Large scenarios were analyzed in parts.</p>}
     <GuideDecisions sheet={decisions} contextId={contextId} onExport={onExport}/>
+    {eligible>0 && <div className="flex items-center gap-3">
+      <strong>Source citation coverage · {(100*cited/eligible).toFixed(1)}%</strong>
+      <progress className="min-w-0 flex-1" aria-label="Source citation coverage" value={cited} max={eligible}/>
+    </div>}
     <p><strong>{findings} findings</strong> · {eligible} eligible line items · {cited} cited · {eligible-cited} unassessed
       {unlinked > 0 && ' · '+unlinked+' findings without a source'}</p>
     {counts.size>0 && <div aria-label="Findings by scenario" className="flex flex-wrap gap-2 text-xs">
@@ -167,7 +171,7 @@ export default function ScenarioLineItems({run,contextId,onExport,onOpenArchitec
   },[sheets,contextId]);
   const error = current?.error || result?.error;
   if (error) return <p role="alert">{error}</p>;
-  if (!result) return <p role="status">Loading saved line items…</p>;
+  if (!result) return <p role="status">Loading source coverage…</p>;
   return <LineItemTable key={contextId} result={result} onExport={onExport} contextId={contextId} decisions={sheets['Guide Phrase Decisions']}
     sources={sheets['Functional Decomposition']} onOpenArchitectureTarget={onOpenArchitectureTarget} functionalTraceIds={functionalTraceIds}/>;
 }

@@ -337,3 +337,14 @@ test('whole-source batches share immutable evidence across page boundaries and r
  expect(invalid.rows).toEqual([]);
  expect(invalid.error).toMatch(/Functional processing/);
 });
+
+test('reports completed row batches against the correct source and selection totals',async()=>{
+ const rows=Array.from({length:130},(_,i)=>({...make(i,i<3?'Selected':'Other'),codeEvidence:undefined}));
+ expect(await writeCbaRowsToIndexedDB(scope,rows)).toBe(true);
+ const onRows=jest.fn();
+ await readFirstArchitectureHazardSource([scope],{onRows});
+ expect(onRows.mock.calls).toEqual([[128,130],[130,130]]);
+ onRows.mockClear();
+ await readFirstArchitectureHazardSource([scope],{selectedKeys:keys('Selected'),onRows});
+ expect(onRows.mock.calls).toEqual([[3,3]]);
+});

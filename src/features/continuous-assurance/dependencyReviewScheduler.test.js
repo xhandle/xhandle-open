@@ -23,3 +23,9 @@ test('bounds repeated reviews when no new dependency work is completed',()=>{
  for(let i=0;i<3;i++){scheduler.begin('a');scheduler.completed('a');scheduler.begin('b');scheduler.completed('b');}
  expect(()=>scheduler.begin('a')).toThrow('did not converge');
 });
+
+test('deep dependencies ending in a cycle do not overflow the renderer stack',()=>{
+ const paths=Array.from({length:12000},(_,i)=>'file-'+i);
+ const scheduler=new DependencyReviewScheduler(new Map(paths.map((path,i)=>[path,new Set([paths[i+1] || paths[0]])])));
+ expect(scheduler.next(paths)).toBe(paths.at(-1));
+});

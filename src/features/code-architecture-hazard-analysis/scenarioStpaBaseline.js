@@ -1,5 +1,5 @@
 import {hazardPromptBytes} from './fastHazardBudgets';
-import {readJson} from './scenarioStpaEvidence';
+import {parseDraft,stripDraftFence} from './scenarioStpaDraft';
 import {scenarioGuides} from './scenarioStpaGuides';
 
 const identity=({controller,controlledProcess,action})=>[controller,controlledProcess,action];
@@ -38,7 +38,8 @@ export function baselineFor(baseline,visible,available) {
 // reference stays invalid under the full contract and can never become a citation.
 export function expandBaseline(text,rows) {
   let draft;
-  try { draft=readJson(text); } catch { return null; }
+  const corrections=[];
+  try { draft=parseDraft(stripDraftFence(text),corrections,true); } catch { return null; }
   if (!Array.isArray(draft?.controlActions)) return null;
   const sources=[];
   for (const action of draft.controlActions) for (const guide of Object.keys(scenarioGuides)) {
@@ -58,5 +59,5 @@ export function expandBaseline(text,rows) {
       Object.assign(f,{u,d,a});
     }
   }
-  return sources.length ? {text:JSON.stringify(draft),sources} : null;
+  return sources.length ? {text:JSON.stringify(draft),sources,...(corrections.length ? {delimiterCorrections:corrections} : {})} : null;
 }

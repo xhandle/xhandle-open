@@ -248,3 +248,22 @@ test('diagram trace scan returns just the matching endpoints across saved pages'
  const targets=['linked','other'].map(id=>({traces:[id],ref:id,ends:[{id,label:id}]}));
  expect(await queryHazardRows(await read(),{operation:'diagramSafety',targets})).toEqual(['linked']);
 });
+
+test('hazard grouping keeps original finding ordinals across pages and excludes source evidence',async()=>{
+ const run=fixture(),sheet=run.generatedSheets.Summary;
+ sheet[0].push('Scenario ID','UCA / SD ID','Source Evidence');
+ sheet.slice(1).forEach((row,i)=>{
+  row[1]='H-001 Missing signal'+(i===999?'\nH-002 Late command':'');
+  row.push(i===999?'OS-02':'OS-01','F'+i,'synthetic evidence');
+ });
+ await saveCodeArchitectureHazardRun(run);
+ const descriptor=await read();
+ const index=await queryHazardRows(descriptor,{operation:'hazardGroups'});
+ expect(index.terms).toHaveLength(2);
+ expect(index.terms[0].rows).toHaveLength(1000);
+ expect(index.terms[1].rows).toEqual([999]);
+ expect(index.findings[999]).toMatchObject({id:'F999',scenario:'OS-02',terms:[0,1]});
+ expect(JSON.stringify(index)).not.toContain('synthetic evidence');
+ const page=await queryHazardRows(descriptor,{operation:'page',indices:index.terms[1].rows,limit:1});
+ expect(page.rows[0][page.headers.indexOf('Source Evidence')]).toBe('synthetic evidence');
+});

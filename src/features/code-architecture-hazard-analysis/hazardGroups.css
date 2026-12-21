@@ -1,0 +1,20 @@
+.hg {display:flex;flex-direction:column;min-height:0;gap:8px;font-size:13px;overflow:auto}
+.hg-tools {display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.hg button,.hg select,.hg input {border:1px solid var(--border,#94a3b8);border-radius:5px;padding:4px 8px;max-width:100%;background:var(--card,white);color:inherit}
+.hg select {max-width:min(100%,230px)}
+.hg input {width:170px}
+.hg button:disabled {opacity:.45}
+.hg button[aria-pressed=true],.hg .hg-cell {background:#265b93;color:white}
+.hg button:hover:enabled {border-color:var(--link,#2563eb);text-decoration:underline}
+.hg p {font-size:12px;opacity:.85}
+.hg-scroll {overflow:auto;min-height:130px;border:1px solid var(--border,#94a3b8);border-radius:7px}
+.hg table {width:100%;border-collapse:separate;border-spacing:0}
+.hg td,.hg th {text-align:center;padding:7px;border-bottom:1px solid var(--border,#cbd5e1)}
+.hg td:first-child,.hg th:first-child {text-align:left;min-width:280px}
+.hg th {position:sticky;top:0;white-space:nowrap;background:var(--card,white);z-index:1}
+.hg .hg-title {background:transparent;text-align:left;border:1px solid transparent;white-space:normal;overflow-wrap:anywhere}
+.hg-detail {padding:8px;max-width:850px;overflow-wrap:anywhere}
+.hg-detail .hg-tools {margin:6px 0}
+.hg summary {cursor:pointer}
+.hg li,.hg dl {padding:6px 14px}
+.hg dt {font-weight:600;margin-top:6px}

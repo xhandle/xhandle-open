@@ -1,3 +1,5 @@
+import HazardGroups from './HazardGroups';
+import useHazardGroups from './useHazardGroups';
 import HazardAnalysisStart from './HazardAnalysisStart';
 import {sheetReadOptions} from './hazardSheetProjection';
 import {downloadHazardFile} from './downloadHazardFile';
@@ -217,8 +219,8 @@ export function PreparedCodeArchitectureHazardPanel({
   const [resultView,setResultView] = useState(null);
   const hasLineItems = latestRun?.hazardMethod === SCENARIO_STPA &&
     ['scenario-stpa-v4','scenario-stpa-v5','scenario-stpa-v6'].includes(latestRun.pipelineVersion) && !reviewMode && !tablePage?.partial;
-  const showItems = hasLineItems && highlightedRowIndex == null &&
-    (resultView?.id === latestRun.id ? resultView.items : !tablePage?.preferFindings);
+  const selectedView = hasLineItems && resultView?.id === latestRun.id ? resultView : null;
+  const showItems = Boolean(selectedView?.items && highlightedRowIndex == null);
 
   const [allGroupsCollapsed, setAllGroupsCollapsed] = useState(false);
   const [collapseAllRequest, setCollapseAllRequest] = useState({ version: 0, collapsed: false });
@@ -247,6 +249,19 @@ export function PreparedCodeArchitectureHazardPanel({
     : ' · '+eligibilitySummary.needsReview+' need review';
   const summaryCount = tablePage?.unfilteredTotal ?? Math.max(0, (Array.isArray(summarySheet) ? summarySheet.length : 1) - 1);
   const reviewPending=latestRun?.runState==='reviewing';
+  const headers = summarySheet?.[0] || [];
+  const canGroup = hasLineItems && hasSummary && !reviewPending && !isRunning && latestRun.runState !== 'incomplete'
+    && headers.includes('Scenario ID') && (headers.includes('Hazard') || headers.includes('System-Level Hazard(s)'));
+  const grouping=useHazardGroups(canGroup,latestRun,summarySheet);
+  // Direct row links always open the original finding. Older summaries without
+  // scenario and hazard columns remain accessible through Detailed Findings.
+  const showGroups = canGroup && highlightedRowIndex == null && (!selectedView || selectedView.groups === true);
+  const groupFocus=resultView?.id===latestRun?.id && resultView?.source===grouping.data?.identity ? resultView?.focus : null;
+  const openFinding=index=>{
+    tablePage?.clearFilters();
+    if(selectedOperationalContextId!=='all')onSelectedOperationalContextChange?.('all');
+    setResultView({id:latestRun.id,items:false,focus:index,source:grouping.data.identity});
+  };
   const statusMessage = sourceFreshnessUnknown ? 'Saved scope results. Freshness against the current architecture has not been checked.' : reviewPending ? 'Automatic Claude Code review is pending. Final results will appear after review.' : isStale ? "Architecture, operational context or organization guidance changed since this run. Re-run before generating new remediation findings." : hasLineItems ? `${summaryCount} saved findings. Line items are counted separately.` : tablePage ? `${summaryCount} saved rows. Scroll to explore the complete table.` : latestRun?.runState === 'incomplete' ? 'Incomplete analysis; validated rows are available for inspection. Continue to finish.' : latestRun
     ? isStale
       ? "Architecture, operational context or organization guidance changed since this run. Re-run before generating new remediation findings."
@@ -379,7 +394,7 @@ export function PreparedCodeArchitectureHazardPanel({
             </select>
           </ProjectTabToolbarField>
           {method === SCENARIO_STPA && !toolbarCollapsed && (
-            <p className="max-w-xs text-xs text-slate-600">Organization profile — {profileLabel(organizationContext)}. Seven guide phrases per control action. Large scenarios use multiple requests. All line items shows each finding in its own row, followed by uncited records. Findings shows the full analysis.</p>
+            <p className="max-w-xs text-xs text-slate-600">Organization profile — {profileLabel(organizationContext)}. Seven guide phrases per control action. Large scenarios use multiple requests. Hazard Groups compares scenarios. Detailed Findings shows individual results. Coverage lists cited and uncited source records.</p>
           )}
           <ProjectTabToolbarField label="Project scenario" collapsed={toolbarCollapsed}>
             <select
@@ -499,7 +514,7 @@ export function PreparedCodeArchitectureHazardPanel({
             label={allGroupsCollapsed ? "Expand all groups" : "Collapse all groups"}
             collapsed={toolbarCollapsed}
             onClick={toggleAllGroups}
-            disabled={!hasSummary || reviewPending || showItems}
+            disabled={!hasSummary || reviewPending || showItems || showGroups}
           />
           {latestRun && !reviewPending && (
             <ProjectTabToolbarButton
@@ -531,17 +546,19 @@ export function PreparedCodeArchitectureHazardPanel({
         {auditError && <div role="alert">{auditError}</div>}
         <HazardClearRecoveryNotice status={clearStatus} busy={isResetting} onRestore={onRestoreCleared} />
         {hasLineItems && showSummary && !reviewPending && !isRunning && (
-          <div className="flex shrink-0 gap-2 border-b p-3 text-sm" role="group" aria-label="Scenario results view">
+          <div className="flex flex-wrap shrink-0 gap-2 border-b p-3 text-sm" role="group" aria-label="Scenario results view">
+            {canGroup && <button type="button" aria-pressed={showGroups} onClick={()=>setResultView({id:latestRun.id,items:false,groups:true})}
+              className={'rounded border px-3 py-1 '+(showGroups?'bg-blue-700 text-white':'')}>Hazard Groups{grouping.data?' ('+grouping.data.register.length.toLocaleString()+')':''}</button>}
+            <button type="button" aria-pressed={!showItems && !showGroups} onClick={()=>setResultView({id:latestRun.id,items:false})}
+              className={'rounded border px-3 py-1 '+(!showItems && !showGroups?'bg-blue-700 text-white':'')}>Detailed Findings ({summaryCount.toLocaleString()})</button>
             <button type="button" aria-pressed={showItems} onClick={()=>setResultView({id:latestRun.id,items:true})}
-              className={'rounded border px-3 py-1 '+(showItems?'bg-blue-700 text-white':'')}>All line items</button>
-            <button type="button" aria-pressed={!showItems} onClick={()=>setResultView({id:latestRun.id,items:false})}
-              className={'rounded border px-3 py-1 '+(!showItems?'bg-blue-700 text-white':'')}>Findings ({summaryCount})</button>
+              className={'rounded border px-3 py-1 '+(showItems?'bg-blue-700 text-white':'')}>Coverage</button>
             {savedProfile?.profileChecksEnabled && <span className="self-center text-xs">
               Saved profile — {savedProfile.profileIdentity}
             </span>}
           </div>
         )}
-        {!reviewPending && !showItems && tablePage?.controls}
+        {!reviewPending && (showItems || showGroups ? tablePage?.otherViewControls : tablePage?.controls)}
         {showDraftPreparation && <TablePreparationProgress label="Preparing blank CSV template" progress={draftProgress} />}
         {draftError && <div role="alert" className="p-3">Unable to prepare blank CSV template: {draftError} <button onClick={onRetryDraft}>Retry preparation</button></div>}
         <HazardRunRecoveryNotice run={latestRun} onExport={tablePage ? tablePage.exportCsv : downloadSummaryCsv} onRetrySave={onRetrySave} isRunning={isRunning} />
@@ -572,6 +589,8 @@ export function PreparedCodeArchitectureHazardPanel({
             <XHandleWorkingMark src="/x_Logo.PNG" className="mb-2 h-12 w-12" />
             <p className="text-base font-semibold text-slate-800">Preparing hazard analysis</p>
             <p>{loadingMessage}</p>
+            {Number.isFinite(hazardScope?.loadingPercent) &&
+              <progress aria-label="Architecture rows loaded" className="w-64 max-w-full" max={100} value={hazardScope.loadingPercent} />}
             <p className="text-xs text-slate-500">Large projects can take a minute or more to load.</p>
           </div>
         ) : (isRunning || showSummary) ? (
@@ -588,7 +607,9 @@ export function PreparedCodeArchitectureHazardPanel({
             {showSummary && showItems && !isRunning &&
               <ScenarioLineItems key={latestRun.id} run={latestRun} contextId={selectedOperationalContextId} onExport={downloadSummaryCsv}
                 onOpenArchitectureTarget={onOpenArchitectureTarget} functionalTraceIds={functionalTraceIds} />}
-            {showSummary && !showItems && !isRunning && (
+            {showSummary && showGroups && <HazardGroups key={latestRun.id} state={grouping} run={latestRun} sheet={summarySheet}
+              context={selectedOperationalContextId} fromRow={selectedView?.source===grouping.data?.identity?selectedView?.linked:null} onOpen={openFinding}/>}
+            {showSummary && !showItems && !showGroups && !isRunning && (
               <CodeArchitectureHazardSummaryTable
                 suppressLoadingIndicator={showDraftPreparation || upgradingSavedResults || isRunning}
                 summarySheet={summarySheet}
@@ -600,9 +621,10 @@ export function PreparedCodeArchitectureHazardPanel({
                 reviewDrawerOptions={reviewDrawerOptions}
                 showReview={Boolean(latestRun)}
                 onVisibleSummaryChange={handleVisibleSummary}
-                highlightedRowIndex={highlightedRowIndex}
+                highlightedRowIndex={highlightedRowIndex??groupFocus}
+                onOpenHazardGroups={grouping.data?index=>setResultView({id:latestRun.id,items:false,groups:true,linked:index,source:grouping.data.identity}):undefined}
                 focusRequestKey={forceSummaryOpenKey}
-                onRowFocusResolved={onRowFocusResolved}
+                onRowFocusResolved={groupFocus!=null && highlightedRowIndex==null?undefined:onRowFocusResolved}
                 onSelectedOperationalContextChange={onSelectedOperationalContextChange}
                 storageKey={`code-architecture-hazard-summary:${latestRun?.repoId || "repo"}:${latestRun?.id || "latest"}`}
                 onOpenArchitectureTarget={onOpenArchitectureTarget}

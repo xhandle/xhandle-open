@@ -1,3 +1,4 @@
+import {createHazardAutomaticRecovery} from './hazardAutomaticRecovery';
 import {scenarioPages} from './scenarioStpaPages';
 import {initialSubdivisions,scenarioPartitions,scenarioRowLimit,shiftLaterEntries} from './scenarioStpaPartitions';
 import {scenarioPressureGate,desktopStpaCapacity} from './scenarioStpaPressure';
@@ -5,7 +6,7 @@ import {collectBaseline,baselineFor,expandBaseline} from './scenarioStpaBaseline
 import {endpointRepair,validationFeedback,retryRules} from './scenarioStpaRepair';
 import {openScenarioResume} from './scenarioStpaResume';
 import {hazardSheetBatches} from './hazardCsvStream';
-import {retrieveScenario,semanticFields,indexInteractions,scenarioFocus,plannerPrompt,validatePlan,semanticInstructions,focusDetail} from './semanticStpa';
+import {compactFindingInstructions,retrieveScenario,semanticFields,indexInteractions,scenarioFocus,plannerPrompt,validatePlan,semanticInstructions,focusDetail} from './semanticStpa';
 import {dependencyFingerprints,priorScenarioPart} from './scenarioStpaIncremental';
 import {sheetReadOptions} from './hazardSheetProjection';
 import {runScenarioPool,scenarioConcurrency} from './scenarioStpaPool';
@@ -31,14 +32,14 @@ import {getStoredActiveAIProvider, getStoredAIProviderModelPreference, getStored
 
 import {createRegister,profileLabel,profileInstructions,significanceLabels} from './scenarioStpaProfile';
 import {scenarioRequests} from './scenarioStpaRequests';
-import {profileSources, inspectSources, auditSources, safeguardDetails} from './scenarioStpaEvidence';
+import {readJson,profileSources, inspectSources, auditSources, safeguardDetails} from './scenarioStpaEvidence';
 
 const legacyInstructions = `Under EACH control action write separate nonempty arrays of complete findings for NP omission, P unsafe provision and T unsafe timing/order. Always include the D array. For sustained behavior include findings for stopping too soon or applying too long in D. Use D: [] only if duration is inapplicable. Explain the decision in guideApplicability. A disclosure in boundary cannot replace a mandatory entry. If a required entry cannot be supported, state the missing evidence. Never invent findings to satisfy the format.`;
-const sevenGuideInstructions = lossRule => `Under EACH control action evaluate all seven guide phrases independently in this order:
+const sevenGuideInstructions = (lossRule,compact=false) => `Under EACH control action evaluate all seven guide phrases independently in this order:
 ${Object.entries(scenarioGuides).map(([key,label])=>key+' = '+label).join('\n')}
 Write compact JSON. Give each field a short, precise clause. State shared assumptions once in the boundary. Leave enough space to finish every action and close the object.
 ${lossRule}
-Each key must contain applicable (boolean), a specific rationale, and findings. For each applicable phrase provide a nonempty array of complete findings. Only mark a phrase inapplicable when the action semantics justify that decision, explain why and use findings: []. Consider timing and order separately. Check each duration direction separately for sustained behavior. Never combine phrases, copy a finding across phrases, invent a finding or use inapplicability to hide missing evidence.`;
+Each key must contain ${compact?'a (boolean), r (specific rationale), and f (findings)':'applicable (boolean), a specific rationale, and findings'}. For each applicable phrase provide a nonempty array of complete findings. Only mark a phrase inapplicable when the action semantics justify that decision, explain why and use ${compact?'f':'findings'}: []. Consider timing and order separately. Check each duration direction separately for sustained behavior. Never combine phrases, copy a finding across phrases, invent a finding or use inapplicability to hide missing evidence.`;
 // Keep the evidence contract explicit when an operating scenario describes
 // a system outside the software supplied for this part of the analysis.
 const groundingRules = numberedHazards => `Use the evidence as the analysis subject. The operating scenario is context only. Start from the actual functions in evidence and their interactions. Group related calls by mechanism. Do not replace these with a list of imagined scenario functions. Explain any mismatch explicitly in boundary. For a scenario-only interaction use "Boundary control action", boundaryReviewNote true and a written noEvidenceStatus. For "Software interface refinement" every finding must cite a supporting relationshipId in sourceRowIds. Never fabricate a citation.
@@ -108,8 +109,9 @@ async function request(prompt, maxTokens, signal, progress, version, metrics, ca
           metrics.usage=Object.fromEntries(keys.filter(k=>Number.isFinite(usage[k])).map(k=>[k,usage[k]]));
         }
         if (finishReason && !['stop','end_turn','stop_sequence'].includes(finishReason)) {
-          if (finishReason==='length' || finishReason==='max_tokens') {
-            throw Object.assign(new Error(model+' reached the '+maxTokens+' token output limit, including reasoning. No incomplete draft was saved.'),{name:'TruncatedResponseError'});
+          if (['length','max_tokens','model_context_window_exceeded'].includes(finishReason)) {
+            const limit=finishReason==='model_context_window_exceeded' ? 'context window limit' : maxTokens+' token output limit, including reasoning';
+            throw Object.assign(new Error(model+' reached the '+limit+'. No incomplete draft was saved.'),{name:'TruncatedResponseError'});
           }
           throw new Error('STPA generation stopped (' + finishReason + '). No draft saved. Check the model output limit or reduce the scope.');
         }
@@ -277,6 +279,11 @@ async function analyze(options,openResume) {
     : 'Check every finding, including the last action. Its hazardIds must contain only H- identifiers declared in hazards. L- identifiers belong only in losses and hazards[].lossIds. When a mechanism needs a different hazardous state, define that state in hazards and link the finding to its H- ID. Never infer a hazard number from a loss number.';
   const compactDecisions=semantic && version===6 && (recovery ? recovery.compactDecisions===true : !!options.enableScenarioResume);
   const sharedText=compactDecisions && (!recovery || recovery.sharedText===true);
+  const guidance=compact=>instructions(version===6
+    ? sevenGuideInstructions(lossRule,compact)+(planWithGrounding ? '\n'+groundingRules(numberedHazards) : '')
+    : legacyInstructions,namedLosses,numberedHazards,governed);
+  const originalGuidance=(semantic ? semanticInstructions : '')+guidance(false);
+  const literalGuidance=semantic && semanticInstructions+compactFindingInstructions(guidance(compactDecisions));
   const jobs = [];
   const inventory=semantic && indexInteractions(records,selectionInput.ids);
   const dependencies=semantic && await dependencyFingerprints(inventory,records,yieldTask);
@@ -332,7 +339,7 @@ async function analyze(options,openResume) {
         .sort((a,b)=>b.priority-a.priority);
     }
     const requestPlan = selection => scenarioRequests({data,rowLimit,yieldTask,groups,records,selection,version,semantic,compactDecisions,sharedText,budget:budget-reserve,namedLosses,numberedHazards,governed,concise,
-      instructions:(semantic ? semanticInstructions : '')+instructions(version === 6 ? sevenGuideInstructions(lossRule)+(planWithGrounding ? '\n'+groundingRules(numberedHazards) : '') : legacyInstructions,namedLosses,numberedHazards,governed)});
+      instructions:originalGuidance,literalGuidance});
     let parts=await requestPlan(selectionInput);
     let focused=false;
     if (focusedMode && parts.length>1) {
@@ -383,6 +390,9 @@ async function analyze(options,openResume) {
     (recovery ? recovery.crossScenario===true : options.crossScenarioReuse ?? process.env.REACT_APP_STPA_CROSS_SCENARIO_REUSE==='true');
   const baseline=[];
   const pending=new Map();
+  // Subdivision copies pending entries to new indices. Their selection objects
+  // retain identity, so later failed replies still reach ordered recovery.
+  const failedValidation=new WeakMap();
   if (recovery?.pending) {
     if (!parallel || !Array.isArray(recovery.pending)) changed();
     for (const entry of recovery.pending) {
@@ -390,8 +400,8 @@ async function analyze(options,openResume) {
       if (!Number.isInteger(i) || i<recovery.responses.length || i>=jobs.length ||
         pending.has(i) || queuedFailures.has(i) || typeof entry.text!=='string' ||
         JSON.stringify(entry.selection?.ids)!==JSON.stringify(jobs[i].selection.ids)) changed();
-      // Older pools saved completed responses before checking their contract.
-      if (automatic && !entry.selection.rejectedAttempt) {
+      // A prior attempt does not certify the retry response. Recheck every queued part.
+      if (automatic) {
         const visible=new Map(entry.selection.ids.map(id=>[id,records.get(id)]));
         try { parseScenarioRecords(entry.text,visible,version,governed,semantic); }
         catch {
@@ -413,6 +423,22 @@ async function analyze(options,openResume) {
   if (automatic && spent+reserved>10) throw new Error('Automatic recovery would exceed the approved validation retry limit.');
   const retryLimit=automatic ? Math.max(0,Math.min(remaining,Math.ceil(remaining/10),10-spent-reserved)) : 0;
   let retriesLeft=retryLimit;
+  // Reserve synchronously before sleeping so concurrent failures share the
+  // disclosed allowance. Rate limiting is already handled by the transport.
+  const reserveRetry=()=>{
+    if (!retriesLeft) return false;
+    retriesLeft--;
+    return true;
+  };
+  const recoverTransport=createHazardAutomaticRecovery({
+    signal,reserveRetry,
+    onRetry:({metrics,progress,delayMs})=>{
+      metrics.transportRetries=(metrics.transportRetries || 0)+1;
+      progress('Temporary provider failure. Retrying in '+delayMs/1000+' seconds','xHandle · Recovery',retriesLeft+' automatic retries left');
+    },
+  });
+  const withTransportRecovery=(operation,metrics,progress)=>automatic && retriesLeft
+    ? recoverTransport(operation,{metrics,progress}) : operation();
   // Each replaced request costs two additional calls. A separate allowance
   // keeps malformed-response retries bounded even for a single initial part.
   const splitLimit=automatic && !focusedMode && jobs.some(j=>j.selection.ids.length>1)
@@ -443,8 +469,8 @@ async function analyze(options,openResume) {
     const planned=remaining+Number(semantic && !recovery);
     setProgress({indeterminate:true,statusLabel:'xHandle · Request plan',
       message:contexts.length+' scenario(s) · '+selectionInput.ids.length.toLocaleString()+' relationships · up to '+planned+' requests'+
-        (retryLimit ? ' and '+retryLimit+' validation retries' : '')+
-        (splitLimit ? ' and up to '+splitLimit*2+' smaller requests if output is cut short' : '')});
+        (retryLimit ? ' and '+retryLimit+' validation or connection retries' : '')+
+        (splitLimit ? ' and up to '+splitLimit*2+' smaller requests for incomplete or invalid output' : '')});
   }
   let priorAudit;
   const prior=options.previousRun;
@@ -506,7 +532,7 @@ async function analyze(options,openResume) {
         }
         let raw;
         try {
-          raw=await request(plan.prompt,maxTokens,signal,progress,version,stats);
+          raw=await withTransportRecovery(()=>request(plan.prompt,maxTokens,signal,progress,version,stats),stats,progress);
         } catch (error) {
           guard(signal);
           if (error.name!=='TruncatedResponseError' || plan.allowed.size<2 || !automatic) throw error;
@@ -524,13 +550,12 @@ async function analyze(options,openResume) {
         stats.responseCharacters=raw.length;
         stats.responseHash=sha256().update(raw).digest('hex');
         try {
-          catalog=validatePlan(JSON.parse(raw.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'')),plan.allowed);
+          catalog=validatePlan(readJson(raw),plan.allowed);
           if (hazardPromptBytes('candidatePlan='+JSON.stringify(catalog)+'\n')>reserve) throw Error('Semantic STPA plan exceeds the reserved input budget.');
           break;
         } catch(error) {
           guard(signal);
-          if (attempt || !retriesLeft) throw error;
-          retriesLeft--;
+          if (attempt || !reserveRetry()) throw error;
           stats.rejectedAttempt={...stats,reason:'invalid shared plan'};
           delete stats.usage;
           stats.startedAt=new Date().toISOString();
@@ -609,8 +634,9 @@ async function analyze(options,openResume) {
     }
     // Keep older checkpoints resumable. Supply the additional constraints
     // when there is room without moving any evidence between requests.
-    if (version === 6 && !planWithGrounding && hazardPromptBytes(groundingRules(false)+prompt)<=budget) {
-      prompt = groundingRules(false)+prompt;
+    if (version === 6 && !planWithGrounding) {
+      const extra=semantic ? compactFindingInstructions(groundingRules(numberedHazards)) : groundingRules(numberedHazards);
+      if (hazardPromptBytes(extra+prompt)<=budget) prompt=extra+prompt;
     }
     if (!automatic && retryLast && i===keep) {
       // Only fixed feedback is sent. Never copy untrusted response text or
@@ -618,38 +644,52 @@ async function analyze(options,openResume) {
       const feedback = 'Regenerate from evidence. The prior response failed local validation. Recheck all seven decisions per action, hazard references, sourceRowIds and boundary assumptions.\n';
       if (hazardPromptBytes(feedback+prompt)<=budget) prompt = feedback+prompt;
     }
-    let candidates;
-    if (crossScenario && contextIndex>0) {
-      const offered=baselineFor(baseline,visible,budget-hazardPromptBytes(prompt)-512);
-      if (offered) {
-        const schemaPrompt=job.prompt(undefined,undefined,offered);
-        const combined=offered.prefix+prompt.slice(0,-basePrompt.length)+schemaPrompt;
+    // Baseline schema size affects every subsequent evidence allocation.
+    // Replay from the common prefix, never splice a different schema into
+    // details that were already selected under another byte budget.
+    const commonPrompt=prompt, commonBase=basePrompt;
+    const offered=crossScenario && contextIndex>0
+      ? baselineFor(baseline,visible,budget-hazardPromptBytes(commonPrompt)-512) : null;
+    const assemble=(offer,currentWire=true)=>{
+      let body=commonPrompt, base=commonBase, candidates;
+      const metadata={};
+      if (offer) {
+        const schemaPrompt=job.prompt(undefined,undefined,offer);
+        const combined=offer.prefix+body.slice(0,-base.length)+schemaPrompt;
         if (hazardPromptBytes(combined)<=budget) {
-          candidates=offered;
-          selection.baselineCandidates=offered.rows.length;
-          basePrompt=schemaPrompt;
-          prompt=combined;
+          candidates=offer;
+          metadata.baselineCandidates=offer.rows.length;
+          base=schemaPrompt;
+          body=combined;
         }
       }
-    }
-    if (semantic && !selection.details) {
-      const extra=focusDetail(job.routes,visible,budget-hazardPromptBytes(prompt),new Set(selection.safeguardDetailIds));
-      prompt=extra.prefix+prompt;
-      selection.focusDetailIds=extra.ids;
-    }
-    if (useResponsibilities) {
-      const extra=responsibilityContext(visible,budget-hazardPromptBytes(prompt));
-      prompt=extra.prefix+prompt;
-      selection.responsibilityCount=extra.count;
-      selection.responsibilityBytes=extra.bytes;
-      selection.promptBytes=hazardPromptBytes(prompt);
-    }
-    if (semantic) selection.promptBytes=hazardPromptBytes(prompt);
-    // Small parts can use all available response space even on resume.
-    // The request guard independently checks the final byte allowance.
-    const spare = Math.max(0,budget-hazardPromptBytes(prompt));
-    selection.maxTokens = Math.min(maxTokens,planningTokens+spare);
-    selection.promptHash = sha256().update(prompt).digest('hex');
+      if (semantic && currentWire) {
+        const revised=job.prompt(proposedScenarios.get(contextIndex),undefined,candidates,true);
+        body=body.slice(0,-base.length)+revised;
+        base=revised;
+      }
+      if (semantic && !selection.details) {
+        const extra=focusDetail(job.routes,visible,budget-hazardPromptBytes(body),new Set(selection.safeguardDetailIds));
+        body=extra.prefix+body;
+        metadata.focusDetailIds=extra.ids;
+      }
+      if (useResponsibilities) {
+        const extra=responsibilityContext(visible,budget-hazardPromptBytes(body));
+        body=extra.prefix+body;
+        metadata.responsibilityCount=extra.count;
+        metadata.responsibilityBytes=extra.bytes;
+      }
+      const bytes=hazardPromptBytes(body);
+      if (semantic || useResponsibilities) metadata.promptBytes=bytes;
+      metadata.maxTokens=Math.min(maxTokens,planningTokens+Math.max(0,budget-bytes));
+      metadata.promptHash=sha256().update(body).digest('hex');
+      return {body,base,candidates,metadata};
+    };
+    const current=assemble(offered);
+    const {candidates}=current;
+    prompt=current.body;
+    basePrompt=current.base;
+    Object.assign(selection,current.metadata);
     selection.provider = getStoredActiveAIProvider();
     selection.model = getStoredAIProviderModelPreference(selection.provider,{includeDefault:true});
     if (supportsAIProviderEffort(selection.provider,selection.model)) {
@@ -660,28 +700,51 @@ async function analyze(options,openResume) {
       selection.concurrency=concurrency;
     }
     const validate=text=>parseScenarioRecords(text,visible,version,governed,semantic);
+    // Older layouts are for matching only. All new calls use the current schema.
+    const matchLayout=hash=>{
+      if (hash===selection.promptHash) return current;
+      if (!hash) return null;
+      if (semantic) {
+        const previous=assemble(offered,false);
+        if (previous.metadata.promptHash===hash) return previous;
+      }
+      if (offered) {
+        const legacyOffer={...offered,legacySchema:true};
+        for (const currentWire of [false,true]) {
+          const legacy=assemble(legacyOffer,currentWire);
+          if (legacy.metadata.promptHash===hash) return legacy;
+        }
+      }
+      return null;
+    };
     if (restore) {
       const saved=await cache.read(job.slot).catch(cacheWarning);
       guard(signal);
-      if (saved?.sectionMode===selection.promptHash && !job.sections && options.confirmScenarioContinuation) {
+      if (matchLayout(saved?.sectionMode) && !job.sections && options.confirmScenarioContinuation) {
         throw Object.assign(Error('Resuming STPA sections'),{name:'TruncatedResponseError'});
       }
-      if (saved?.selection?.promptHash===selection.promptHash &&
+      if (typeof saved?.text==='string' && matchLayout(saved.selection?.promptHash) &&
           JSON.stringify(saved.selection.ids)===JSON.stringify(selection.ids) &&
           saved.digest===sha256().update(saved.text).digest('hex')) {
-        validate(saved.text);
-        durable.set(job.slot,saved.digest);
-        Object.assign(selection,saved.selection);
-        reused.add(i);
-        pending.set(i,{index:i,text:saved.text,selection});
-        return;
+        // A matching digest proves byte identity, not compatibility with the
+        // current validator. An obsolete part still fits the approved plan.
+        let valid=false;
+        try { validate(saved.text); valid=true; } catch { /* fall through to fresh generation */ }
+        if (valid) {
+          durable.set(job.slot,saved.digest);
+          Object.assign(selection,saved.selection);
+          reused.add(i);
+          pending.set(i,{index:i,text:saved.text,selection});
+          return;
+        }
       }
     }
-    const match=priorScenarioPart(priorAudit,i,selection,context,candidates);
+    const match=priorScenarioPart(priorAudit,i,selection,context,matchLayout);
     if (match) {
       let valid=false;
       try { validate(match.text); valid=true; } catch { /* Regenerate obsolete contracts. */ }
       if (valid) {
+        Object.assign(selection,match.metadata);
         if (match.baselineReuse) selection.baselineReuse=match.baselineReuse;
         if (match.repair) selection.repair=match.repair;
         selection.reusedFrom=prior.id;
@@ -692,7 +755,7 @@ async function analyze(options,openResume) {
         return;
       }
     }
-    const send=async (body,tokens)=>{
+    const sendOnce=async (body,tokens)=>{
       const release=await ready.acquire(concurrency);
       let success=false;
       selection.startedAt=new Date().toISOString();
@@ -708,6 +771,7 @@ async function analyze(options,openResume) {
         selection.finishedAt=new Date().toISOString();
       }
     };
+    const send=(body,tokens)=>withTransportRecovery(()=>sendOnce(body,tokens),selection,progressFor(i));
     if (job.sections) {
       await savePart(job.slot,{sectionMode:selection.promptHash});
       const source=job.sectionSource(proposedScenarios.get(contextIndex));
@@ -717,6 +781,12 @@ async function analyze(options,openResume) {
       const text=await scenarioPages({
         source,relationship:selection.ids[0],governed,selection,
         approve:()=>extend(1),
+        retrySection:()=>{
+          guard(signal);
+          if (!reserveRetry()) return false;
+          progressFor(i)('Regenerating invalid STPA section','xHandle · Recovery',retriesLeft+' automatic retries left');
+          return true;
+        },
         send:body=>{
           delete selection.usage;
           return send(body,selection.maxTokens);
@@ -752,18 +822,18 @@ async function analyze(options,openResume) {
     try {
       const expanded=candidates && expandBaseline(text,candidates.rows);
       if (expanded) {
-        selection.baselineReuse={sources:expanded.sources,reply:text};
+        selection.baselineReuse={sources:expanded.sources,delimiterCorrections:expanded.delimiterCorrections,reply:text};
         text=expanded.text;
         pending.set(i,{index:i,text,selection});
       }
       validate(text);
     } catch (error) {
       guard(signal);
-      if (!automatic || (!replacing && !retriesLeft)) {
+      if (!automatic || (!replacing && !reserveRetry())) {
+        if (automatic) failedValidation.set(selection,error);
         if (capacityChanged) throw Object.assign(error,{invalidScenario:true});
         return;
       }
-      if (!replacing) retriesLeft--;
       const reason=validationFeedback(error);
       const previous=replacing ? rejected.selection : selection;
       selection.rejectedAttempt={startedAt:previous.startedAt,finishedAt:previous.finishedAt,
@@ -793,6 +863,7 @@ async function analyze(options,openResume) {
         pending.set(i,{index:i,text,selection});
         validate(text);
       } catch (invalid) {
+        failedValidation.set(selection,invalid);
         if (capacityChanged) throw Object.assign(invalid,{invalidScenario:true});
         return;
       }
@@ -839,7 +910,7 @@ async function analyze(options,openResume) {
     };
     if (responses[i]==null) {
 
-      if (parallel && !job.sections && i>0 && !errors && !pending.has(i) && !(automatic && retryLast && i===keep)) {
+      if (parallel && !job.sections && i>0 && !errors?.size && !pending.has(i) && !(automatic && retryLast && i===keep)) {
         // Consume completed replies regularly instead of accumulating every
         // remaining scenario in the pool before starting the ordered audit.
         const end=Math.min(firstLater>i ? firstLater : jobs.length,i+2*concurrency);
@@ -849,27 +920,43 @@ async function analyze(options,openResume) {
         guard(signal);
         if(!errors.size)errors=undefined;
       }
+      const canDivide=automatic && !focusedMode && !job.sections && !(retryLast && i===keep);
+      let invalid;
       try {
         if (!pending.has(i)) {
           if (errors?.has(i)) throw errors.get(i);
           await generate(i);
         }
+        // Only the ordered consumer can mutate partitions or ask for more
+        // calls. Workers have drained and valid siblings are already saved.
+        if (canDivide && options.confirmScenarioContinuation) {
+          invalid=failedValidation.get(selection);
+          if (invalid) throw invalid;
+        }
         responses[i]=pending.get(i).text;
         pending.delete(i);
       } catch (error) {
         guard(signal);
-        const truncated=automatic && !focusedMode && error.name==='TruncatedResponseError' &&
-          !job.sections && !pending.has(i) && !queuedFailures.has(i) && !(retryLast && i===keep);
-        if (truncated && selection.ids.length===1 && options.confirmScenarioContinuation) {
+        const truncated=canDivide && error.name==='TruncatedResponseError' &&
+          !pending.has(i) && !queuedFailures.has(i);
+        if ((truncated || invalid) && selection.ids.length===1 && options.confirmScenarioContinuation) {
+          pending.delete(i);
+          if (invalid) {
+            selection.sectionFallback=validationFeedback(invalid);
+            delete selection.baselineReuse;
+            delete selection.repair;
+            progress('Validation failed. Recovering individual guide decisions','xHandle · Recovery','One relationship');
+          }
           job.sections=true;
           errors?.delete(i);
           i--;
           continue;
         }
-        if (truncated && selection.ids.length>1 && (splitsLeft || options.confirmScenarioContinuation)) {
+        if ((truncated || invalid) && selection.ids.length>1 && (splitsLeft || options.confirmScenarioContinuation)) {
           if (splitsLeft) splitsLeft--;
           else await extend(2);
           const children=partitions.divide(i);
+          if (invalid) for (const child of children) child.selection.parentFailure=validationFeedback(invalid);
           plannedParts=jobs.length;
           selections.splice(i,1,...children.map(child=>child.selection));
           for (const map of [pending,queuedFailures,errors]) shiftLaterEntries(map,i);
@@ -881,7 +968,7 @@ async function analyze(options,openResume) {
           if (!split) for (const row of results) row['Scenario Part']='1 of 1';
           split=true;
           await savePart(-1,{...semanticPlan,rowLimit,subdivisions:partitions.splits});
-          progress('Output limit reached. Retrying as two smaller evidence sets','xHandle · Recovery',splitsLeft+' automatic subdivisions left');
+          progress((invalid?'Validation failed. ':'Output limit reached. ')+'Retrying as two smaller evidence sets','xHandle · Recovery',splitsLeft+' automatic subdivisions left');
           i--;
           continue;
         }
@@ -923,7 +1010,8 @@ async function analyze(options,openResume) {
         ...(job.focused && part===1 ? {indexedOnly:selectionInput.ids.filter(id=>!job.present.has(id)).map(id=>[id,job.routes.get(id),'indexed only, unassessed'])} : {}),
       };
     }
-    if (model.plan.delimiterCorrections) review.delimiterCorrections=model.plan.delimiterCorrections;
+    const corrections=model.plan.delimiterCorrections || selection.baselineReuse?.delimiterCorrections;
+    if (corrections) review.delimiterCorrections=corrections;
     if (parallel && governed && !semantic && i===0) {
       seed=createRegister();
       seed.add(model,context.mode);

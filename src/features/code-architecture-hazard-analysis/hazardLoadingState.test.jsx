@@ -107,7 +107,7 @@ test('a superseded query cannot overwrite the next source progress',async()=>{
  expect(host.querySelector('[role="progressbar"]').hasAttribute('aria-valuenow')).toBe(false);
 });
 
-test('active analysis owns the visible progress while draft and saved rows prepare, with Stop available',async()=>{
+test('active analysis defers saved rows until Stop and owns the only progress indicator',async()=>{
  const onCancelAnalysis=jest.fn();
  await render({isRunning:true,progress:{message:'Analyzing control actions'},draftLoading:true,draftProgress:48,onCancelAnalysis});
  expect(host.querySelectorAll('[role="progressbar"]')).toHaveLength(1);
@@ -116,6 +116,10 @@ test('active analysis owns the visible progress while draft and saved rows prepa
  expect(host.textContent).not.toContain('48%');
  act(()=>[...host.querySelectorAll('button')].find(button=>button.textContent==='Stop analysis').click());
  expect(onCancelAnalysis).toHaveBeenCalledTimes(1);
+ expect(requests).toHaveLength(0);
+ expect(host.querySelector('table')).toBeNull();
+ await render({isRunning:false});
+ expect(requests).toHaveLength(1);
  await act(async()=>requests[0].resolve(layout));await flush();
  expect(host.querySelector('table')).not.toBeNull();
  expect(requests.some(request=>!request.options.operation)).toBe(true);

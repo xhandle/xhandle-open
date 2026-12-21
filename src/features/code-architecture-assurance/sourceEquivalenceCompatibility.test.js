@@ -7,7 +7,7 @@ import { resolveArchitectureTarget } from '../../components/codeArchitectureNavi
 import { buildImpactFileContexts, buildSourceSnippetsForPatch } from '../safety-remediation/safetyRemediationSourceContext';
 import { ARTIFACT_KINDS } from './artifactDefinitions';
 import { codeReferencesFromEvidence, architectureElementFromRow } from '../safety-remediation/safetyRemediationUtils';
-import { generateSafetyFindingsFromArchitectureElement } from '../safety-remediation/safetyRemediationAI';
+import { generateSafetyFindingsFromArchitectureElement } from '../safety-remediation/safetyRemediationAi';
 import { safetyRemediationStore } from '../safety-remediation/safetyRemediationStore';
 jest.mock('lucide-react', () => new Proxy({}, { get: () => () => null }));
 jest.mock('../../components/backendConfig',()=>({backendURL:'https://fixture.test',buildAuthOpts:()=>({headers:{}}),buildAIAuthOpts:()=>({headers:{}})}));

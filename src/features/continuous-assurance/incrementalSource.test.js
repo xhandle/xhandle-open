@@ -81,3 +81,46 @@ test('relationship comparisons identify additions, removals and edits without pa
  for await(const row of compareRelationships(comparison))result.push([row.id,row.kind]);
  expect(result).toEqual([['b','Modified'],['d','Added'],['c','Removed']]);
 });
+
+test('endpoint cache preserves order, previous paths and evidence outside the prompt sample',async()=>{
+  const {stageRecord}=require('../code-architecture-storage/chunkedRecord');
+  const {scopedProviderContext}=require('./incrementalSource');
+  const {contextIdentity}=require('./analysisLookahead');
+  const scope='synthetic-context',db=await openCbaIndexedDB();
+  const rows=Array.from({length:145},(_,i)=>({fromFile:i<50?'src/a.js':'src/b.js',toFile:i===80?'src/old.js':'src/c.js',from:'f'+i,to:'g',action:'send'}));
+  for(const i of [1,49,80,142])rows[i].fromDetails='e'.repeat(4096);
+  const endpoints=new Map();
+  try{
+    const baseRows=await stageRecord(db,STORE,scope,rows);
+    const args={scope,baseRows,endpoints,repo:{},change:{path:'src/a.js'}};
+    const first=await scopedProviderContext(args);
+    expect(first.ownedRows).toEqual(rows.slice(0,50));
+    expect(endpoints.size).toBeGreaterThan(0);
+    const again=await scopedProviderContext(args);
+    expect(again).toEqual(first);
+    again.ownedRows[49].action='changed';
+    expect(await contextIdentity(again)).not.toBe(await contextIdentity(first));
+    const renamed=await scopedProviderContext({...args,change:{path:'src/new.js',previousPath:'src/old.js'}});
+    expect(renamed.analysisContext.text).toContain('f80');
+    expect(renamed.analysisContext.text).not.toContain('f81');
+  }finally{db.close();}
+});
+
+test('cold and warm projections fetch each matching root once per batch',async()=>{
+  const {stageRecord}=require('../code-architecture-storage/chunkedRecord');
+  const {scopedProviderContext}=require('./incrementalSource');
+  const scope='synthetic-dense',db=await openCbaIndexedDB(),endpoints=new Map();
+  const rows=Array.from({length:64},(_,i)=>({fromFile:'src/b.js',toFile:'src/c.js',from:'f'+i,to:'g',action:'send',fromDetails:'x'.repeat(4000)}));
+  const spy=jest.spyOn(IDBObjectStore.prototype,'get');
+  try{
+    const baseRows=await stageRecord(db,STORE,scope,rows);
+    const args={scope,baseRows,endpoints,repo:{},change:{path:'src/c.js'}};
+    for(let pass=0;pass<2;pass++){
+      spy.mockClear();
+      const context=await scopedProviderContext(args);
+      expect(context.analysisContext.text).toContain('f0');
+      expect(endpoints.size).toBe(64);
+      expect(spy.mock.calls.filter(([key])=>endpoints.has(key))).toHaveLength(64);
+    }
+  }finally{spy.mockRestore();db.close();}
+});

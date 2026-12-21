@@ -2187,7 +2187,7 @@ function diagramPersistence(storage) {
   };
 }
 const DiagramBody = forwardRef(function DiagramBody(
-    { rows = [], nodeLabels = null, subsystemEndpoints = false, boundaryNodeIds = null, onUpdateRows: updateRows, storageKey = 'diagram:positions:v1', cleanOnceKey = null, onCleanApplied, fitAfterClean = true, autoCategories = null, hazardSummary = null, hazardRowSourceIndexes = [], riskRegister = [], onOpenHazardRow, onOpenFunctionalRow, onOpenSafetyIssue, onCanvasSelectionChange, storage = window.localStorage, readOnly = false, layoutOnly = false, preserveSnapshotGeometry = false, exclusiveEdgeAggregation = false, onInspectElement },
+    { rows = [], nodeLabels = null, safetyNodeIds = null, subsystemEndpoints = false, boundaryNodeIds = null, onUpdateRows: updateRows, storageKey = 'diagram:positions:v1', cleanOnceKey = null, onCleanApplied, fitAfterClean = true, autoCategories = null, hazardSummary = null, hazardRowSourceIndexes = [], riskRegister = [], onOpenHazardRow, onOpenFunctionalRow, onOpenSafetyIssue, onCanvasSelectionChange, storage = window.localStorage, readOnly = false, layoutOnly = false, preserveSnapshotGeometry = false, exclusiveEdgeAggregation = false, onInspectElement },
     ref
 ) {
   const onUpdateRows = readOnly || layoutOnly ? undefined : updateRows;
@@ -2443,7 +2443,7 @@ const DiagramBody = forwardRef(function DiagramBody(
   const safetyLabels=useMemo(()=>projectSafetyLabels(hazardSummary,hazardRowSourceIndexes,riskRegister),
     [hazardSummary,hazardRowSourceIndexes,riskRegister]);
   const renderNodes = useMemo(() => markSafetyNodes(withCsuVisibleHandles(viewNodes, viewEdges,
-    largeFunctionalCanvas),(_,label)=>safetyLabels.has(label)), [viewNodes, viewEdges, largeFunctionalCanvas,safetyLabels]);
+    largeFunctionalCanvas),(_,label)=>safetyLabels.has(label),safetyNodeIds), [viewNodes, viewEdges, largeFunctionalCanvas,safetyLabels,safetyNodeIds]);
 
   const diagramHostRef = useRef(null);
   const viewportIdleTimer = useRef(null);
@@ -3022,7 +3022,9 @@ const DiagramBody = forwardRef(function DiagramBody(
   const builtOnceRef = useRef(false);
   const initialArrangementPendingRef = useRef(false);
   const [initialLayoutReady, setInitialLayoutReady] = useState(false);
-  const savedViewport = useMemo(() => readDiagramViewport(storage, storageKey), [storage, storageKey]);
+  const overviewFittedRef = useRef(false);
+  const savedViewport = useMemo(() => subsystemEndpoints ? null : readDiagramViewport(storage, storageKey),
+    [subsystemEndpoints, storage, storageKey]);
   const structureRef = useRef('');
 
   const flushGroupResizeAndPersistence = useCallback(({ updateState = true } = {}) => {
@@ -3287,7 +3289,11 @@ const DiagramBody = forwardRef(function DiagramBody(
     posRef.current = loadPositions(storageKey);
     let importing = false;
     try { importing = storage.getItem(storageKey + ':csv-import-pending:v1') === 'true'; } catch {}
-    initialArrangementPendingRef.current = importing || initialDiagramLayoutPending(storage, storageKey, posRef.current.size > 0);
+    overviewFittedRef.current = false;
+    // Overview pages can share a storage key even when their membership changes.
+    const incompleteOverview = subsystemEndpoints && rows.some(row =>
+      [row.fromFunction, row.toFunction].some(name => name && !posRef.current.has(nodeIdForFunction(name))));
+    initialArrangementPendingRef.current = importing || incompleteOverview || initialDiagramLayoutPending(storage, storageKey, posRef.current.size > 0);
     setInitialLayoutReady(!initialArrangementPendingRef.current);
     const loadedDeletedAutoGroupIds = loadDeletedAutoGroupIds(storageKey);
     // Imported allocations supersede old canvas grouping overrides. Keep saved
@@ -4107,7 +4113,7 @@ useEffect(() => {
       })
     );
     setEdges(buildEdgesFromRaw(rawEdges, absolutePositions, edgeAggregationRef.current, edgeRoutingRef.current));
-    if (fitAfterClean) setTimeout(() => fitView({ padding: 0.2, duration: initialRender ? 0 : 600, includeHiddenNodes: true }), 0);
+    if (fitAfterClean && !(initialRender && subsystemEndpoints)) setTimeout(() => fitView({ padding: 0.2, duration: initialRender ? 0 : 600, includeHiddenNodes: true }), 0);
   }, [subsystemEndpoints, nodes, getNodes, captureDiagramHistoryCheckpoint, groupBoxes, autoCategories, edges, setNodes, persistSoon, savePositions, storageKey, rows, setEdges, fitAfterClean, saveEdgeAggregationState, saveEdgeRoutingState, saveGroupBoxes, fitView]);
 
   const canvasSpawnPosition = useCallback((offset = { x: 96, y: 108 }) => {
@@ -5030,6 +5036,17 @@ const nextFunctionalNodes = sortedNodeIds.map((id, index) => {
     );
   }, [rows, nodeLabels, setNodes, setEdges, storageReady]);
 
+  // Fit the overview after React Flow has committed the arranged positions.
+  // Later safety lookups and selection changes must leave pan and zoom alone.
+  useEffect(() => {
+    if (!subsystemEndpoints || !fitAfterClean || !storageReady || !initialLayoutReady ||
+        !measuredNodesReady || !nodes.length || overviewFittedRef.current) return;
+    const frame = requestAnimationFrame(() => {
+      if (fitView({ padding: 0.2, includeHiddenNodes: true })) overviewFittedRef.current = true;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [subsystemEndpoints, fitAfterClean, storageReady, initialLayoutReady, measuredNodesReady, nodes, fitView]);
+
   /* Arrange a new diagram only after its complete hierarchy has been built. */
   useEffect(() => {
     if (!storageReady || !builtOnceRef.current || !nodes.length || !measuredNodesReady) return;
@@ -5763,7 +5780,7 @@ const nextFunctionalNodes = sortedNodeIds.map((id, index) => {
           edges={viewEdges}
           elevateEdgesOnSelect={false}
           onInit={(instance) => {
-            if (savedViewport) return;
+            if (subsystemEndpoints || savedViewport) return;
             setTimeout(() => {
               try {
                 instance.fitView({ padding: 0.2, includeHiddenNodes: true });

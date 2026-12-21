@@ -12,7 +12,7 @@ const check=(ok,message)=>{if (!ok) throw Error('STPA section validation failed:
 // A single relationship can still produce several actions and many findings.
 // Keep one catalog and immutable action order. Only completed JSON sections
 // enter the temporary cache. The assembled response still needs full validation.
-export async function scenarioPages({source,relationship,governed,send,approve,read,write,selection,validate}) {
+export async function scenarioPages({source,relationship,governed,send,approve,retrySection,read,write,selection,validate}) {
   const schema=scenarioGenerationSchema(undefined,6,true,true,governed);
   const actionRule=schema.properties.controlActions.items;
   const decision=actionRule.properties.NP;
@@ -29,13 +29,33 @@ export async function scenarioPages({source,relationship,governed,send,approve,r
     const prompt=rules+task+'\nSchema='+JSON.stringify(contract)+'\n'+JSON.stringify({source,...context});
     const key=digest(prompt);
     const saved=await read(key);
-    const reused=typeof saved?.text==='string' && saved.digest===digest(saved.text);
-    if (!reused) await approve();
-    const text=reused ? saved.text : await send(prompt);
-    const data=readJson(text);
-    verify(data);
-    if (!reused) await write(key,{text,digest:digest(text)});
-    receipts.push({promptHash:key,responseCharacters:text.length,reused,...(!reused && selection.usage ? {usage:selection.usage} : {})});
+    const parse=text=>{
+      const data=readJson(text);
+      verify(data);
+      return data;
+    };
+    if (typeof saved?.text==='string' && saved.digest===digest(saved.text)) {
+      try {
+        const data=parse(saved.text);
+        receipts.push({promptHash:key,responseCharacters:saved.text.length,reused:true});
+        return data;
+      } catch { /* A stale section must pass current checks before reuse. */ }
+    }
+    await approve();
+    let text=await send(prompt),data,retry;
+    try { data=parse(text); }
+    catch (error) {
+      // Never retry transport failures here or loop over a repeated page.
+      const malformed=error instanceof SyntaxError || error.message==='Duplicate JSON field in STPA response.';
+      const invalidField=error.message?.startsWith('Scenario-first STPA validation failed: invalid ');
+      if (!(malformed || invalidField) || !retrySection?.()) throw error;
+      const corrected='Return one valid JSON object. Include all required fields exactly once using the supplied section schema.\n'+prompt;
+      retry={retried:true,retryPromptHash:digest(corrected),rejectedCharacters:text.length};
+      text=await send(corrected);
+      data=parse(text);
+    }
+    await write(key,{text,digest:digest(text)});
+    receipts.push({promptHash:key,responseCharacters:text.length,reused:false,...retry,...(selection.usage ? {usage:selection.usage} : {})});
     return data;
   };
   const outline=await request('Define the scenario, losses, numbered hazards, constraints and every control action. Omit all guide decisions for now. Include links as [fromActionIndex,toActionIndex,type,hypothesis] using one-based positions and input, decision, execution or feedback. Use [] for no links.',

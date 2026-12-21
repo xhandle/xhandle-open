@@ -3,9 +3,9 @@ import {diagramTargets,safetyCollector} from './diagramSafety';
 import requestHazardRows from '../features/code-architecture-hazard-analysis/requestHazardRows';
 
 const empty=new Set();
-export default function useDiagramSafety(rows,sourceId,summary,run){
+export default function useDiagramSafety(rows,sourceId,summary,run,buildTargets=diagramTargets){
   const enabled=Boolean(run || summary?.length);
-  const targets=useMemo(()=>enabled?diagramTargets(rows,sourceId):[],[rows,sourceId,enabled]);
+  const targets=useMemo(()=>enabled?buildTargets(rows,sourceId):[],[rows,sourceId,enabled,buildTargets]);
   const local=useMemo(()=>{
     if(run || !summary?.length)return empty;
     const collector=safetyCollector(targets),consume=collector.consume(summary[0]);
@@ -23,6 +23,6 @@ export default function useDiagramSafety(rows,sourceId,summary,run){
     });
     return ()=>controller.abort();
   },[run,targets]);
-  if(!run)return {ids:local};
-  return remote?.targets===targets && remote.run===run ? remote : {ids:empty};
+  if(!run || !targets.length)return {ids:local};
+  return remote?.targets===targets && remote.run===run ? remote : {ids:empty,loading:true};
 }

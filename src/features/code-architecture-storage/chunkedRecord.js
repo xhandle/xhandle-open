@@ -451,11 +451,11 @@ export async function readRecordFields(db, store, value, names, options = {}) {
 
 // Bounded root prefetch amortizes IndexedDB transaction overhead. Only row
 // descriptors are fetched; nested evidence is still excluded by field projection.
-async function prefetchRowParts(db, store, values, options, prefetchedParts) {
+async function prefetchRowParts(db, store, values, options, prefetchedParts, reuse=false) {
   if(values.length>128)throw new Error('Metadata read batch exceeds 128 rows.');
   aborted(options.signal);
-  const refs=[...new Set(values.filter(isChunkedRecord).map(value=>value.root))];
-  prefetchedParts.clear();
+  if(!reuse)prefetchedParts.clear();
+  const refs=[...new Set(values.filter(isChunkedRecord).map(value=>value.root))].filter(ref=>!prefetchedParts.has(ref));
   if(refs.length){
     const tx=db.transaction(store,'readonly'),done=transactionDone(tx);
     done.catch(()=>{});
@@ -472,8 +472,10 @@ async function prefetchRowParts(db, store, values, options, prefetchedParts) {
 }
 
 export async function readRecordFieldsBatch(db, store, values, names, options = {}) {
-  const prefetchedParts=new Map();
-  await prefetchRowParts(db,store,values,options,prefetchedParts);
+  // A caller projecting multiple sets of fields from one descriptor batch
+  // can share its root records. Never carry the map across batches.
+  const prefetchedParts=options.batchRoots || new Map();
+  await prefetchRowParts(db,store,values,options,prefetchedParts,!!options.batchRoots);
   return Promise.all(values.map(value=>readRecordFields(db,store,value,names,{...options,prefetchedParts})));
 }
 
@@ -488,6 +490,7 @@ export async function hydrateRecordRows(db,store,record,options={}) {
       aborted(options.signal);
       rows.push(isChunkedRecord(descriptor)?await reader.decode(descriptor.root):descriptor);
     }
+    options.onRows?.(rows.length);
     batch.length=0;
   };
   for await(const descriptor of iterateRecordArrayDescriptors(db,store,record,options)){
@@ -505,6 +508,7 @@ export async function hydrateRecordSelection(db, store, values, options = {}) {
   for(const value of values){
     aborted(options.signal);
     result.push(isChunkedRecord(value)?await reader.decode(value.root):value);
+    if(result.length%128===0 || result.length===values.length)options.onRows?.(result.length,values.length);
     await reader.tick();
   }
   return result;

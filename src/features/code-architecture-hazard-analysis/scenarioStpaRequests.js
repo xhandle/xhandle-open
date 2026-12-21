@@ -1,4 +1,4 @@
-import {compactSchema} from './semanticStpa';
+import {compactFindingInstructions,compactSchema} from './semanticStpa';
 import {hazardPromptBytes} from './fastHazardBudgets';
 import {scenarioGuides} from './scenarioStpaGuides';
 import {directory} from './scenarioStpaEvidence';
@@ -11,7 +11,7 @@ const partInstruction = 'This is one part of a larger scenario. Use only this pa
 
 // A request carries its own evidence and citation allow-list, but relationship
 // numbers always refer to the original, complete saved source inventory.
-export async function scenarioRequests({data,yieldTask,groups,records,selection,version,instructions,budget,namedLosses,numberedHazards,governed,concise,semantic=false,compactDecisions=false,sharedText=false,rowLimit=Infinity}) {
+export async function scenarioRequests({data,yieldTask,groups,records,selection,version,instructions,literalGuidance=instructions,budget,namedLosses,numberedHazards,governed,concise,semantic=false,compactDecisions=false,sharedText=false,rowLimit=Infinity}) {
   const selected = new Set(selection.ids);
   const callers = groups.map(group=>({...group,rows:group.rows.filter(id=>selected.has(id))})).filter(g=>g.rows.length);
   const checklist=governed || concise ? {
@@ -24,26 +24,48 @@ export async function scenarioRequests({data,yieldTask,groups,records,selection,
       (governed ? ' Choose one significance with its basis and one verificationType from the listed options for every finding.' : ''),
   } : null;
   const proposed = data.context.id === UNSPECIFIED_HAZARD_CONTEXT_ID;
-  const render = (part,scenario,feedback,baseline) => {
+  // Keep planning and old checkpoint hashes on the original, larger layout.
+  // Only rewrite static guidance, never the scenario or evidence payload.
+  const render = (part,scenario,feedback,baseline,current=false) => {
+    const literalText=semantic && (current || !!feedback);
     const schema=scenarioGenerationSchema(part.ids,version,namedLosses,numberedHazards,governed);
-    const referenceRules=sharedText ? 'Optionally put repeated literal text in a top-level shared array of [field key,text] pairs. Only finding c (context), a (allocation) and d (identical constraint) may use {"ref":1} for a matching one-based entry. Never combine distinct constraints. ' : '';
-    const rules=compactDecisions ? 'For each guide decision use a for applicable, r for rationale and f for findings. Group by controller responsibility and observable effect. Reuse exact shared hazard wording and constraints only for equivalent states and losses. Trace feedback loss or stale state through the decision to its effect. Specify an observable pass condition for each test. Preserve distinct modes and mechanisms.\n' : '';
-    const wire=semantic ? compactSchema(schema,compactDecisions,sharedText) : schema;
+    // Retries have no baseline. Keep first-pass prompts stable for saved parts.
+    if (feedback && semantic) {
+      baseline=undefined;
+      feedback+=' Never emit base. Provide u (unsafe action), d (constraint) and a (allocation) explicitly for every finding.';
+    }
+    const allowShared=sharedText && !feedback && !literalText;
+    const referenceRules=allowShared ? 'Optionally put repeated literal text in a top-level shared array of [field key,text] pairs. Only finding c (context), a (allocation) and d (identical constraint) may use {"ref":1} for a matching one-based entry. Never combine distinct constraints. ' : '';
+    const rules=compactDecisions ? `For each guide decision use a for applicable, r for rationale and f for findings. Group by controller responsibility and observable effect. Reuse exact ${literalText?'':'shared '}hazard wording and constraints only for equivalent states and losses. Trace feedback loss or stale state through the decision to its effect. Specify an observable pass condition for each test. Preserve distinct modes and mechanisms.\n` : '';
+    const wire=semantic ? compactSchema(schema,compactDecisions,allowShared) : schema;
     if (baseline) {
       const finding=wire.$defs.finding;
       const literal=['u','d','a'];
       finding.properties.base={type:'integer',minimum:1,maximum:baseline.rows.length};
       finding.required=finding.required.filter(key=>!literal.includes(key));
-      finding.oneOf=[{required:literal},{required:['base']}];
+      const reference={required:['base']};
+      // The validator never accepts partial overrides of a baseline tuple.
+      // Reproduce the older wire format only to compare saved prompt hashes.
+      if (!baseline.legacySchema) reference.not={anyOf:literal.map(key=>({required:[key]}))};
+      finding.oneOf=[{required:literal},reference];
     }
-    const prefix = instructions + referenceRules + rules + JSON.stringify(wire);
+    let guidance=instructions, decisions=rules, checks=checklist;
+    if (literalText) {
+      guidance=literalGuidance;
+
+      if (checks) checks=Object.fromEntries(Object.entries(checks).map(([key,value])=>[key,typeof value==='string'?compactFindingInstructions(value):value]));
+      decisions+=(sharedText && numberedHazards && !feedback?'In every finding h is a nonempty array of positive integers from this response’s hazards[].number. ':'')+
+        (baseline?'Never mix base with u,d,a. Use all three literals if unsure. ':feedback?'':'Never emit base. ')+
+        (sharedText || feedback ? 'Use literal strings for text. No shared table or ref objects.\n' : '\n');
+    }
+    const prefix = guidance + referenceRules + decisions + JSON.stringify(wire);
     const samples = part.details ? directory(part.groups,records,new Set(part.samples)) : part.samples;
     return prefix+'\n'+JSON.stringify({...data,selectionRationale:selection.rationale,
       ...(part.branch ? {subpart:part.branch} : {}),
       ...(part.parts>1 || part.branch ? {partition:partInstruction,part:part.part,parts:part.parts,sharedScenario:scenario} : {}),
       ...(part.details ? {samples} : {sampleRelationshipIds:samples}),format,
       evidence:directory(part.groups,records,new Set(part.ids),part.details),
-      ...(checklist ? {checklist:feedback ? {...checklist,responseStyle:feedback} : checklist} : {})});
+      ...(checks || feedback ? {checklist:feedback ? {...checks,responseStyle:feedback} : checks} : {})});
   };
 
   const makePart = (slice,details=false) => {
@@ -140,7 +162,7 @@ export async function scenarioRequests({data,yieldTask,groups,records,selection,
         ...(part.branch ? {subpart:part.branch} : {})},
       sectionSource:scenario=>({...data,sharedScenario:scenario,format,
         evidence:directory(part.groups,records,new Set(part.ids),true)}),
-      prompt:(scenario,feedback,baseline)=>render(part,scenario,feedback,baseline),
+      prompt:(scenario,feedback,baseline,current)=>render(part,scenario,feedback,baseline,current),
       // Rebuild the directory, samples and both citation enums for each half.
       // Preserve the original part number so completed siblings remain reusable.
       bisect:()=>{

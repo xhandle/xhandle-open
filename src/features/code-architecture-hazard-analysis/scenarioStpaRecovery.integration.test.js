@@ -1103,7 +1103,7 @@ test('baseline templates require visible anchors and explicit citations with a m
 
 if (process.env.STPA_SYNTHETIC_MEMORY_TEST==='true') {
   test('large synthetic multi-scenario analysis retains all decisions under a limited heap',async()=>{
-    const input={...automaticInput('synthetic-memory'),...largeInventory(10500,'synthetic-memory'),
+    const input={...automaticInput('synthetic-memory'),...largeInventory(16000,'synthetic-memory'),
       crossScenarioReuse:true,scenarioConcurrency:6,
       operationalContexts:Array.from({length:13},(_,n)=>({id:'scope'+n,scenario:'Reporting mode '+n,mode:'Report'}))};
     let parts=0,peak=0;
@@ -1459,4 +1459,511 @@ test('bounded parallel windows consume saved replies in order before requesting 
   expect(seen).toEqual([0,...Array(8).fill(1),...Array(8).fill(9),17,17]);
   expect(result.generatedSheets['Scenario Audit'].slice(1).map(row=>JSON.parse(row[1]).context.id))
     .toEqual(input.operationalContexts.map(context=>context.id));
+});
+
+test.each([
+  [{extraField:'Rejected fixture'},'unexpected field #1'],
+  [{'Rejected fixture':'value'},'unexpected field #1'],
+  [null,'expected an object'],
+  [[],'expected an object'],
+])('malformed finding %j gets a precise diagnostic and a literal-only retry',async(item,detail)=>{
+  const {parseScenarioRecords}=require('./scenarioStpaRecords');
+  const bad=compactDraft();
+  bad.controlActions[0].NP.findings[0]=item;
+  const text=JSON.stringify(bad);
+  expect(()=>parseScenarioRecords(text,new Set([2]),6,true,true))
+    .toThrow('invalid analysis.controlActions[0].NP.findings[0] ('+detail+')');
+  fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan()))
+    .mockResolvedValueOnce(text).mockResolvedValue(JSON.stringify(compactDraft()));
+  const result=await run(automaticInput('synthetic-finding-retry'));
+  expect(fetchLLMResponse).toHaveBeenCalledTimes(6);
+  const prompt=fetchLLMResponse.mock.calls[2][0];
+  expect(prompt).toContain('exactly the required keys from $defs.finding');
+  expect(prompt).not.toMatch(/Rejected fixture|extraField|"shared":|"ref":/);
+  expect(result.generatedSheets['Guide Phrase Decisions']).toHaveLength(57);
+});
+
+test('baseline expansion uses the same delimiter repairs as finding validation',async()=>{
+  const input={...automaticInput('synthetic-base-delimiters'),crossScenarioReuse:true};
+  const reply=JSON.stringify(referenceDraft()).replace('},{"controller"', '}},{"controller"');
+  expect(()=>JSON.parse(reply)).toThrow();
+  fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan()))
+    .mockResolvedValueOnce(JSON.stringify(compactDraft())).mockResolvedValue(reply);
+  const result=await run(input);
+  expect(fetchLLMResponse).toHaveBeenCalledTimes(5);
+  for (const row of result.generatedSheets['Scenario Audit'].slice(2)) {
+    const part=JSON.parse(row[1]);
+    expect(part.selection.baselineReuse.reply).toEqual(reply);
+    expect(part.review.delimiterCorrections).toHaveLength(1);
+    expect(part.analysis.records[0].unsafeAction).toBe('Display NP');
+  }
+});
+
+test('unoffered base triggers full regeneration without guessing a source',async()=>{
+  const input={...automaticInput('synthetic-unoffered-base'),crossScenarioReuse:false};
+  fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan()))
+    .mockResolvedValueOnce(JSON.stringify(referenceDraft())).mockResolvedValue(JSON.stringify(compactDraft()));
+  await run(input);
+  expect(fetchLLMResponse).toHaveBeenCalledTimes(6);
+  const retry=fetchLLMResponse.mock.calls[2][0];
+  expect(retry).toContain('Never emit base. Provide u');
+  expect(retry).not.toMatch(/baseline=|"base":/);
+});
+
+describe('release review',()=>{
+  const parse=text=>require('./scenarioStpaRecords').parseScenarioRecords(text,new Set([2]),6,true,true);
+  test.each(['"u"','"\\u0075"'])('rejects duplicate finding keys including escaped spellings %s',key=>{
+    const text=JSON.stringify(compactDraft()).replace('"u":',key+':"Contradiction","u":');
+    expect(()=>parse(text)).toThrow(/malformed JSON|duplicate/i);
+  });
+  test('prevents baseline expansion from erasing a duplicate reference',()=>{
+    const {readJson}=require('./scenarioStpaEvidence');
+    expect(()=>readJson('{"f":[{"base":2,"base":1}]}')).toThrow(/duplicate/i);
+  });
+  test('does not reflect unknown identifier text in diagnostics',()=>{
+    const draft=compactDraft();
+    draft.controlActions[1].ORDER.findings[0].SyntheticPrivateIdentifier='example';
+    expect(()=>parse(JSON.stringify(draft))).toThrow(/unexpected field #\d+/);
+  });
+  test('revalidates rejected pending parts on recovery',async()=>{
+    const input=automaticInput('synthetic-repeat-pending');
+    const valid=JSON.stringify(compactDraft());
+    let saved;
+    fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan()))
+      .mockResolvedValueOnce(valid).mockResolvedValue('{');
+    await expect(run({...input,onScenarioRecovery:r=>{saved=r;}})).rejects.toThrow(/malformed JSON/);
+    expect(saved.pending.length).toBeGreaterThan(0);
+    saved.pending[0].selection.rejectedAttempt={reason:'malformed JSON'};
+    fetchLLMResponse.mockReset().mockResolvedValue(valid);
+    const result=await run({...input,scenarioRecovery:{...saved,regenerateLast:true}});
+    expect(result.generatedSheets['Scenario Audit']).toHaveLength(5);
+    expect(fetchLLMResponse).toHaveBeenCalledTimes(3);
+  });
+});
+
+test('release review regenerates only obsolete durable replies after a validator change',async()=>{
+  const input=automaticInput('synthetic-stale-parser');
+  const original=await require('./scenarioStpaResume').openScenarioResume([]);
+  original.close();
+  const store=await require('idb').openDB('xhandle-scenario-resume',1);
+  const previous=new Set((await store.getAllKeys('parts')).map(k=>k[0]));
+  store.close();
+  const valid=JSON.stringify(compactDraft());
+  fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan()))
+    .mockResolvedValueOnce(valid).mockRejectedValue(Error('Offline'));
+  await expect(run(input)).rejects.toThrow('Offline');
+  const db=await require('idb').openDB('xhandle-scenario-resume',1);
+  try {
+    const keys=await db.getAllKeys('parts');
+    const key=keys.find(k=>!previous.has(k[0]) && k[1]===0 && k.length===2);
+    const entry=await db.get('parts',key);
+    // Earlier parsers accepted duplicate keys. The saved bytes and digest agree.
+    entry.value.text=valid.replace('"u":','"u":"Superseded","u":');
+    entry.value.digest=require('hash.js').sha256().update(entry.value.text).digest('hex');
+    await db.put('parts',entry,key);
+  } finally {db.close();}
+  fetchLLMResponse.mockReset().mockResolvedValue(valid);
+  const result=await run(input);
+  expect(result.generatedSheets['Scenario Audit']).toHaveLength(5);
+  expect(fetchLLMResponse).toHaveBeenCalledTimes(4);
+});
+
+test('release review handles independent faults, an interrupted window and ordered restart',async()=>{
+  const input={...automaticInput('synthetic-fault-window'),scenarioConcurrency:4,
+    operationalContexts:Array.from({length:36},(_,i)=>({id:'sample-'+i,scenario:'Sample '+i,mode:'Auto'}))};
+  const calls=new Map();
+  let offline=true;
+  fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan()))
+    .mockImplementation(async prompt=>{
+      const id=JSON.parse(prompt.split('\n').at(-1)).context.id;
+      const n=(calls.get(id)||0)+1;
+      calls.set(id,n);
+      if(offline && id==='sample-18')throw Error('Offline');
+      const reply=completePart(prompt);
+      if(n===1 && id==='sample-2')return reply.replace('"u":','"u":"Conflict","u":');
+      if(n===1 && id==='sample-7')return reply.replace('"u":','"base":1,"u":');
+      if(n===1 && id==='sample-12')return '{';
+      return reply;
+    });
+  await expect(run(input)).rejects.toThrow('Offline');
+  offline=false;
+  const result=await run(input);
+  expect(result.generatedSheets['Scenario Audit'].slice(1).map(row=>JSON.parse(row[1]).context.id))
+    .toEqual(input.operationalContexts.map(c=>c.id));
+  expect([...calls.values()].reduce((a,b)=>a+b,0)).toBe(40);
+  expect(Math.max(...calls.values())).toBe(2);
+},30000);
+
+test('release review keeps arbitrary catalog values out of errors',()=>{
+  const draft=fullDraft();
+  draft.controlActions[0].NP.findings[0].hazardIds=['SyntheticPrivateLabel'];
+  const parse=()=>require('./scenarioStpaRecords').parseScenarioRecords(JSON.stringify(draft),new Set([2]),6);
+  expect(parse).toThrow('undeclared H ID');
+  expect(parse).not.toThrow(/SyntheticPrivateLabel/);
+});
+
+test.each([1,24])('release review replays identical malformed findings across %i source rows',async count=>{
+  const input={...automaticInput('synthetic-shape-'+count),...largeInventory(count,'synthetic-shape-'+count)};
+  const draft=compactDraft();
+  draft.controlActions[1].ORDER.findings[0].base=1;
+  const bad=JSON.stringify(draft);
+  fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan()))
+    .mockResolvedValueOnce(bad).mockResolvedValue(JSON.stringify(compactDraft()));
+  const saved=await run(input);
+  expect(fetchLLMResponse.mock.calls[2][0]).toContain('Never emit base');
+  expect(saved.generatedSheets['Guide Phrase Decisions']).toHaveLength(57);
+});
+
+test('release review excludes partial literals from the baseline schema',async()=>{
+  const input={...automaticInput('synthetic-exclusive-base'),crossScenarioReuse:true};
+  fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan()))
+    .mockResolvedValue(JSON.stringify(compactDraft()));
+  await run(input);
+  const prompt=fetchLLMResponse.mock.calls.find(([body])=>body.includes('baseline='))[0];
+  const line=prompt.split('\n').at(-2);
+  const schema=JSON.parse(line.slice(line.indexOf('{"type":"object"')));
+  const finding=schema.$defs.finding;
+  const valid=new (require('ajv'))().compile(finding);
+  const common={c:'Mode',p:'Cause',v:'Verify',s:[2],h:[1],g:finding.properties.g.enum[0],
+    b:'Reason',t:finding.properties.t.enum[0]};
+  const fields={u:'Action',d:'Constraint',a:'Allocation'};
+  expect(valid({...common,...fields})).toBe(true);
+  expect(valid({...common,base:1})).toBe(true);
+  for(const key of Object.keys(fields))expect(valid({...common,base:1,[key]:fields[key]})).toBe(false);
+});
+
+test('release review accepts validated baseline checkpoints generated before mutually exclusive fields',async()=>{
+  const input={...automaticInput('synthetic-old-wire'),crossScenarioReuse:true};
+  const valid=JSON.stringify(compactDraft());
+  const hash=text=>require('hash.js').sha256().update(text).digest('hex');
+  fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan()))
+    .mockResolvedValueOnce(valid).mockResolvedValueOnce(JSON.stringify(referenceDraft())).mockRejectedValue(Error('Offline'));
+  await expect(run(input)).rejects.toThrow('Offline');
+  const prompt=fetchLLMResponse.mock.calls[2][0];
+  const lines=prompt.split('\n');
+  const line=lines.at(-2);
+  const start=line.indexOf('{"type":"object"');
+  const wire=JSON.parse(line.slice(start));
+  delete wire.$defs.finding.oneOf[1].not;
+  lines[lines.length-2]=line.slice(0,start)+JSON.stringify(wire);
+  const oldHash=hash(lines.join('\n'));
+  expect(oldHash).not.toBe(hash(prompt));
+  const db=await require('idb').openDB('xhandle-scenario-resume',1);
+  let replaced=false;
+  try {
+    for(const key of await db.getAllKeys('parts')) {
+      const saved=await db.get('parts',key);
+      if(saved.value?.selection?.promptHash!==hash(prompt))continue;
+      saved.value.selection.promptHash=oldHash;
+      await db.put('parts',saved,key);
+      replaced=true;
+    }
+  } finally {db.close();}
+  expect(replaced).toBe(true);
+  fetchLLMResponse.mockReset().mockResolvedValue(valid);
+  const result=await run(input);
+  const second=JSON.parse(result.generatedSheets['Scenario Audit'][2][1]);
+  expect(second.local).toBe(true);
+  expect(second.selection.baselineReuse.sources).toEqual([[1,'OS-01',1]]);
+  expect(fetchLLMResponse).toHaveBeenCalledTimes(2);
+  // An unchanged incremental run after recovery must also reuse the old wire entry.
+  fetchLLMResponse.mockClear();
+  const repeated=await run({...input,incremental:true,previousRun:result});
+  expect(fetchLLMResponse).not.toHaveBeenCalled();
+  expect(JSON.parse(repeated.generatedSheets['Scenario Audit'][2][1]).selection.baselineReuse.sources)
+    .toEqual([[1,'OS-01',1]]);
+  // A different prior prompt must still invalidate that part alone.
+  const priorRow=result.generatedSheets['Scenario Audit'][2];
+  second.selection.promptHash=hash('different synthetic prompt');
+  priorRow[1]=JSON.stringify(second);
+  await run({...input,incremental:true,previousRun:result});
+  expect(fetchLLMResponse).toHaveBeenCalledTimes(1);
+});
+
+test('a tight evidence budget restores the full older prompt before selecting details',async()=>{
+  const input={...automaticInput('synthetic-tight-baseline'),crossScenarioReuse:true};
+  for(const row of input.cbaRows)row.controlActionDetails='Synthetic status data. '.repeat(1200);
+  const baselines=require('./scenarioStpaBaseline');
+  const offer=baselines.baselineFor;
+  const old=jest.spyOn(baselines,'baselineFor').mockImplementation((...args)=>{
+    const result=offer(...args);
+    return result && {...result,legacySchema:true};
+  });
+  // Model a dense evidence directory with one entry per 64 bytes of spare room.
+  const detail=jest.spyOn(require('./semanticStpa'),'focusDetail').mockImplementation((_routes,_visible,room)=>{
+    const entries=Math.floor((room-64)/64);
+    return {ids:[entries],prefix:'scenarioEvidenceByRelationshipId='+JSON.stringify('x'.repeat(64*entries))+'\n'};
+  });
+  const valid=JSON.stringify(compactDraft());
+  try {
+    fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan()))
+      .mockResolvedValueOnce(valid).mockResolvedValueOnce(JSON.stringify(referenceDraft())).mockRejectedValue(Error('Offline'));
+    await expect(run(input)).rejects.toThrow('Offline');
+    expect(fetchLLMResponse.mock.calls[2][0]).toContain('scenarioEvidenceByRelationshipId=');
+    old.mockRestore();
+    fetchLLMResponse.mockReset().mockResolvedValue(valid);
+    const result=await run(input);
+    const second=JSON.parse(result.generatedSheets['Scenario Audit'][2][1]);
+    expect(second.local).toBe(true);
+    expect(second.selection.baselineReuse.sources).toEqual([[1,'OS-01',1]]);
+    expect(fetchLLMResponse).toHaveBeenCalledTimes(2);
+    fetchLLMResponse.mockClear();
+    await run({...input,incremental:true,previousRun:result});
+    expect(fetchLLMResponse).not.toHaveBeenCalled();
+  } finally {old.mockRestore();detail.mockRestore();}
+});
+
+describe('nested finding recovery',()=>{
+  const {parseScenarioRecords}=require('./scenarioStpaRecords');
+  const {validationFeedback}=require('./scenarioStpaRepair');
+  function failure(draft) {
+    try { parseScenarioRecords(JSON.stringify(draft),new Set([2]),6,true,true); }
+    catch(error){return error;}
+    throw Error('Unexpectedly accepted invalid finding');
+  }
+  function shortDraft(){
+    const draft=compactDraft();
+    const action=draft.controlActions[0];
+    action.SHORT={a:true,r:'Duration affects delivery',f:[{...action.NP.findings[0],u:'Display ended prematurely'}]};
+    return draft;
+  }
+  test.each([undefined,null,17,'17',[],[0],[-1],[17,1.2],[17,'17'],[99]].map(value=>[value]))(
+    'rejects invalid SHORT hazard numbers %j with specific feedback',value=>{
+      const draft=shortDraft();
+      draft.controlActions[0].SHORT.f[0].h=value;
+      const error=failure(draft);
+      expect(error.message).toContain('analysis.controlActions[0].SHORT.findings[0].hazardNumbers');
+      expect(validationFeedback(error)).toBe('invalid finding hazards');
+    });
+  test.each(keys)('routes nested fields for a later %s finding and preserves citation handling',key=>{
+    const draft=compactDraft(),action=draft.controlActions[1];
+    const f={...action.NP.findings[0]};
+    action[key]={applicable:true,rationale:'Synthetic check',findings:[{...f},f]};
+    f.verificationType='Invalid option';
+    expect(validationFeedback(failure(draft))).toBe('invalid finding');
+    f.verificationType='Characterization';
+    f.sourceRowIds=[2,'bad'];
+    expect(validationFeedback(failure(draft))).toBe('invalid evidence');
+    f.sourceRowIds=[2];
+    delete f.h;
+    f.hazardNumbers=[17,'bad'];
+    const error=failure(draft);
+    expect(error.message).toContain(key+'.findings[1].hazardNumbers[1]');
+    expect(validationFeedback(error)).toBe('invalid finding hazards');
+  });
+  test('regenerates SHORT with declared numeric links and never forwards rejected text',async()=>{
+    const draft=shortDraft(),valid=JSON.stringify(draft);
+    draft.controlActions[0].SHORT.f[0].h='Rejected fixture';
+    fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan()))
+      .mockResolvedValueOnce(JSON.stringify(draft)).mockResolvedValue(valid);
+    const result=await run(automaticInput('synthetic-short-retry'));
+    expect(fetchLLMResponse).toHaveBeenCalledTimes(6);
+    const retry=fetchLLMResponse.mock.calls[2][0];
+    expect(retry).toContain('nonempty array of positive integers');
+    expect(retry).not.toMatch(/Rejected fixture|baseline=|"shared":|"base":/);
+    const part=JSON.parse(result.generatedSheets['Scenario Audit'][1][1]);
+    expect(part.analysis.records.find(r=>r.guide==='SHORT').hazardIds).toEqual(['H-17']);
+  });
+  test('exhausted SHORT retry pauses safely and resumes only the failed part',async()=>{
+    const input=automaticInput('synthetic-short-recovery');
+    const draft=shortDraft(),valid=JSON.stringify(draft);
+    delete draft.controlActions[0].SHORT.f[0].h;
+    const bad=JSON.stringify(draft);
+    let checkpoint;
+    fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan()))
+      .mockResolvedValueOnce(valid).mockImplementation(async prompt=>prompt.includes('Midday') ? bad : valid);
+    await expect(run({...input,onScenarioRecovery:value=>{checkpoint=value;}})).rejects.toThrow('hazardNumbers (missing required array)');
+    expect(fetchLLMResponse).toHaveBeenCalledTimes(6);
+    expect(checkpoint.index).toBe(1);
+    expect(checkpoint.pending).toHaveLength(2);
+    expect(await getLatestCodeArchitectureHazardRun({projectId:input.projectId,repoId:input.repoMeta.repoId})).toBeFalsy();
+    fetchLLMResponse.mockReset().mockResolvedValue(valid);
+    const result=await run({...input,scenarioRecovery:{...checkpoint,regenerateLast:true}});
+    expect(fetchLLMResponse).toHaveBeenCalledTimes(1);
+    expect(fetchLLMResponse.mock.calls[0][0]).toContain('nonempty array of positive integers');
+    expect(result.generatedSheets['Scenario Audit']).toHaveLength(5);
+  });
+});
+
+test.each([4,16])('wire instructions agree with finding schema at concurrency %i',async scenarioConcurrency=>{
+  const input={...automaticInput('synthetic-wire-'+scenarioConcurrency),crossScenarioReuse:true,scenarioConcurrency};
+  fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan()))
+    .mockResolvedValue(JSON.stringify(compactDraft()));
+  const result=await run(input);
+  expect(JSON.parse(result.generatedSheets['Scenario Audit'][1][1]).selection.concurrency).toBe(scenarioConcurrency);
+  const prompts=fetchLLMResponse.mock.calls.slice(1).map(([body])=>body);
+  expect(prompts).toHaveLength(4);
+  expect(prompts.some(body=>body.includes('baseline='))).toBe(true);
+  for(const body of prompts) {
+    const line=body.split('\n').at(-2);
+    const wire=JSON.parse(line.slice(line.indexOf('{"type":"object"')));
+    expect(wire.properties.shared).toBeUndefined();
+    expect(wire.$defs.finding.required).toEqual(expect.arrayContaining(['h','s']));
+    expect(body).toContain('h is a nonempty array');
+    expect(body).not.toMatch(/in hazardNumbers|using hazardNumbers|in sourceRowIds|use findings:|matching one-based entry/);
+    expect(body).toContain(body.includes('baseline=')?'Never mix base':'Never emit base');
+  }
+});
+
+test('malformed shared tables get literal recovery',()=>{
+  expect(require('./scenarioStpaRepair').validationFeedback(new Error('Semantic STPA validation failed: invalid shared text')))
+    .toBe('invalid shared reference');
+});
+
+test('literal requests restore old shared and baseline checkpoints without repeating valid calls',async()=>{
+  const requests=require('./scenarioStpaRequests');
+  const original=requests.scenarioRequests;
+  const old=jest.spyOn(requests,'scenarioRequests').mockImplementation(async options=>{
+    const parts=await original(options);
+    return parts.map(job=>({...job,prompt:(scenario,feedback,baseline)=>job.prompt(scenario,feedback,baseline,false)}));
+  });
+  const input={...automaticInput('synthetic-previous-shared'),crossScenarioReuse:true};
+  const draft=compactDraft(),finding=draft.controlActions[0].NP.findings[0];
+  draft.shared=[['d',finding.derivedConstraint]];
+  delete finding.derivedConstraint;
+  finding.d={ref:1};
+  try {
+    fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan()))
+      .mockResolvedValueOnce(JSON.stringify(draft)).mockResolvedValueOnce(JSON.stringify(referenceDraft()))
+      .mockRejectedValue(Error('Offline'));
+    await expect(run(input)).rejects.toThrow('Offline');
+    expect(fetchLLMResponse.mock.calls[1][0]).toContain('matching one-based entry');
+  } finally {old.mockRestore();}
+  fetchLLMResponse.mockReset().mockResolvedValue(JSON.stringify(compactDraft()));
+  const result=await run(input);
+  expect(fetchLLMResponse).toHaveBeenCalledTimes(2);
+  const parts=result.generatedSheets['Scenario Audit'].slice(1).map(row=>JSON.parse(row[1]));
+  expect(parts.map(part=>part.local)).toEqual([true,true,false,false]);
+  expect(parts[1].selection.baselineReuse.sources).toEqual([[1,'OS-01',1]]);
+  expect(fetchLLMResponse.mock.calls[0][0]).not.toContain('matching one-based entry');
+});
+
+test('healthy automatic recovery preserves normal request count and concurrency',async()=>{
+  const plan=JSON.stringify(candidatePlan()),text=JSON.stringify(compactDraft());
+  const times=[];
+  for(let i=0;i<(process.env.STPA_TIMING ? 24 : 1);i++) {
+    const input={...automaticInput('synthetic-healthy-'+i),scenarioConcurrency:16,crossScenarioReuse:true,confirmScenarioContinuation:jest.fn()};
+    fetchLLMResponse.mockReset().mockResolvedValueOnce(plan).mockResolvedValue(text);
+    const start=performance.now();
+    const result=await run(input);
+    times.push(performance.now()-start);
+    expect(fetchLLMResponse).toHaveBeenCalledTimes(5);
+    expect(input.confirmScenarioContinuation).not.toHaveBeenCalled();
+    expect(JSON.parse(result.generatedSheets['Scenario Audit'][1][1]).selection.concurrency).toBe(16);
+  }
+  if(process.env.STPA_TIMING) console.log('Healthy timings',JSON.stringify(times));
+});
+
+describe('bounded automatic escalation',()=>{
+  test('an invalid parallel response and failed correction split only the rejected evidence',async()=>{
+    const input={...automaticInput('synthetic-validation-subdivision'),confirmScenarioContinuation:jest.fn(()=>false)};
+    fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan())).mockImplementation(prompt=>{
+      const data=JSON.parse(prompt.split('\n').at(-1));
+      if(data.context.scenario==='Midday' && !data.subpart) return '{}';
+      return completePart(prompt);
+    });
+    const result=await run(input);
+    const parts=result.generatedSheets['Scenario Audit'].slice(1).map(row=>JSON.parse(row[1]));
+    expect(parts.map(r=>r.context.scenario)).toEqual(['Morning','Midday','Midday','Evening','Overnight']);
+    expect(parts.slice(1,3).flatMap(r=>r.selection.ids).sort()).toEqual([2,3,4,5,6,7,8]);
+    expect(fetchLLMResponse).toHaveBeenCalledTimes(8);
+    expect(input.confirmScenarioContinuation).not.toHaveBeenCalled();
+  });
+  test('repeated invalid single-row responses escalate to validated guide sections',async()=>{
+    const input=pagedInput('synthetic-validation-sections');
+    fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan()))
+      .mockResolvedValueOnce('{').mockResolvedValueOnce('{}').mockImplementation(respondSection);
+    const result=await run(input);
+    expect(JSON.parse(result.generatedSheets['Scenario Audit'][1][1]).selection.sections).toHaveLength(9);
+    expect(input.confirmScenarioContinuation).toHaveBeenCalledTimes(2);
+  });
+  test('a provider timeout is retried inside the existing allowance',async()=>{
+    const input=automaticInput('synthetic-timeout-retry');
+    fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan()))
+      .mockRejectedValueOnce(Object.assign(Error('Timed out'),{name:'TimeoutError'})).mockImplementation(completePart);
+    const result=await run(input);
+    expect(fetchLLMResponse).toHaveBeenCalledTimes(6);
+    expect(JSON.parse(result.generatedSheets['Scenario Audit'][1][1]).selection.transportRetries).toBe(1);
+  });
+  test.each([401,403,429])('HTTP %i stops without another call',async status=>{
+    fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan()))
+      .mockRejectedValue(Object.assign(Error('Rejected'),{status}));
+    await expect(run(pagedInput('synthetic-stop-'+status))).rejects.toThrow('Rejected');
+    expect(fetchLLMResponse).toHaveBeenCalledTimes(2);
+  });
+  test('persistent planning outage uses one shared retry and stops',async()=>{
+    fetchLLMResponse.mockReset().mockRejectedValue(Object.assign(Error('Unavailable'),{status:503}));
+    await expect(run(automaticInput('synthetic-plan-outage'))).rejects.toThrow('Unavailable');
+    expect(fetchLLMResponse).toHaveBeenCalledTimes(2);
+  });
+});
+
+test('validation recovery releases the worker pool for subsequent independent scenarios',async()=>{
+  const input={...automaticInput('synthetic-worker-recovery'),scenarioConcurrency:4,confirmScenarioContinuation:jest.fn(),
+    operationalContexts:Array.from({length:15},(_,i)=>({id:'a'+i,scenario:'Mode '+i,mode:'Reporting'}))};
+  let active=0,peak=0;
+  fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan())).mockImplementation(async prompt=>{
+    const data=JSON.parse(prompt.split('\n').at(-1));
+    if(data.context.scenario==='Mode 1' && !data.subpart) return '{';
+    if(Number(data.context.scenario.split(' ')[1])>=9) {
+      peak=Math.max(peak,++active);
+      await new Promise(resolve=>setTimeout(resolve,12));
+      active--;
+    }
+    return completePart(prompt);
+  });
+  await run(input);
+  expect(peak).toBeGreaterThan(1);
+});
+
+test('malformed guide page is retried independently without resending completed sections',async()=>{
+  const input=pagedInput('synthetic-guide-json');
+  fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan())).mockImplementationOnce(truncatePart)
+    .mockImplementationOnce(respondSection).mockResolvedValueOnce('{').mockImplementation(respondSection);
+  const result=await run(input);
+  expect(fetchLLMResponse).toHaveBeenCalledTimes(12);
+  const sections=JSON.parse(result.generatedSheets['Scenario Audit'][1][1]).selection.sections;
+  expect(sections).toHaveLength(9);
+  expect(sections[1].retried).toBe(true);
+});
+
+test('stop interrupts automatic provider backoff before another call',async()=>{
+  const controller=new AbortController();
+  const input=automaticInput('synthetic-stop-retry');
+  fetchLLMResponse.mockReset().mockRejectedValue(Object.assign(Error('Disconnected'),{name:'NetworkError'}));
+  await expect(run({...input,signal:controller.signal,setProgress:progress=>{
+    if(progress.message.includes('Temporary provider failure'))controller.abort();
+  }})).rejects.toHaveProperty('name','AbortError');
+  expect(fetchLLMResponse).toHaveBeenCalledTimes(1);
+});
+
+test('a model context limit never publishes a partial reply and resumes both smaller parts',async()=>{
+  const input={...automaticInput('synthetic-context-limit'),confirmScenarioContinuation:jest.fn()};
+  input.operationalContexts=input.operationalContexts.slice(0,1);
+  fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan()))
+    .mockImplementationOnce(async(prompt,b,c,d,options)=>{
+      options.onResponseMetadata({finishReason:'model_context_window_exceeded'});
+      return completePart(prompt);
+    }).mockImplementationOnce(completePart).mockRejectedValueOnce(Error('Stopped'));
+  await expect(run(input)).rejects.toThrow('Stopped');
+  fetchLLMResponse.mockReset().mockImplementation(completePart);
+  const result=await run(input);
+  expect(fetchLLMResponse).toHaveBeenCalledTimes(1);
+  const parts=result.generatedSheets['Scenario Audit'].slice(1).map(row=>JSON.parse(row[1]));
+  expect(parts.map(p=>p.local)).toEqual([true,false]);
+  expect(parts.flatMap(p=>p.selection.ids).sort()).toEqual([2,3,4,5,6,7,8]);
+});
+
+test('two invalid siblings retain their validation failures when the first split shifts later jobs',async()=>{
+  const input={...automaticInput('synthetic-sibling-recovery'),scenarioConcurrency:4,confirmScenarioContinuation:jest.fn(()=>false)};
+  fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan())).mockImplementation(prompt=>{
+    const data=JSON.parse(prompt.split('\n').at(-1));
+    if(['Midday','Evening'].includes(data.context.scenario) && !data.subpart)return '{}';
+    return completePart(prompt);
+  });
+  const result=await run(input);
+  const parts=result.generatedSheets['Scenario Audit'].slice(1).map(row=>JSON.parse(row[1]));
+  expect(parts.map(r=>r.context.scenario)).toEqual(['Morning','Midday','Midday','Evening','Evening','Overnight']);
+  for(const start of [1,3])expect(parts.slice(start,start+2).flatMap(r=>r.selection.ids).sort()).toEqual([2,3,4,5,6,7,8]);
+  expect(input.confirmScenarioContinuation).not.toHaveBeenCalled();
 });

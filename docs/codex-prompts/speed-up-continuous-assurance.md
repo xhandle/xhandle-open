@@ -1,0 +1,5 @@
+# Speed up automatic Continuous Assurance
+
+Implement the performance recommendations in docs/continuous-assurance-architecture-review.md. Follow AGENTS.md. Eliminate repeated candidate searches, keep every unfinished dependency as a blocker, reduce repeated evidence reads and avoid retaining whole serialized contexts. Bound speculative work by measured memory headroom. Keep the conservative fallback, shared provider throttling and resumable checkpoints. Revalidate context before reuse. Serialize publication, preserve manual review and keep the baseline pinned until validation succeeds. Show progress separately for speculative and merged work. Fetch downstream approvals by page.
+
+Test with synthetic sparse and high-fanout evidence, cycles, cancellation, pressure, recovery and stale context. Benchmark the actual scheduler against the previous implementation and report measured limits. Preserve unrelated edits. Do not run paid analysis, touch live profiles, restart previews, push or release.

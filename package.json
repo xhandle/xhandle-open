@@ -100,6 +100,8 @@
     "zustand": "^5.0.8"
   },
   "scripts": {
+    "prestart": "node scripts/prepare-hazard-model.cjs",
+    "prebuild": "node scripts/prepare-hazard-model.cjs",
     "start": "react-scripts start",
     "build": "react-scripts build",
     "test": "react-scripts test",
@@ -137,6 +139,7 @@
     "fake-indexeddb": "^6.2.5",
     "http-proxy-middleware": "^3.0.5",
     "node-polyfill-webpack-plugin": "^2.0.1",
+    "onnxruntime-web": "1.20.1",
     "postcss": "^8.5.1",
     "react-app-rewired": "^2.2.1",
     "react-scripts": "^5.0.1",

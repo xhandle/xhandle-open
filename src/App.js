@@ -8005,10 +8005,10 @@ useEffect(() => {
         repoMeta:{...codeSourceProvenance(source),owner:source.owner,repo:source.repo,repoName:source.repoName,repoUrl:source.repoUrl,repoPath:source.repoPath,branch:source.branch,commitSha:source.commitSha,analysisContext:source.analysisContext,repoId:source.repoId || normalizeRepoIdentity(source),operationalContext:stored.operationalContext || source.operationalContext || '',contextSources:stored.contextSources || source.contextSources || null},
         error:data.error || (stored.functionalProcessingError?'Complete Functional processing for this source before project analysis.':'')};
     },
-    loadSource: async(project,source,signal,{selectedKeys}={})=>{
+    loadSource: async(project,source,signal,{selectedKeys,onRows}={})=>{
       const key=codeArchitectureRowsKey(project.id,source.id);
       const localKeys=selectedKeys===undefined?undefined:new Set([...selectedKeys].flatMap(value=>{const [owner,key]=JSON.parse(value);return owner===source.id?[key]:[];}));
-      const data=await readCodeArchitectureRowsForRepo(project,source,key,{signal,hazardScope:{selectedKeys:localKeys}});
+      const data=await readCodeArchitectureRowsForRepo(project,source,key,{signal,hazardScope:{selectedKeys:localKeys,onRows}});
       const stored=JSON.parse(localStorage.getItem(codeArchitectureMetaKey(project.id,source.id)) || '{}') || {};
       return {...data,id:source.id,label:source.repoName || source.name || source.repoId || source.id,
         repoMeta:{...codeSourceProvenance(source),owner:source.owner,repo:source.repo,repoName:source.repoName,repoUrl:source.repoUrl,repoPath:source.repoPath,branch:source.branch,commitSha:source.commitSha,analysisContext:source.analysisContext,repoId:source.repoId || normalizeRepoIdentity(source),operationalContext:stored.operationalContext || source.operationalContext || '',contextSources:stored.contextSources || source.contextSources || null},
@@ -14838,7 +14838,7 @@ Rules:
         confirmScenarioReuse: isCurrentRun,
         confirmScenarioRequests: isCurrentRun,
         confirmScenarioContinuation: ({calls}) => isCurrentRun() && window.confirm(
-          `The model reached its response limit. Continue STPA in smaller sections with up to ${calls} additional model requests? These may incur additional charges. Cancel stops this run without saving an incomplete draft.`
+          `STPA needs more requests to recover incomplete or invalid output. Continue in smaller sections with up to ${calls} additional model requests? These may incur additional charges. Cancel stops this run without saving an incomplete draft.`
         ) && isCurrentRun(),
         onScenarioRecovery: value => { scenarioRecovery = value; },
         cbaRows: projectScopedHazardRows,

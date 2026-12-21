@@ -38,3 +38,42 @@ test('dependency chains and cycles cannot be prefetched out of order',()=>{
   expect(independentLookahead('caller',['caller','middle','leaf','independent'],dependencies)).toBe('independent');
   expect(independentLookahead('independent',['cycle1','cycle2','independent'],dependencies)).toBeUndefined();
 });
+
+test('two slots drain independently, respect falling capacity and reject stale job keys',async()=>{
+  let limit=2;
+  const started=deferred();
+  const analyze=jest.fn(async({change})=>{if(analyze.mock.calls.length===2)started.resolve();return change.kind;});
+  const pool=createAnalysisLookahead({limit:()=>limit,prepare:async()=>({}),analyze});
+  pool.start(args('one'));pool.start(args('two'));pool.start(args('three'));
+  expect(pool.progress.pending).toBe(2);
+  await started.promise;
+  limit=0;
+  expect(await pool.consume(args('two'))).toBe('added');
+  pool.start(args('three'));
+  const changed=args('one');changed.change.kind='modified';
+  expect(await pool.consume(changed)).toBe('modified');
+  expect(pool.progress).toEqual({started:2,pending:0,reused:1,discarded:1});
+  await pool.close();
+});
+
+test('deep chains are iterative and noneligible pending dependencies block a candidate',()=>{
+  const deps=new Map(Array.from({length:12000},(_,i)=>[i,new Set([i+1])]));
+  const {independentCandidates}=require('./analysisLookahead');
+  expect([...independentCandidates('now',[0,12000,'free'],deps,[0,'free'])]).toEqual(['free']);
+  expect(independentLookahead(0,[0,12000,'free'],deps)).toBe('free');
+});
+
+test.each([0,1])('recheck a reduced limit of %i after preparing evidence and retain foreground fallback',async limit=>{
+  let capacity=2;
+  const gate=deferred(),analyze=jest.fn(async({change})=>change.path);
+  const pool=createAnalysisLookahead({limit:()=>capacity,prepare:async()=>{await gate.promise;return {};},analyze});
+  pool.start(args('one'));pool.start(args('two'));
+  capacity=limit;gate.resolve();
+  await new Promise(resolve=>setTimeout(resolve,0));
+  expect(analyze).toHaveBeenCalledTimes(limit);
+  expect(pool.progress.pending).toBe(limit);
+  expect(await pool.consume(args('one'))).toBe('one');
+  expect(await pool.consume(args('two'))).toBe('two');
+  expect(analyze).toHaveBeenCalledTimes(2);
+  await pool.close();
+});

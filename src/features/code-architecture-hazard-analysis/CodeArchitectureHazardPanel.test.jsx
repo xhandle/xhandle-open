@@ -374,6 +374,9 @@ describe('Scenario-first source inventory', () => {
     const {host,root}=renderPanel({method:'STPA-Scenario',latestRun,onRunAnalysis});
     const select=label=>act(()=>[...host.querySelectorAll('button')].find(b=>b.textContent===label).click());
     try {
+      expect(host.textContent).toContain('Summary');
+      select('Coverage');
+      expect(host.textContent).toContain('Source citation coverage · 3.8%');
       const rows=()=>host.querySelectorAll('[aria-label="Source line item results"] tbody tr');
       expect(rows()).toHaveLength(81);
       expect([...rows()].slice(0,4).map(tr=>tr.cells[1].textContent)).toEqual(['SD-001','SD-002','UCA-003','SD-004']);
@@ -384,10 +387,10 @@ describe('Scenario-first source inventory', () => {
       const status=host.querySelector('[aria-label="Line item status"]');
       act(()=>{status.value='Unassessed';status.dispatchEvent(new Event('change',{bubbles:true}));});
       expect(rows()).toHaveLength(77);
-      select('Findings (4)');
+      select('Detailed Findings (4)');
       expect(rows()).toHaveLength(0);
       expect(host.textContent).toContain('Summary');
-      select('All line items');
+      select('Coverage');
       expect(rows()).toHaveLength(81);
       expect(onRunAnalysis).not.toHaveBeenCalled();
     } finally {act(()=>root.unmount());host.remove();}
@@ -444,7 +447,7 @@ describe('Scenario-first source inventory', () => {
       latestRun:{...latestRun,pipelineVersion:'scenario-stpa-v4',generatedSheets:undefined},
       tablePage:{unfilteredTotal:4,controls:<span>Finding search</span>,rows:[]}});
     try {
-      await act(async()=>{await Promise.resolve();});
+      await act(async()=>[...host.querySelectorAll('button')].find(b=>b.textContent==='Coverage').click());
       expect(resolve).toHaveBeenCalled();
       expect(host.textContent).toContain('80 eligible line items');
       expect(host.textContent).not.toContain('Finding search');
@@ -529,6 +532,7 @@ it('shows all seven saved guide decisions for the selected scenario, including e
     Summary:[['Operational Context ID','UCA / SD ID','Source Records (Header = 1)'],['a','SD-001','2']]}};
   const {host,root}=renderPanel({method:'STPA-Scenario',latestRun,selectedOperationalContextId:'a'});
   try {
+    act(()=>[...host.querySelectorAll('button')].find(b=>b.textContent==='Coverage').click());
     const summary=[...host.querySelectorAll('summary')].find(el=>el.textContent.includes('Guide phrase decisions'));
     expect(summary.textContent).toContain('(7)');
     await act(async()=>{summary.click();await new Promise(resolve=>setTimeout(resolve,10));});
@@ -591,4 +595,40 @@ it('keeps saved results visible with a compact working mark during architecture 
     expect(host.querySelectorAll('.xhandle-working-mark img')).toHaveLength(1);
     expect(host.textContent).not.toContain('No current Functional model');
   } finally {act(()=>root.unmount());host.remove();}
+});
+
+it('shows measured architecture loading separately from analysis progress',()=>{
+  const {host,root}=renderPanel({hazardScope:{loading:true,loadingPercent:42,loadingMessage:'Architecture rows loaded · 42%'}});
+  try {
+    expect(host.textContent).toContain('42%');
+    expect(host.querySelector('progress[aria-label="Architecture rows loaded"]').value).toBe(42);
+  } finally {act(()=>root.unmount());host.remove();}
+});
+
+it('opens grouped scenario results first and honors direct finding links including row zero',()=>{
+  const latestRun={id:'example',hazardMethod:'STPA-Scenario',pipelineVersion:'scenario-stpa-v6',generatedSheets:{
+    Summary:[['Scenario ID','UCA / SD ID','Hazard'],['OS-01','SD-01','H-01 Missing signal']]
+  }};
+  const {host,root}=renderPanel({latestRun});
+  const tabs=()=>[...host.querySelectorAll('[aria-label="Scenario results view"] button')];
+  const selected=()=>tabs().filter(b=>b.getAttribute('aria-pressed')==='true').map(b=>b.textContent);
+  try{
+    expect(tabs().map(b=>b.textContent)).toEqual(['Hazard Groups','Detailed Findings (1)','Coverage']);
+    expect(selected()).toEqual(['Hazard Groups']);
+    act(()=>root.render(<CodeArchitectureHazardPanel latestRun={latestRun} highlightedRowIndex={0}/>));
+    expect(selected()).toEqual(['Detailed Findings (1)']);
+    expect(host.textContent).toContain('Summary');
+  }finally{act(()=>root.unmount());host.remove();}
+});
+
+it('shows recovery notices on the default tab without showing detailed findings search',()=>{
+  const latestRun={id:'saved',hazardMethod:'STPA-Scenario',pipelineVersion:'scenario-stpa-v6',generatedSheets:{
+    Summary:[['Scenario ID','UCA / SD ID','Hazard'],['OS-01','SD-01','H-01 Missing signal']]
+  }};
+  const tablePage={unfilteredTotal:1,otherViewControls:<span>Inspect validated partial results</span>,controls:<span>Detailed search</span>};
+  const {host,root}=renderPanel({latestRun,tablePage});
+  try{
+    expect(host.textContent).toContain('Inspect validated partial results');
+    expect(host.textContent).not.toContain('Detailed search');
+  }finally{act(()=>root.unmount());host.remove();}
 });

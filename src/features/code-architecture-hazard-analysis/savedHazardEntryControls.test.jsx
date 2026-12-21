@@ -71,35 +71,38 @@ it('recomputes freshness for same-run context changes without replacing normaliz
  expect(host.querySelector('table')).toBe(table);
  expect(host.textContent).not.toContain('Architecture, operational context or organization guidance changed');
 });
-it('keeps cancellation available when preparation fails',()=>{
+it('keeps cancellation available and defers unreadable saved rows until the run ends',()=>{
  const run=makeRun('broken');
  run.generatedSheets.Summary[1][0]={toString(){throw new Error('Unreadable saved row');}};
  const cancel=jest.fn();
  render({latestRun:run,isRunning:true,onCancelAnalysis:cancel});settle();
- expect(host.textContent).toContain('Unreadable saved row');
+ expectActiveAnalysisOnly();
+ expect(host.textContent).not.toContain('Unreadable saved row');
  act(()=>[...host.querySelectorAll('button')].find(b=>b.textContent==='Stop analysis').click());
  expect(cancel).toHaveBeenCalledTimes(1);
+ render({latestRun:run});settle();
+ expect(host.textContent).toContain('Unreadable saved row');
 });
 it('does not restart preparation or remove the mounted table for a partial result update',()=>{
  let run=makeRun('mounted-stream');
- render({latestRun:run,isRunning:true});settle();
+ render({latestRun:run});settle();
  const table=host.querySelector('table');
  expect(table).not.toBeNull();
  run={...run,generatedSheets:{Summary:run.generatedSheets.Summary.slice(0,-1)}};
- render({latestRun:run,isRunning:true});
+ render({latestRun:run});
  expect(host.querySelector('table')).toBe(table);
- expectActiveAnalysisOnly();
+ expect(host.querySelector('[role="progressbar"]')).toBeNull();
  expect(host.textContent).toContain('601 of 601');
 });
 
 it('preserves an already mounted table when streaming results cross the preparation threshold',()=>{
  const full=makeRun('threshold');
  const small={...full,generatedSheets:{Summary:full.generatedSheets.Summary.slice(0,401)}};
- render({latestRun:small,isRunning:true});settle();
+ render({latestRun:small});settle();
  act(()=>[...host.querySelectorAll('button')].find(b=>b.textContent.includes('Collapse all groups')).click());
  const table=host.querySelector('table');
  expect(host.querySelectorAll('tr[id^="cba-hazard-row-"]')).toHaveLength(0);
- render({latestRun:full,isRunning:true});
+ render({latestRun:full});
  expect(host.querySelector('table')).toBe(table);
  settle();
  expect(host.querySelectorAll('tr[id^="cba-hazard-row-"]')).toHaveLength(0);
@@ -107,19 +110,19 @@ it('preserves an already mounted table when streaming results cross the preparat
 it('keeps same-run threshold updates mounted but prepares a different large run',()=>{
  const full=makeRun('threshold-repeat');
  const small={...full,generatedSheets:{Summary:full.generatedSheets.Summary.slice(0,501)}};
- render({latestRun:small,isRunning:true});settle();
+ render({latestRun:small});settle();
  const table=host.querySelector('table');
  expect(table).not.toBeNull();
  for(const run of [full, {...full}, small, full]) {
-  render({latestRun:run,isRunning:true});
+  render({latestRun:run});
   expect(host.querySelector('table')).toBe(table);
-  expectActiveAnalysisOnly();
+  expect(host.querySelector('[role="progressbar"]')).toBeNull();
  }
  const other=makeRun('other-large');
  other.projectId='other-project';
- render({latestRun:other,isRunning:true});
+ render({latestRun:other});
  expect(host.querySelector('table')).toBeNull();
- expectActiveAnalysisOnly();
+ expect(host.querySelector('[role="progressbar"]')).not.toBeNull();
  settle();
  expect(host.querySelector('table')).not.toBe(table);
  expect(host.querySelector('[data-window-key="row:other-large-0"]')).not.toBeNull();

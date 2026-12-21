@@ -5,7 +5,7 @@ import {indexSavedEndpoints, endpointKey} from './savedEndpointIdentity';
 import {assessScopedFileImpact} from './scopedFileImpact';
 import {assertManualReviewOrder,assertCommitFile} from './manualReviewQueue';
 import {openCbaIndexedDB, readLatestArchitectureCheckpoint, recoverArchitecturePublication, readPublishedArchitectureState, XHANDLE_IDB_CBA_STORE as STORE} from '../code-architecture-assurance/codeArchitectureStorage';
-import {iterateRecordArray, iterateRecordFields, iterateRecordDescriptorBatches, readRecordFieldsBatch, putRawRecord, rawRecord, stageArrayBatches, stageRecord, hydrateRecord,transactionDone} from '../code-architecture-storage/chunkedRecord';
+import {isChunkedRecord, iterateRecordArray, iterateRecordFields, iterateRecordDescriptorBatches, readRecordFieldsBatch, putRawRecord, rawRecord, stageArrayBatches, stageRecord, hydrateRecord,transactionDone} from '../code-architecture-storage/chunkedRecord';
 import {completeSupportedRelationships, pythonRelationshipInventory, comparisonId} from '../code-architecture-context/codeRelationshipEvidence';
 import {decompositionRowsAllowed} from '../code-architecture-context/functionalDecompositionScope';
 import {digestText,readGitHubSnapshotFile} from '../code-architecture-context/codeSourceAcquisition';
@@ -43,13 +43,36 @@ export async function fileReviewStatuses(scope,observation,rows,signal) {
 export const supportsScopedFile = path => /\.(?:mjs|cjs|js|jsx|ts|tsx|py|c|cc|cp|cpp|cxx|h|hpp|hxx|hh|ipp|inl|tpp)$/i.test(path);
 const identityOf = row => row.canonicalRelationshipId || JSON.stringify([row.fromFile,row.from,row.toFile,row.to,row.action]);
 
-export async function scopedProviderContext({scope,repo,change,signal,baseRows}) {
+// Row roots are content addressed. Cache only endpoints for this update,
+// never row positions, mutable inline values or approved assessments.
+async function matchingDescriptors(db,descriptors,change,signal,endpoints,batchRoots){
+  const missing=descriptors.filter(item=>isChunkedRecord(item) && !endpoints?.has(item.root));
+  const pairs=missing.length ? await readRecordFieldsBatch(db,STORE,missing,['fromFile','toFile'],{signal,batchRoots}) : [];
+  const loaded=new Map(missing.map((item,i)=>[item.root,pairs[i]]));
+  const matches=path=>path && (path===change.path || path===change.previousPath);
+  const selected=descriptors.filter(item=>{
+    const pair=isChunkedRecord(item) ? endpoints?.get(item.root) || loaded.get(item.root) : item;
+    return matches(pair?.fromFile) || matches(pair?.toFile);
+  });
+  if(endpoints){
+    for(const [i,item] of missing.entries()){
+      if(endpoints.size>=32768)break;
+      endpoints.set(item.root,pairs[i]);
+    }
+  }
+  return selected;
+}
+
+export async function scopedProviderContext({scope,repo,change,signal,baseRows,endpoints}) {
   const db=await openCbaIndexedDB();
   const neighbors=new Set(),explicitAllocations=new Map(),ownedRows=[];
   let approvedAssessment=null;
   try {
-    for await(const descriptors of iterateRecordDescriptorBatches(db,STORE,baseRows,{signal})){
-      const batch=await readRecordFieldsBatch(db,STORE,descriptors,['fromFile','toFile','from','to','action','fromDetails','controlActionDetails','toDetails','fromArchitecture','toArchitecture','lineage'],{signal});
+    for await(const items of iterateRecordDescriptorBatches(db,STORE,baseRows,{signal})){
+      const batchRoots=new Map();
+      const descriptors=await matchingDescriptors(db,items,change,signal,endpoints,batchRoots);
+      if(!descriptors.length)continue;
+      const batch=await readRecordFieldsBatch(db,STORE,descriptors,['fromFile','toFile','from','to','action','fromDetails','controlActionDetails','toDetails','fromArchitecture','toArchitecture','lineage'],{signal,batchRoots});
       for(const [index,row] of batch.entries()){
         if(row.lineage?.status==='historical'||isExcludedArchitectureRelationship(row))continue;
         if(row.fromFile===change.path)ownedRows.push(await hydrateRecord(db,STORE,descriptors[index],{signal}));
@@ -73,10 +96,10 @@ export async function scopedProviderContext({scope,repo,change,signal,baseRows})
   return {analysisContext,explicitAllocations:[...explicitAllocations],approvedAssessment,ownedRows};
 }
 
-export async function analyzeWithProvider({scope,repo,change,observation,signal,onProgress,baseRows,preparedContext}) {
+export async function analyzeWithProvider({scope,repo,change,observation,signal,onProgress,baseRows,preparedContext,endpoints}) {
   if(isExcludedArchitecturePath(change.path))throw Error('Development-only and generated files are excluded from code-based architecture.');
   const context=repo.analysisContext || {text:'',files:[]};
-  const {analysisContext,explicitAllocations,approvedAssessment,ownedRows}=preparedContext || await scopedProviderContext({scope,repo,change,signal,baseRows});
+  const {analysisContext,explicitAllocations,approvedAssessment,ownedRows}=preparedContext || await scopedProviderContext({scope,repo,change,signal,baseRows,endpoints});
   let functionScope=null;
   const existingContextKey=await digestText(JSON.stringify({analysisContext,explicitAllocations,approvedAssessment}));
   const existingCheckpoint=await readLatestArchitectureCheckpoint(scope+':assurance:analysis:'+JSON.stringify([observation.targetSha,change.path,existingContextKey]));

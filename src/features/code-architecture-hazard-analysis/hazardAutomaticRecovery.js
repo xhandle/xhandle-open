@@ -15,7 +15,7 @@ function waitForRecovery(ms,signal) {
     if(signal?.aborted)abort();
   });
 }
-export function createHazardAutomaticRecovery({signal,onRetry=()=>{},wait=waitForRecovery}={}) {
+export function createHazardAutomaticRecovery({signal,onRetry=()=>{},wait=waitForRecovery,reserveRetry}={}) {
   let used=0;
   const delays=[2000,5000,10000],runLimit=6;
   return async(operation,details)=>{
@@ -28,6 +28,7 @@ export function createHazardAutomaticRecovery({signal,onRetry=()=>{},wait=waitFo
           const exhausted=new Error(`Automatic recovery limit reached. Completed work is retained; use Continue/Retry to resume. ${error.message}`);
           exhausted.name=error.name;exhausted.cause=error;exhausted.code='HAZARD_RECOVERY_EXHAUSTED';throw exhausted;
         }
+        if(reserveRetry && !reserveRetry())throw error;
         used++;
         onRetry({...details,attempt:attempt+1,maxAttempts:delays.length,delayMs:delays[attempt],runRetries:used});
         await wait(delays[attempt],signal);

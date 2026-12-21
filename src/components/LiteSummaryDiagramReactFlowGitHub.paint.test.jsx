@@ -936,6 +936,8 @@ test.each(['node','edge'])('links scenario findings by repository and trace in t
   expect(onRequestHazardDetails).toHaveBeenCalledTimes(1);
   const section=label=>[...host.querySelectorAll('details')].find(d=>d.querySelector('summary')?.textContent.startsWith(label));
   const hazards=section('Associated Hazard Analysis');
+  expect(hazards.open).toBe(true);
+  expect(hazards.textContent).not.toContain(')}');
   expect(hazards.textContent).toContain('2 results');
   expect(hazards.textContent).toContain('OS-02 · SD-02 · Safety — Related · Linked safety issue');
   expect(hazards.textContent).toContain('Legacy issue');
@@ -943,4 +945,108 @@ test.each(['node','edge'])('links scenario findings by repository and trace in t
   expect(section('Mission/Reliability').textContent).toContain('Service interruption');
   act(()=>hazards.querySelector('button').click());
   expect(onOpenHazardRow).toHaveBeenCalledWith(1);
+});
+
+test('paged node hazards open above other sections with no redundant paging controls',async()=>{
+  const request=jest.spyOn(require('../features/code-architecture-hazard-analysis/requestHazardRows'),'default')
+    .mockImplementation(async (_,options)=>{
+      if(options.operation==='diagramSafety')return [];
+      if(options.operation==='query')return {indices:[23]};
+      return {headers:['UCA / SD ID','Hazard'],rows:[['SD-01','Missing update']],rowIndices:[23],total:1,nextOffset:1};
+    });
+  try {
+    const onOpenHazardRow=jest.fn();
+    await mount('detailed',undefined,{reviewMode:true,hazardProps:{hazardRunDescriptor:{id:'synthetic'},onOpenHazardRow}});
+    const target=host.querySelector('[data-testid="rf__node-paint-a"]');
+    document.elementsFromPoint=()=>[target];
+    await act(async()=>target.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true})));
+    const section=[...host.querySelectorAll('details')].find(d=>d.querySelector('summary')?.textContent.startsWith('Associated Hazard Analysis'));
+    expect(section.open).toBe(true);
+    const region=section.closest('section[aria-label="Linked hazard analyses"]');
+    const design=[...host.querySelectorAll('details')].find(d=>d.querySelector('summary')?.textContent.startsWith('System / Subsystem Design'));
+    expect(region.querySelector('[role="status"]').textContent).toContain('1 of 1 associated hazards');
+    expect(region.parentElement).toBe(design.parentElement);
+    expect(region.compareDocumentPosition(design) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(design.textContent).not.toMatch(/associated hazards|Missing update/i);
+    expect(section.textContent).toContain('Missing update');
+    expect(section.parentElement.textContent).not.toContain('Next hazards');
+    act(()=>section.querySelector('button').click());
+    expect(onOpenHazardRow).toHaveBeenCalledWith(23);
+  } finally { request.mockRestore(); }
+});
+
+test.each(['detailed','csu','csc','csci','subsystem'])('linked safety issues reach the %s architecture boxes',async level=>{
+  const modelRows=[{...rows[0],traceId:'command'},rows[1]];
+  const hazardProps={hazardSourceId:'source',hazardSummary:[
+    ['UCA / SD ID','Source Trace IDs','Safety Significance'],
+    ['SD-01','["source","command"]','Safety — Direct'],
+  ]};
+  await mount(level,undefined,{rows:modelRows,hazardProps,expectedEdges:['subsystem','csci'].includes(level)?0:2});
+  for(let i=0;i<30 && !host.querySelector('.react-flow__node-groupBox');i++) {
+    await act(async()=>{await new Promise(resolve=>setTimeout(resolve,10));});
+  }
+  const boxes=[...host.querySelectorAll('.react-flow__node-groupBox')];
+  expect(boxes.length).toBeGreaterThan(0);
+  for(const box of boxes) {
+    const marked=box.querySelector('[title="Contains a function linked to a safety issue"]');
+    expect(marked).toBeTruthy();
+    expect(marked.style.borderColor).toMatch(/239, 68, 68|#ef4444/i);
+  }
+});
+
+test('subsystem view reads paged safety links without rendering the functions',async()=>{
+  const request=jest.spyOn(require('../features/code-architecture-hazard-analysis/requestHazardRows'),'default')
+    .mockResolvedValue(['paint-a']);
+  try {
+    await mount('subsystem',undefined,{expectedEdges:0,hazardProps:{hazardRunDescriptor:{id:'synthetic'}}});
+    const selector='.react-flow__node-groupBox [title="Contains a function linked to a safety issue"]';
+    for(let i=0;i<30 && !host.querySelector(selector);i++) {
+      await act(async()=>{await new Promise(resolve=>setTimeout(resolve,10));});
+    }
+    expect(host.querySelector(selector)).toBeTruthy();
+    expect(host.querySelector('.react-flow__node-bidirectional')).toBeNull();
+    expect(request).toHaveBeenCalledWith({id:'synthetic'},expect.objectContaining({operation:'diagramSafety'}));
+  } finally { request.mockRestore(); }
+});
+
+test('CSCI overview paints linked group boxes after the safety lookup resolves',async()=>{
+  const model=[{fromFunction:'Sender',toFunction:'Receiver',controlAction:'Update'}];
+  const render=ids=>act(async()=>{root.render(<FunctionalDiagram rows={model} storageKey="synthetic-overview-safety"
+    layoutOnly subsystemEndpoints safetyNodeIds={ids}/>);});
+  await render(new Set());
+  for(let attempt=0;attempt<40 && !host.querySelector('.react-flow__node-groupBox');attempt++){
+    await act(async()=>{await new Promise(resolve=>setTimeout(resolve,10));});
+  }
+  expect(host.querySelectorAll('.react-flow__node-groupBox')).toHaveLength(2);
+  await render(new Set(['n:Sender']));
+  const marked=host.querySelectorAll('.react-flow__node-groupBox [title="Contains a function linked to a safety issue"]');
+  expect(marked).toHaveLength(1);
+  expect(marked[0].style.borderColor).toMatch(/239, 68, 68|#ef4444/i);
+  await render(new Set());
+  expect(host.querySelector('[title="Contains a function linked to a safety issue"]')).toBeNull();
+});
+
+test.each([false,true])('overview fits measured nodes on opening, complete saved layout %s',async complete=>{
+  const key='synthetic-overview-layout';
+  const model=[{fromFunction:'Sender',toFunction:'Receiver',controlAction:'Update'}];
+  const positions=[['n:Sender',{x:9000,y:8000}],['n:Receiver',{x:9600,y:8000}]];
+  localStorage.setItem(key,JSON.stringify(complete?positions:positions.slice(0,1)));
+  localStorage.setItem(key+':initial-layout:v1','complete');
+  localStorage.setItem(key+':viewport:v1',JSON.stringify({x:-50000,y:-50000,zoom:1}));
+  await act(async()=>{root.render(<FunctionalDiagram rows={model} storageKey={key} layoutOnly subsystemEndpoints/>);});
+  const viewport=()=>host.querySelector('.react-flow__viewport')?.style.transform || '';
+  for(let i=0;i<40 && !/scale\((?!1\))/.test(viewport());i++){
+    await act(async()=>{await new Promise(resolve=>setTimeout(resolve,10));});
+  }
+  const [tx,ty,zoom]=viewport().match(/-?[\d.]+/g).map(Number);
+  const boxes=[...host.querySelectorAll('.react-flow__node-groupBox')];
+  expect(boxes).toHaveLength(2);
+  for(const box of boxes){
+    const [x,y]=box.style.transform.match(/-?[\d.]+/g).map(Number);
+    expect(x>=9000).toBe(complete);
+    expect(tx+x*zoom).toBeGreaterThanOrEqual(0);
+    expect(ty+y*zoom).toBeGreaterThanOrEqual(0);
+    expect(tx+(x+box.offsetWidth)*zoom).toBeLessThanOrEqual(801);
+    expect(ty+(y+box.offsetHeight)*zoom).toBeLessThanOrEqual(601);
+  }
 });

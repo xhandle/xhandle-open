@@ -402,28 +402,36 @@ test('coalesces more than three changed dependencies before reviewing their shar
  }finally{sample.db.close();}
 });
 
-test('default automatic stage overlaps independent added files but publishes in scheduler order',async()=>{
+test.each([2,3])('default automatic stage overlaps %i independent files but publishes in scheduler order',async count=>{
+  const paths=['first.js','second.js','third.js'].slice(0,count);
   const providerModule=require('./incrementalSource');
   const acquisition=require('../code-architecture-context/codeSourceAcquisition');
-  const sample=await fixture({rows:syntaxRows('baseline.py',code(1)),changes:[{kind:'added',path:'first.js'},{kind:'added',path:'second.js'}],files:{}});
-  let release;const gate=new Promise(resolve=>{release=resolve;});let active=0,peak=0;
+  const sample=await fixture({rows:syntaxRows('baseline.py',code(1)),changes:paths.map(path=>({kind:'added',path})),files:{}});
+  const capacity=jest.spyOn(require('./assuranceCapacity'),'assuranceLookaheadLimit').mockReturnValue(count-1);
+  const releases=new Map(),finished=[];
   const calls=[];
   const provider=jest.spyOn(providerModule,'analyzeWithProvider').mockImplementation(async({change,onProgress})=>{
     onProgress?.({message:'Chunk saved',completedChunks:2,totalChunks:5,lastSavedAt:1234,retryCount:1});
-    calls.push(change.path);active++;peak=Math.max(peak,active);if(active===2)release();await gate;active--;
+    calls.push(change.path);
+    // Each earlier file waits for its successor. All files must overlap.
+    const gate=new Promise(resolve=>releases.set(change.path,resolve));
+    if(releases.size===count)releases.get(paths.at(-1))();
+    await gate;
+    finished.push(change.path);
+    releases.get(paths[paths.indexOf(change.path)-1])?.();
     return {rows:[{fromFile:change.path,toFile:change.path,from:'run',to:'deliver',action:'Call'}],manifestKey:'synthetic-'+change.path};
   });
   const read=jest.spyOn(acquisition,'readGitHubSnapshotFile').mockResolvedValue({content:'export function run(){deliver();}',textDigest:'synthetic'});
   const published=[],events=[];
   try{
     await runAutomaticArchitectureUpdate({...sample.options,stage:stageSourceChange,onProgress:value=>{events.push(value);if(value.phase==='Architecture updated')published.push(value.path);}});
-    expect(events).toEqual(expect.arrayContaining([expect.objectContaining({completedChunks:2,totalChunks:5,lastSavedAt:1234,retryCount:1,completed:0,total:2})]));
-    expect(peak).toBe(2);expect(calls.sort()).toEqual(['first.js','second.js']);
-    expect(published).toEqual(['first.js','second.js']);
+    expect(events).toEqual(expect.arrayContaining([expect.objectContaining({completedChunks:2,totalChunks:5,lastSavedAt:1234,retryCount:1,completed:0,total:count})]));
+    expect(finished).toEqual([...paths].reverse());expect(calls.sort()).toEqual(paths);
+    expect(published).toEqual(paths);
     expect((await activeSourceRevision(sample.scope)).commitSha).toBe(sha('b'));
     const rows=await readRecord(sample.db,STORE,sample.scope);
-    expect(rows.filter(row=>row.lineage?.status!=='historical').map(row=>row.fromFile).sort()).toEqual(['baseline.py','first.js','second.js']);
-  }finally{release();provider.mockRestore();read.mockRestore();sample.db.close();}
+    expect(rows.filter(row=>row.lineage?.status!=='historical').map(row=>row.fromFile).sort()).toEqual(['baseline.py',...paths]);
+  }finally{capacity.mockRestore();provider.mockRestore();read.mockRestore();sample.db.close();}
 });
 
 test('a moved target restores the latest completed baseline and skips superseded files across multiple merges',async()=>{

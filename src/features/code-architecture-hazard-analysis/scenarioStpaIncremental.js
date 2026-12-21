@@ -33,7 +33,7 @@ export async function dependencyFingerprints(inventory,records,yieldTask) {
   return ids=>digest([...new Set(ids.map(id=>components.get(id)))].sort());
 }
 
-export function priorScenarioPart(audit,index,selection,context,candidates) {
+export function priorScenarioPart(audit,index,selection,context,matchLayout) {
   if (!audit?.[index+1]) return null;
   try {
     const part=JSON.parse(audit[index+1][1]);
@@ -42,8 +42,11 @@ export function priorScenarioPart(audit,index,selection,context,candidates) {
         !selection.dependencyHash || !selection.promptHash ||
         JSON.stringify(part.context)!==JSON.stringify(context) ||
         JSON.stringify(previous.ids)!==JSON.stringify(selection.ids) ||
-        !['provider','model','requestedEffort','promptHash','dependencyHash','maxTokens'].every(k=>previous[k]===selection[k]) ||
+        !['provider','model','requestedEffort','dependencyHash'].every(k=>previous[k]===selection[k]) ||
         sha256().update(text).digest('hex')!==part.responseHash) return null;
+    const layout=matchLayout(previous.promptHash);
+    if (!layout || previous.maxTokens!==layout.metadata.maxTokens) return null;
+    const {metadata,candidates}=layout;
     if (previous.baselineReuse) {
       // Rebuild references from today's baseline. Matching prompt text can
       // point to different source positions after a change in the first part.
@@ -54,8 +57,8 @@ export function priorScenarioPart(audit,index,selection,context,candidates) {
       const repair=previous.repair?.kind==='link endpoints' ? previous.repair : null;
       const restored=repair ? endpointRepair(expanded.text).apply(repair.reply) : expanded.text;
       if (restored!==text) return null;
-      return {text,baselineReuse:{reply,sources:expanded.sources},repair};
+      return {text,metadata,baselineReuse:{reply,sources:expanded.sources,delimiterCorrections:expanded.delimiterCorrections},repair};
     }
-    return {text};
+    return {text,metadata};
   } catch { return null; }
 }

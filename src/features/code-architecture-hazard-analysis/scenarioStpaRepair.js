@@ -3,15 +3,20 @@ import {validCausalLink} from './semanticStpa';
 
 // Only fixed instructions enter a retry. Never interpolate provider errors.
 export function validationFeedback(error) {
+  if (error.findingField==='hazardNumbers') return 'invalid finding hazards';
+  if (error.findingField==='sourceRowIds') return 'invalid evidence';
+  if (error.invalidFinding || error.message==='Semantic STPA validation failed: ambiguous finding field' || error.message==='Invalid cross-scenario reference') return 'invalid finding';
   if (error.malformedScenario) return 'malformed JSON';
   if (/invalid causal link/i.test(error.message)) return 'invalid causal link';
-  if (/invalid shared reference/i.test(error.message)) return 'invalid shared reference';
+  if (/invalid shared (reference|text)/i.test(error.message)) return 'invalid shared reference';
   if (error.citationIssues || /citation|sourceRowIds|evidence/i.test(error.message)) return 'invalid evidence';
   if (error.coverage || /guide|decision|missing entry/i.test(error.message)) return 'incomplete guide decisions';
   return 'invalid scenario contract';
 }
 
 export const retryRules={
+  'invalid finding hazards':'Every finding must include h as a nonempty array of positive integers from hazards[].number in this response. Use no scalars, strings, loss codes, relationship IDs or array positions. Recheck every link against the declared hazards.',
+  'invalid finding':'Regenerate each finding as one JSON object with exactly the required keys from $defs.finding. Use each key once. No extra fields, wrappers, base or ref objects. Use literal text and omit shared.',
   'malformed JSON':'Return one complete minified JSON object. Close each object and array exactly once. No fences or commentary.',
   'invalid causal link':'Recount actions after all edits. Link only distinct one-based positions in this response. Check every link type and causal hypothesis.',
   'invalid shared reference':'Use literal text for repeated finding fields. Omit shared and never emit ref objects.',

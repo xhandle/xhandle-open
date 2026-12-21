@@ -1,3 +1,4 @@
+import {hazardGroupIndex} from './hazardGroupIndex';
 import {safetyCollector} from '../../components/diagramSafety';
 import {createHazardFilterOptions} from './hazardFilterOptions';
 import {validateHazardTableIndex} from './hazardTableIndex';
@@ -65,6 +66,14 @@ export async function queryHazardRows(run,{operation='page',raw=false,field,targ
    await tx.done;check(signal);return {value};
   }
   const row=async n=>{const value=await readSpan(index.spans[n],8*1024*1024);return raw && operation==='page'?value:fillNotApplicableHazardCells(headers,normalizer.normalizeRow(value,n));};
+  if(operation==='hazardGroups'){
+   const groups=hazardGroupIndex(headers);
+   for(let i=0;i<index.spans.length;i++){
+    check(signal);groups.add(await row(i));
+    if(i%250===0)onProgress({completed:i,total:index.spans.length});
+   }
+   await tx.done;check(signal);return groups.finish();
+  }
   if(operation==='diagramSafety'){
    const collector=safetyCollector(targets),consume=collector.consume(headers);
    for(let i=0;i<index.spans.length;i++){check(signal);consume(await row(i));}

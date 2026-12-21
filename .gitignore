@@ -73,3 +73,4 @@ baselines.db
 
 # Local generated work and private financial/workspace artifacts
 /output/
+/public/hazard-model/

@@ -92,6 +92,7 @@ export async function deleteWorkingSets(runIds) {
   const db=await open({});
   const tx=db.transaction(['roots','pages'],'readwrite');tx.done.catch(()=>{});
   try {
+    for(const id of runIds)await tx.objectStore('pages').delete(groupKey(id));
     let cursor=await tx.objectStore('roots').openCursor();
     while(cursor){
       if(runIds.has(cursor.value.run.id)){
@@ -103,4 +104,20 @@ export async function deleteWorkingSets(runIds) {
     }
     await tx.done;
   }finally{try{tx.abort();}catch{}await tx.done.catch(()=>{});db.close();}
+}
+
+// These derived records share the disposable working-set lifecycle. Their
+// non-hex prefix cannot overlap any numbered working-set generation page.
+const groupKey=id=>'groups:'+id;
+export async function cachedHazardGroups(runId,revision,signal,value){
+  const db=await open({signal});
+  const id=groupKey(runId);
+  try{
+    if(value){
+      await readHazardTransaction(db,'pages',store=>store.put({id,revision,value}),{signal,mode:'readwrite'});
+      return;
+    }
+    const entry=await readHazardTransaction(db,'pages',store=>store.get(id),{signal});
+    return entry?.revision===revision?entry.value:null;
+  }finally{db.close();}
 }

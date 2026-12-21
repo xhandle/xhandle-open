@@ -1,3 +1,4 @@
+import {parseDraft,stripDraftFence} from './scenarioStpaDraft';
 import {expandSemantic} from './semanticStpa';
 import {inspectCitations} from './scenarioStpaCitations';
 import {contractPlan} from './scenarioStpaContract';
@@ -53,52 +54,11 @@ function findingHazards(value, hazards, where, lineNumber) {
   return refs;
 }
 
-// Use opening delimiters to check closing characters. Never touch quoted
-// strings or invent truncated content. The corrected
-// text must still pass JSON.parse and the complete engineering contract.
-function parseDraft(text,corrections,semantic) {
-  try { return JSON.parse(text); }
-  catch (error) {
-    if (!corrections) throw error;
-    const stack=[];
-    let quoted=false;
-    let start=0;
-    let result='';
-    for (let i=0;i<text.length;i++) {
-      const c=text[i];
-      if (quoted && c==='\\') { i++; continue; }
-      if (c==='"') quoted=!quoted;
-      if (quoted) continue;
-      if (c==='{' || c==='[') stack.push(c==='{' ? '}' : ']');
-      if (c==='}' || c===']') {
-        // Semantic responses occasionally duplicate the action's closing
-        // brace just before the next controller. Only accept a single such
-        // repair at the top-level action array if the rest parses verbatim.
-        if (semantic && c==='}' && stack.join('')==='}]' && text[i-1]==='}' &&
-            /^\s*,\s*\{\s*"controller"\s*:/.test(text.slice(i+1)) && !corrections.length) {
-          const parsed=JSON.parse(text.slice(0,i)+text.slice(i+1));
-          corrections.push({offset:i,from:c,to:''});
-          return parsed;
-        }
-        const expected=stack.pop();
-        if (!expected) throw error;
-        if (expected!==c) {
-          corrections.push({offset:i,from:c,to:expected});
-          result+=text.slice(start,i)+expected;
-          start=i+1;
-        }
-      }
-    }
-    if (quoted || stack.length || !corrections.length) throw error;
-    return JSON.parse(result+text.slice(start));
-  }
-}
-
 // Keep engineering text as inert data. A finding can cite any indexed record,
 // including mechanism-specific evidence outside its group's general anchors.
 export function parseScenarioRecords(response, records, version = 6, governed = false, semantic = false) {
   const phrases = guidesFor(version);
-  const text = response.trim().replace(/^```(?:json|text|plaintext)?\s*/i,'').replace(/\s*```$/,'');
+  const text = stripDraftFence(response);
   let plan,links;
   if (text.startsWith('{')) {
     const corrections = version===6 && governed ? [] : null;

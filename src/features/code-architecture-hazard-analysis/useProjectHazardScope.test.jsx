@@ -267,3 +267,47 @@ it('times out idle scans even when duplicate or invalid progress callbacks conti
   expect(signal.aborted).toBe(true);expect(scope.error).toContain('stopped making progress');expect(scope.loading).toBe(false);
  }finally{act(()=>root.unmount());jest.useRealTimers();}
 });
+
+it('scopes measured row loading to the current source and discards late events',async()=>{
+ let scope;
+ const reports=[];
+ const loadCatalog=async(_,source)=>({...source,groups:[],sourceRows:10});
+ const loadSource=(_,source,signal,{onRows})=>new Promise(resolve=>{
+   reports.push({onRows,finish:()=>resolve({...source,label:source.id,rows,repoMeta:{repoId:source.id}})});
+ });
+ function Probe({enabled}){scope=useProjectHazardScope({project,enabled,loadCatalog,loadSource,revision,savedSelection:{mode:'entire'}});return null;}
+ const root=createRoot(document.createElement('div'));
+ try {
+   await act(async()=>root.render(<Probe enabled/>));
+   expect(scope.loadingPercent).toBeUndefined();
+   await act(async()=>{reports[0].onRows(5,10);reports[0].onRows(2,10);});
+   expect(scope.loadingPercent).toBe(50);
+   expect(scope.loadingMessage).toContain('Source 1 of 2');
+   await act(async()=>{reports[0].finish();await new Promise(resolve=>setTimeout(resolve,30));});
+   await act(async()=>{reports[1].onRows(1,10);reports[0].onRows(10,10);});
+   expect(scope.loadingPercent).toBe(10);
+   expect(scope.loadingMessage).toContain('Source 2 of 2');
+   await act(async()=>root.render(<Probe enabled={false}/>));
+   await act(async()=>reports[1].onRows(10,10));
+   expect(scope.loadingPercent).toBeUndefined();
+ } finally {act(()=>root.unmount());}
+});
+
+it('clears source progress on failure and ignores late batches from the rejected load',async()=>{
+ let scope,late;
+ const loadCatalog=async(_,source)=>({...source,groups:[],sourceRows:10});
+ const loadSource=async(_,source,signal,{onRows})=>{
+   late=onRows;
+   onRows(3,10);
+   throw Error('Synthetic load failure');
+ };
+ function Probe(){scope=useProjectHazardScope({project,enabled:true,loadCatalog,loadSource,revision,savedSelection:{mode:'entire'}});return null;}
+ const root=createRoot(document.createElement('div'));
+ try {
+   await act(async()=>root.render(<Probe/>));
+   await act(async()=>late(9,10));
+   expect(scope.error).toBe('Synthetic load failure');
+   expect(scope.loadingMessage).not.toContain('90%');
+   expect(scope.loadingPercent).toBeUndefined();
+ } finally {act(()=>root.unmount());}
+});

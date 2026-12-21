@@ -1,4 +1,4 @@
-import {markSafetyNodes,safetyBorder} from './diagramSafety';
+import {markSafetyNodes,safetyAncestors,safetyBorder} from './diagramSafety';
 import useDiagramSafety from './useDiagramSafety';
 import {createHazardAssociationMatcher} from '../features/code-architecture-hazard-analysis/hazardAssociationMatcher';
 import { compactArchBoxSize, stableColorForSystemElement } from './architectureNodeStyle';
@@ -2273,10 +2273,11 @@ const DiagramBody = forwardRef(function DiagramBody(
   // update, including a fitted overview where nothing can be culled. Retain
   // the complete graph and transform it without that scan. This also preserves
   // manual routes crossing the viewport with both endpoints offscreen.
-  const hasFunctions=viewNodes.some(node=>node.type==='bidirectional');
+  const hasFunctions=nodes.some(node=>node.type==='bidirectional' && nodeVisibility.get(node.id));
   const safety=useDiagramSafety(rows,hazardSourceId,hasFunctions?hazardSummary:null,hasFunctions?hazardRunDescriptor:null);
+  const safetyGroups=useMemo(()=>safetyAncestors(nodes,nodeVisibility,safety.ids),[nodes,nodeVisibility,safety.ids]);
   const renderNodes = useMemo(() => markSafetyNodes(withCsuVisibleHandles(viewNodes, viewEdges, largeCsuCanvas),
-    node=>safety.ids.has(node.id)), [viewNodes, viewEdges, largeCsuCanvas,safety.ids]);
+    node=>safety.ids.has(node.id),safetyGroups), [viewNodes, viewEdges, largeCsuCanvas,safety.ids,safetyGroups]);
   useEffect(()=>{
     if(hasFunctions && !hazardSummary && !hazardRunDescriptor)onRequestHazardDetails?.();
   },[hasFunctions,hazardSummary,hazardRunDescriptor,onRequestHazardDetails]);
@@ -4061,6 +4062,136 @@ useEffect(() => {
           </div>
   );
 
+  // Put linked safety findings in view even on short diagram canvases.
+  const analysisSections = editModal && (
+    <section aria-label="Linked hazard analyses">
+      {hazardRunDescriptor && <div role="status" style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 8, fontSize: 12 }}>
+        {remoteHazardError || (!remoteHazards ? 'Loading associated hazards…' : !remoteHazards.total ? '0 associated hazards' : `${remoteHazardOffset+1}–${remoteHazards.nextOffset} of ${remoteHazards.total} associated hazards`)}
+        {remoteHazards && (remoteHazardOffset > 0 || remoteHazards.nextOffset < remoteHazards.total) && <>
+          <button type="button" disabled={!remoteHazardOffset} onClick={()=>setRemoteHazardOffset(0)}>First hazards</button>
+          <button type="button" disabled={remoteHazards.nextOffset>=remoteHazards.total} onClick={()=>setRemoteHazardOffset(remoteHazards.nextOffset)}>Next hazards</button>
+        </>}
+      </div>}
+      {editAnalysisGroups.map(group => <details
+        key={group.key}
+        open={group.key === 'hazards' && group.rows.length > 0}
+        style={{
+          marginTop: 14,
+          borderTop: "1px solid rgb(var(--x-text) / 0.1)",
+          paddingTop: 12,
+        }}
+      >
+        <summary
+          style={{
+            cursor: 'pointer',
+            display: 'list-item',
+            marginBottom: 10,
+            listStylePosition: 'inside',
+          }}
+        >
+          <span style={{ fontSize: 14, fontWeight: 700, color: "var(--text)" }}>
+            {group.label}
+          </span>
+          {hazardHeaders.length > 0 && (
+            <span style={{ float: 'right', fontSize: 12, color: "var(--muted)" }}>
+              {group.rows.length} result{group.rows.length === 1 ? '' : 's'}
+            </span>
+          )}
+        </summary>
+        {!hazardHeaders.length ? (
+          <div style={{ fontSize: 13, color: "var(--muted)" }}>
+            {hazardRunDescriptor ? remoteHazardError || 'Loading associated hazards…' : 'No hazard analysis loaded for this selection.'}
+          </div>
+        ) : group.rows.length === 0 ? (
+          <div style={{ fontSize: 13, color: "var(--muted)" }}>
+            No {group.key === 'mission-reliability' ? 'mission/reliability' : 'hazard analysis'} rows are linked to this {editModal.type === 'architectureBox' ? 'architecture box' : editModal.type}.
+          </div>
+        ) : (
+          <div
+            style={{
+              display: 'grid',
+              gap: 10,
+              maxHeight: 'min(360px, 42vh)',
+              overflowY: 'auto',
+              paddingRight: 4,
+            }}
+          >
+            {group.rows.map(({ sourceIndex, cells }) => (
+              <div
+                key={`${sourceIndex}-${cells.join('|')}`}
+                style={{
+                  border: '1px solid rgba(45,125,254,0.18)',
+                  borderRadius: 8,
+                  background: "var(--panel)",
+                  overflow: 'hidden',
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    padding: '8px 10px',
+                    background: "var(--info-bg)",
+                    color: "var(--info-text)",
+                    fontSize: 12,
+                    fontWeight: 700,
+                  }}
+                >
+                  <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {getHazardCardTitle(cells, sourceIndex)}
+                  </span>
+                  {typeof onOpenHazardRow === 'function' && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenHazardRow(sourceIndex)}
+                      style={{
+                        flex: '0 0 auto',
+                        border: 'none',
+                        background: 'transparent',
+                        color: "var(--link)",
+                        fontSize: 12,
+                        fontWeight: 700,
+                        textDecoration: 'underline',
+                        cursor: 'pointer',
+                        padding: 0,
+                      }}
+                    >
+                      Open in table
+                    </button>
+                  )}
+                </div>
+                <details style={{ borderTop: '1px solid rgba(45,125,254,0.12)' }}>
+                  <summary
+                    style={{
+                      cursor: 'pointer',
+                      padding: '7px 10px',
+                      fontSize: 12,
+                      fontWeight: 700,
+                      color: "var(--link)",
+                      listStylePosition: 'inside',
+                    }}
+                  >
+                    Details
+                  </summary>
+                  <div style={{ display: 'grid', gap: 4, padding: '0 10px 10px', fontSize: 12, color: "var(--muted)" }}>
+                    {hazardHeaders.slice(0, 6).map((header, colIndex) => (
+                      <div key={`${sourceIndex}-${header}-${colIndex}`} style={{ display: 'grid', gridTemplateColumns: '130px minmax(0, 1fr)', gap: 8 }}>
+                        <span style={{ fontWeight: 700, color: "var(--text)" }}>{header || `Column ${colIndex + 1}`}</span>
+                        <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{String(cells?.[colIndex] ?? '')}</span>
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              </div>
+            ))}
+          </div>
+        )}
+      </details>)}
+    </section>
+  );
+
   return (
     <div ref={diagramHostRef} className={[largeCsuCanvas && 'x-csu-large', largeArchitectureCanvas && 'x-architecture-motion'].filter(Boolean).join(' ') || undefined} style={{ width: '100%', height, minHeight: height === '100%' ? 0 : undefined, position: 'relative' }}>
       {architectureFocus && (
@@ -4728,6 +4859,7 @@ useEffect(() => {
             </div>
           </div>
           <div style={{ flex: '1 1 auto', minHeight: 0, overflowY: 'auto', padding: '0 20px 18px' }}>
+            {analysisSections}
 	          {(editModal.type === 'node' || editModal.type === 'edge' || editModal.type === 'architectureBox') && (editModal.architecture?.csci || editModal.architecture?.subsystem || editModal.codeEvidence || editModal.rowRefs?.length || editModal.rowRef) && (
 	            <details
 	              style={{
@@ -5042,130 +5174,6 @@ useEffect(() => {
               )}
             </details>
           ))}
-          {hazardRunDescriptor && <div role="status">
-            {remoteHazardError || (!remoteHazards ? 'Loading associated hazards…' : !remoteHazards.total ? '0 associated hazards' : `${remoteHazardOffset+1}–${remoteHazards.nextOffset} of ${remoteHazards.total} associated hazards`)}
-            <button disabled={!remoteHazardOffset} onClick={()=>setRemoteHazardOffset(0)}>First hazards</button>
-            <button disabled={!remoteHazards || remoteHazards.nextOffset>=remoteHazards.total} onClick={()=>setRemoteHazardOffset(remoteHazards.nextOffset)}>Next hazards</button>
-          </div>}
-          {editAnalysisGroups.map(group => <details
-            key={group.key}
-            style={{
-              marginTop: 14,
-              borderTop: "1px solid rgb(var(--x-text) / 0.1)",
-              paddingTop: 12,
-            }}
-          >
-            <summary
-              style={{
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 12,
-                marginBottom: 10,
-                listStylePosition: 'inside',
-              }}
-            >
-              <span style={{ fontSize: 14, fontWeight: 700, color: "var(--text)" }}>
-                {group.label}
-              </span>
-              {hazardHeaders.length > 0 && (
-                <span style={{ fontSize: 12, color: "var(--muted)" }}>
-                  {group.rows.length} result{group.rows.length === 1 ? '' : 's'}
-                </span>
-              )}
-            </summary>
-            {!hazardHeaders.length ? (
-              <div style={{ fontSize: 13, color: "var(--muted)" }}>
-                {hazardRunDescriptor ? remoteHazardError || 'Loading associated hazards…' : 'No hazard analysis loaded for this selection.'}
-              </div>
-            ) : group.rows.length === 0 ? (
-              <div style={{ fontSize: 13, color: "var(--muted)" }}>
-                No {group.key === 'mission-reliability' ? 'mission/reliability' : 'hazard analysis'} rows are linked to this {editModal.type === 'architectureBox' ? 'architecture box' : editModal.type}.
-              </div>
-            ) : (
-              <div
-                style={{
-                  display: 'grid',
-                  gap: 10,
-                  maxHeight: 'min(360px, 42vh)',
-                  overflowY: 'auto',
-                  paddingRight: 4,
-                }}
-              >
-                {group.rows.map(({ sourceIndex, cells }) => (
-                  <div
-                    key={`${sourceIndex}-${cells.join('|')}`}
-                    style={{
-                      border: '1px solid rgba(45,125,254,0.18)',
-                      borderRadius: 8,
-                      background: "var(--panel)",
-                      overflow: 'hidden',
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 10,
-                        padding: '8px 10px',
-                        background: "var(--info-bg)",
-                        color: "var(--info-text)",
-                        fontSize: 12,
-                        fontWeight: 700,
-                      }}
-                    >
-                      <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {getHazardCardTitle(cells, sourceIndex)}
-                      </span>
-                      {typeof onOpenHazardRow === 'function' && (
-                        <button
-                          type="button"
-                          onClick={() => onOpenHazardRow(sourceIndex)}
-                          style={{
-                            flex: '0 0 auto',
-                            border: 'none',
-                            background: 'transparent',
-                            color: "var(--link)",
-                            fontSize: 12,
-                            fontWeight: 700,
-                            textDecoration: 'underline',
-                            cursor: 'pointer',
-                            padding: 0,
-                          }}
-                        >
-                          Open in table
-                        </button>
-                      )}
-                    </div>
-                    <details style={{ borderTop: '1px solid rgba(45,125,254,0.12)' }}>
-                      <summary
-                        style={{
-                          cursor: 'pointer',
-                          padding: '7px 10px',
-                          fontSize: 12,
-                          fontWeight: 700,
-                          color: "var(--link)",
-                          listStylePosition: 'inside',
-                        }}
-                      >
-                        Details
-                      </summary>
-                      <div style={{ display: 'grid', gap: 4, padding: '0 10px 10px', fontSize: 12, color: "var(--muted)" }}>
-                        {hazardHeaders.slice(0, 6).map((header, colIndex) => (
-                          <div key={`${sourceIndex}-${header}-${colIndex}`} style={{ display: 'grid', gridTemplateColumns: '130px minmax(0, 1fr)', gap: 8 }}>
-                            <span style={{ fontWeight: 700, color: "var(--text)" }}>{header || `Column ${colIndex + 1}`}</span>
-                            <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{String(cells?.[colIndex] ?? '')}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </details>)}
-                  </div>
-                ))}
-              </div>
-            )}
-          </details>)}
           </div>
           <div style={{ flex: '0 0 auto', borderTop: "1px solid rgb(var(--x-text) / 0.1)", padding: '12px 20px', display: 'flex', justifyContent: 'space-between', background: "var(--card)" }}>
             <button onClick={() => setEditModal(null)} style={{ padding: '6px 12px', borderRadius: 8 }}>

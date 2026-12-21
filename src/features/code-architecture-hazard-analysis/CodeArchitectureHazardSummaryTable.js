@@ -99,6 +99,7 @@ export default function CodeArchitectureHazardSummaryTable({
   reviewDrawerOptions = {},
   showReview: requestedShowReview = true,
   highlightedRowIndex = null,
+  onOpenHazardGroups,
   focusRequestKey,
   onRowFocusResolved,
   onSelectedOperationalContextChange,
@@ -655,6 +656,9 @@ export default function CodeArchitectureHazardSummaryTable({
                     return next;
                   });
                 }}>{compact?'Show more':'Show less'}</button>}
+              {isScenario && visibleIndex===0 && onOpenHazardGroups && <button type="button"
+                className="mt-1 block text-xs underline" aria-label={'Hazard groups for '+findingId}
+                onClick={event=>{event.stopPropagation();onOpenHazardGroups(rowIndex);}}>View groups</button>}
               {details?.map(name => {
                 const detail = getCellByHeader(row, name);
                 if (!detail || !hiddenColumnSet.has(String(headers.indexOf(name)))) return null;

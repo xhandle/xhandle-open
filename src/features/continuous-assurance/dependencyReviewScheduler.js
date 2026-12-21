@@ -8,20 +8,19 @@ export class DependencyReviewScheduler {
   }
   next(pending) {
     const fresh=pending.filter(path=>!this.seen.has(path));
-    const candidates=new Set(fresh.length?fresh:pending),visiting=new Set(),visited=new Set();
-    const visit=path=>{
-      if(visited.has(path)||visiting.has(path))return null;
-      visiting.add(path);
+    const candidates=new Set(fresh.length?fresh:pending);
+    // Follow the first unfinished dependency until reaching a leaf or cycle.
+    // Removing visited nodes also bounds the walk on very deep call graphs.
+    let path=candidates.values().next().value;
+    while(candidates.delete(path)){
+      let next;
       for(const target of this.dependencies.get(path)||[]){
-        if(!candidates.has(target))continue;
-        const ready=visit(target);
-        if(ready)return ready;
+        if(candidates.has(target)){next=target;break;}
       }
-      visiting.delete(path);visited.add(path);
-      return path;
-    };
-    for(const path of candidates){const ready=visit(path);if(ready)return ready;}
-    return pending[0];
+      if(next===undefined)break;
+      path=next;
+    }
+    return path;
   }
   begin(path) {
     if(!this.seen.has(path))return;

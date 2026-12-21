@@ -143,8 +143,8 @@ export async function ensureArchitectureHazardCatalog(db,store,scope,record,{sig
 
 // Entire projects need every relationship. Project the saved source once instead
 // of building CSCI memberships and persisting a separate cache entry per link.
-export async function readEntireArchitectureHazardSource(db,store,record,allowedScopes,{signal,onMetrics}={}) {
-  const rows=await hydrateRecordRows(db,store,record,{signal,onMetrics,immutableEvidence:true});
+export async function readEntireArchitectureHazardSource(db,store,record,allowedScopes,{signal,onMetrics,onRows}={}) {
+  const rows=await hydrateRecordRows(db,store,record,{signal,onMetrics,onRows,immutableEvidence:true});
   check(signal);
   for(const row of rows){
     if(row.lineage?.scope && !allowedScopes.includes(row.lineage.scope))throw new Error('Saved architecture contains rows owned by another project or repository.');
@@ -157,7 +157,7 @@ export async function readEntireArchitectureHazardSource(db,store,record,allowed
   return {rows:projected,sourceIndices:[],preparedFunctional:true};
 }
 
-export async function readArchitectureHazardSelection(db,store,record,catalog,selectedKeys,{signal,onMetrics}={}) {
+export async function readArchitectureHazardSelection(db,store,record,catalog,selectedKeys,{signal,onMetrics,onRows}={}) {
   if(catalog.root!==record.root)throw new Error('Architecture catalog does not match the selected source revision.');
   const selected=selectedKeys===undefined?catalog.groups:catalog.groups.filter(group=>selectedKeys.has(group.key));
   const entries=[];
@@ -185,11 +185,11 @@ export async function readArchitectureHazardSelection(db,store,record,catalog,se
       }
       projected.push(prepared.descriptor);
     }
-    rows=await hydrateRecordSelection(db,store,projected,{signal,immutableEvidence:true,onMetrics});
+    rows=await hydrateRecordSelection(db,store,projected,{signal,immutableEvidence:true,onMetrics,onRows});
   }else{
     const unique=new Map(entries.map(entry=>[entry.index,entry]));
     const ordered=[...unique.values()].sort((a,b)=>a.index-b.index);
-    rows=await hydrateRecordSelection(db,store,ordered.map(entry=>entry.descriptor),{signal,immutableEvidence:true,onMetrics});
+    rows=await hydrateRecordSelection(db,store,ordered.map(entry=>entry.descriptor),{signal,immutableEvidence:true,onMetrics,onRows});
     for(const entry of ordered)sourceIndices.push(entry.index);
   }
   return {rows,sourceIndices,preparedFunctional:catalog.functional};

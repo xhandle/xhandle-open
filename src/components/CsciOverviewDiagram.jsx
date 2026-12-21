@@ -1,5 +1,15 @@
-import React, {useMemo} from 'react';
+import React, {useEffect,useMemo} from 'react';
 import ProjectDiagram from './LiteSummaryDiagramReactFlow';
+
+import useDiagramSafety from './useDiagramSafety';
+import {diagramTargets} from './diagramSafety';
+import {architectureEndpointResolver,architectureScopeKey} from './architectureSceneScope';
+
+const emptyRows=[];
+function overviewTargets(rows,sourceId) {
+  const resolve=architectureEndpointResolver(rows);
+  return diagramTargets(rows,sourceId,(row,side)=>'n:'+architectureScopeKey(resolve(row,side)));
+}
 
 function compact(text, limit) {
   const value = text.replace(/\s+/g, ' ').trim();
@@ -16,7 +26,12 @@ function interfaceLabel({examples, count}) {
     : compact(examples[0], 32) + ' +' + (count - 1);
 }
 
-export default function CsciOverviewDiagram({groups, allGroups = groups, interfaces, choose, storageKey}) {
+export default function CsciOverviewDiagram({groups, allGroups = groups, interfaces, choose, storageKey,
+  rows=emptyRows,hazardSourceId,hazardSummary,hazardRunDescriptor,onRequestHazardDetails}) {
+  useEffect(()=>{
+    if (!hazardSummary && !hazardRunDescriptor) onRequestHazardDetails?.();
+  },[hazardSummary,hazardRunDescriptor,onRequestHazardDetails]);
+  const safety=useDiagramSafety(rows,hazardSourceId,hazardSummary,hazardRunDescriptor,overviewTargets);
   const model = useMemo(() => {
     const visible = new Set(groups.map(group => group.key));
     const names = new Map();
@@ -55,10 +70,13 @@ export default function CsciOverviewDiagram({groups, allGroups = groups, interfa
         : 'Arrows show exchanges between CSCIs.'}
       {model.boundary > 0 && ` ${model.boundary} off-page interface${model.boundary === 1 ? '' : 's'}.`}
       {' Select a CSCI to see its functions.'}
+      {safety.loading ? <span role="status"> Loading safety links…</span>
+        : safety.error ? <span role="status"> Safety links could not be loaded.</span>
+        : safety.ids.size>0 && ' Red borders indicate linked safety issues.'}
     </span>}
     <div className="csci-overview-graph" aria-label="CSCI interface diagram">
       <ProjectDiagram key={JSON.stringify([...model.visible])}
-        rows={model.rows} nodeLabels={model.labels} subsystemEndpoints
+        rows={model.rows} nodeLabels={model.labels} safetyNodeIds={safety.ids} subsystemEndpoints
         storageKey={`${storageKey || 'diagram'}:csci-overview:interfaces:${groups[0]?.key || 'empty'}`}
         cleanOnceKey="initial-csci-overview-v1" layoutOnly
         onInspectElement={element => {
