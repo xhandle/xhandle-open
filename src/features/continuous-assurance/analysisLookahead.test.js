@@ -77,3 +77,37 @@ test.each([0,1])('recheck a reduced limit of %i after preparing evidence and ret
   expect(analyze).toHaveBeenCalledTimes(2);
   await pool.close();
 });
+
+test('modified files skip extraction on no impact and cannot reuse a stale verdict',async()=>{
+  const prepare=jest.fn(async()=>({})),analyze=jest.fn(async()=>({}));
+  const pool=createAnalysisLookahead({prepare,analyze});
+  const item={...args('file.js'),change:{kind:'modified',path:'file.js'},baseRows:{root:'first'}};
+  const verdict={decision:'no-impact'};
+  pool.start(item,async()=>verdict);
+  expect(await pool.assessment(item)).toBe(verdict);
+  expect(await pool.assessment({...item,baseRows:{root:'second'}})).toBeUndefined();
+  expect(await pool.assessment({...item,change:{...item.change,impacted:true}})).toBeUndefined();
+  await pool.promote(item.change.path,false);
+  expect(pool.available).toBe(1);
+  expect(prepare).not.toHaveBeenCalled();
+  expect(analyze).not.toHaveBeenCalled();
+  await pool.close();
+});
+
+test('promoting a pending file refills only its slot and drains concurrent requests on stop',async()=>{
+  const started=deferred(),active=new Set();
+  const pool=createAnalysisLookahead({limit:()=>3,prepare:async()=>({}),analyze:({change,signal})=>new Promise(resolve=>{
+    active.add(change.path);
+    signal.addEventListener('abort',()=>{active.delete(change.path);resolve();},{once:true});
+    if(active.size===4)started.resolve();
+  })});
+  for(const path of ['one','two','three'])pool.start(args(path));
+  expect(pool.available).toBe(0);
+  await pool.promote('one',true);
+  expect(pool.available).toBe(1);
+  pool.start(args('four'));pool.start(args('five'));
+  await started.promise;
+  expect([...active].sort()).toEqual(['four','one','three','two']);
+  await pool.close();
+  expect(active.size).toBe(0);
+});

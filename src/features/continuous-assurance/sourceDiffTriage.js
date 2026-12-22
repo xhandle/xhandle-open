@@ -1,3 +1,4 @@
+import {reviewDescriptors} from './repositoryReviewPlan';
 import {isExcludedArchitectureRelationship} from '../code-architecture-context/architectureSourceScope';
 import {parse} from '@babel/parser';
 import {buildCodeDiff,codeDiffContext} from './codeDiff';
@@ -5,7 +6,7 @@ import {pythonRelationshipInventory} from '../code-architecture-context/codeRela
 import {readGitHubSnapshotFile,digestText} from '../code-architecture-context/codeSourceAcquisition';
 import parseCodeAnalysisJson from '../code-architecture-context/parseCodeAnalysisJson';
 import {openCbaIndexedDB,XHANDLE_IDB_CBA_STORE as STORE} from '../code-architecture-assurance/codeArchitectureStorage';
-import {rawRecord,putRawRecord,iterateRecordFields} from '../code-architecture-storage/chunkedRecord';
+import {rawRecord,putRawRecord,readRecordFieldsBatch} from '../code-architecture-storage/chunkedRecord';
 
 const MAX_SOURCE=4*1024*1024, MAX_PATCH=48000;
 const annotation=/@|#__|webpack|vite|sourceMappingURL|sourceURL|eslint|istanbul|\b(?:flow|jsx|ts-check|ts-ignore|encoding|coding)\b/i;
@@ -27,7 +28,7 @@ function signature(path,source) {
 // Unique common lines form ordered anchors. Diff only the bounded gaps between
 // them, so a small edit in a large file does not require a whole-file AI prompt.
 // Every line is covered; no truncated patch can authorize a no-impact decision.
-export function boundedSourcePatch(before,after) {
+export function boundedSourcePatch(before,after,{maxPatch=MAX_PATCH}={}) {
   const old=before.match(/[^\n]*\n|[^\n]+$/g)||[],next=after.match(/[^\n]*\n|[^\n]+$/g)||[];
   if(old.length+next.length>120000)throw Error('Diff line budget exceeded.');
   const unique=lines=>{const map=new Map();lines.forEach((line,index)=>map.set(line,map.has(line)?-1:index));return map;};
@@ -48,7 +49,7 @@ export function boundedSourcePatch(before,after) {
   }
   const patch=codeDiffContext(rows,false).map(row=>row.kind==='gap'?`… ${row.count} unchanged lines …`:
     `${row.kind==='added'?'+':row.kind==='removed'?'-':' '} ${row.oldLine??''}:${row.newLine??''} ${row.text}`).join('\n');
-  if(patch.length>MAX_PATCH)throw Error('Complete diff exceeds the assessment budget.');
+  if(patch.length>maxPatch)throw Error('Complete diff exceeds the assessment budget.');
   return {patch,added,removed};
 }
 
@@ -57,7 +58,7 @@ async function requestDiff({prompt,signal}) {
   return requestFunctionalFileImpact(prompt,{signal});
 }
 
-export async function assessSourceDiff({scope,repo,change,observation,signal,readFile=readGitHubSnapshotFile,request=requestDiff}) {
+export async function assessSourceDiff({scope,repo,change,observation,signal,baseRows,relationships:rowLookup,readRelationships,readFile=readGitHubSnapshotFile,request=requestDiff}) {
   const evidence={version:1,method:'source-diff-triage-v1',path:change.path,baselineSha:observation.baselineSha,targetSha:observation.targetSha};
   const analyze=reason=>({decision:'analyze',evidence:{...evidence,decision:'analyze',reason}});
   if(/\.css$/i.test(change.path))return analyze('Stylesheet changes use the dedicated presentation assessment.');
@@ -81,10 +82,14 @@ export async function assessSourceDiff({scope,repo,change,observation,signal,rea
   try{diff=boundedSourcePatch(before.content,after.content);}catch(error){return analyze(error.message);}
   const db=await openCbaIndexedDB();
   try {
-    const rows=await rawRecord(db,STORE,scope,{signal}),relationships=[];let references=0;
-    for await(const batch of iterateRecordFields(db,STORE,rows,['fromFile','toFile','from','to','action','lineage'],{signal}))for(const row of batch){
-      if(row.lineage?.status==='historical'||isExcludedArchitectureRelationship(row)||![row.fromFile,row.toFile].includes(change.path))continue;
-      references++;if(relationships.length<30)relationships.push({fromFile:row.fromFile,from:row.from,toFile:row.toFile,to:row.to,action:row.action});
+    const rows=baseRows ?? await rawRecord(db,STORE,scope,{signal}),relationships=[];let references=0;
+    for await(const items of reviewDescriptors(db,STORE,rows,change,signal,rowLookup)){
+      const batch=readRelationships ? await readRelationships(db,STORE,items,signal)
+        : await readRecordFieldsBatch(db,STORE,items,['fromFile','toFile','from','to','action','lineage'],{signal});
+      for(const row of batch){
+        if(row.lineage?.status==='historical'||isExcludedArchitectureRelationship(row)||![row.fromFile,row.toFile].includes(change.path))continue;
+        references++;if(relationships.length<30)relationships.push({fromFile:row.fromFile,from:row.from,toFile:row.toFile,to:row.to,action:row.action});
+      }
     }
     const context={relationships,references,contextComplete:references===relationships.length,projectContext:repo.analysisContext?.text || ''};
     const contextDigest=await digestText(JSON.stringify(context));

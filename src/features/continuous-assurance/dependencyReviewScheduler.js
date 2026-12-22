@@ -6,21 +6,43 @@ export class DependencyReviewScheduler {
     this.seen=new Set(reviewed);
     this.attempts=new Map();
   }
-  next(pending) {
-    const fresh=pending.filter(path=>!this.seen.has(path));
-    const candidates=new Set(fresh.length?fresh:pending);
-    // Follow the first unfinished dependency until reaching a leaf or cycle.
-    // Removing visited nodes also bounds the walk on very deep call graphs.
-    let path=candidates.values().next().value;
-    while(candidates.delete(path)){
-      let next;
-      for(const target of this.dependencies.get(path)||[]){
-        if(candidates.has(target)){next=target;break;}
+  // Plan once over the complete graph, including unchanged intermediaries.
+  // Postorder folds shared descendants into a single review. Back edges are
+  // revisited only when a published change actually invalidates a caller.
+  plan(paths){
+    const rank=new Map(),visited=new Set();
+    for(const start of paths){
+      if(visited.has(start))continue;
+      const stack=[start];
+      while(stack.length){
+        const node=stack.pop();
+        if(typeof node==='object'){rank.set(node.path,rank.size);continue;}
+        if(visited.has(node))continue;
+        visited.add(node);
+        stack.push({path:node});
+        const targets=this.dependencies.get(node);
+        if(targets)for(const target of [...targets].reverse())if(!visited.has(target))stack.push(target);
       }
-      if(next===undefined)break;
-      path=next;
     }
-    return path;
+    this.rank=rank;
+  }
+  next(pending){
+    if(!this.rank || pending.some(path=>!this.rank.has(path)))this.plan(pending);
+    // Let independent first-time work progress before retrying a cycle.
+    // Keep any invalidated dependency of that work ahead of its callers.
+    let candidates=pending;
+    if(this.attempts.size){
+      const needed=new Set(pending.filter(path=>!this.seen.has(path)));
+      if(needed.size){
+        for(const path of needed)for(const target of this.dependencies.get(path)||[])needed.add(target);
+        candidates=pending.filter(path=>needed.has(path));
+      }
+    }
+    let first;
+    for(const path of candidates){
+      if(first===undefined || this.rank.get(path)<this.rank.get(first))first=path;
+    }
+    return first;
   }
   begin(path) {
     if(!this.seen.has(path))return;
@@ -36,6 +58,10 @@ export class DependencyReviewScheduler {
   }
   invalidatedBy(caller,dependency) {
     if(!this.dependencies.has(caller))this.dependencies.set(caller,new Set());
-    this.dependencies.get(caller).add(dependency);
+    const targets=this.dependencies.get(caller);
+    if(!targets.has(dependency)){
+      targets.add(dependency);
+      this.rank=null;
+    }
   }
 }

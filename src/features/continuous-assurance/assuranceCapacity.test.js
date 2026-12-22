@@ -8,6 +8,8 @@ test('only expand with fresh desktop headroom and suppress speculation under pre
   window.xhandleDesktop={stpaCapacity:()=>16};
   expect(assuranceLookaheadLimit()).toBe(1);
   diagnosticMemory.mockReturnValue({heapUsedBytes:2**30,heapLimitBytes:2**32});
+  expect(assuranceLookaheadLimit()).toBe(3);
+  diagnosticMemory.mockReturnValue({heapUsedBytes:1.6*2**30,heapLimitBytes:2**32});
   expect(assuranceLookaheadLimit()).toBe(2);
   window.xhandleDesktop.memoryPressure=()=>true;
   expect(assuranceLookaheadLimit()).toBe(0);

@@ -29,3 +29,23 @@ test('deep dependencies ending in a cycle do not overflow the renderer stack',()
  const scheduler=new DependencyReviewScheduler(new Map(paths.map((path,i)=>[path,new Set([paths[i+1] || paths[0]])])));
  expect(scheduler.next(paths)).toBe(paths.at(-1));
 });
+
+test('plans across inactive intermediaries and merges shared work before either caller',()=>{
+ const scheduler=new DependencyReviewScheduler(new Map([
+   ['a',new Set(['adapter'])],['adapter',new Set(['service'])],['b',new Set(['service'])]
+ ]));
+ scheduler.plan(['a','b','service']);
+ expect(scheduler.next(['a','b','service'])).toBe('service');
+ scheduler.completed('service');
+ expect(scheduler.next(['a','b','adapter'])).toBe('adapter');
+ scheduler.invalidatedBy('adapter','new');
+ expect(scheduler.next(['a','b','adapter','new'])).toBe('new');
+});
+
+test('a repeatedly invalidated cycle does not starve unrelated first reviews',()=>{
+ const scheduler=new DependencyReviewScheduler(new Map([['a',new Set(['b'])],['b',new Set(['a'])]]),['a','b']);
+ scheduler.begin('b');
+ expect(scheduler.next(['a','independent'])).toBe('independent');
+ scheduler.invalidatedBy('independent','a');
+ expect(scheduler.next(['a','independent'])).toBe('a');
+});

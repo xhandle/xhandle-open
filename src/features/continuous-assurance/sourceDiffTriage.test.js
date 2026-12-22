@@ -85,3 +85,22 @@ test('chunked relationship context preserves counts and historical filtering wit
   expect(payload.context.relationships[0]).toEqual({fromFile:'src/service.js',toFile:'src/target.js',from:'source0',to:'target',action:'calls'});
   expect(prompt).not.toContain('detail');
 });
+
+test('review cache reuses unchanged rows and reads edited and inline rows in order',async()=>{
+  const {reviewRowCache}=require('./reviewRowCache');
+  const storage=require('../code-architecture-storage/chunkedRecord');
+  const db=await openCbaIndexedDB();
+  const read=reviewRowCache(['fromFile','action']);
+  const spy=jest.spyOn(storage,'readRecordFieldsBatch');
+  try{
+    const original=await stageRecord(db,STORE,'cba:synthetic:cache',{fromFile:'a.js',action:'before'});
+    const changed=await stageRecord(db,STORE,'cba:synthetic:cache',{fromFile:'a.js',action:'after'});
+    await read(db,STORE,[original,original]);
+    expect(await read(db,STORE,[original,changed,{fromFile:'b.js',action:'inline'},original]))
+      .toEqual([{fromFile:'a.js',action:'before'},{fromFile:'a.js',action:'after'},
+        {fromFile:'b.js',action:'inline'},{fromFile:'a.js',action:'before'}]);
+    expect(spy.mock.calls[1][2]).toEqual([changed,{fromFile:'b.js',action:'inline'}]);
+    await read(db,STORE,[changed,original]);
+    expect(spy).toHaveBeenCalledTimes(2);
+  }finally{spy.mockRestore();db.close();}
+});

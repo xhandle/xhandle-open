@@ -402,11 +402,11 @@ test('coalesces more than three changed dependencies before reviewing their shar
  }finally{sample.db.close();}
 });
 
-test.each([2,3])('default automatic stage overlaps %i independent files but publishes in scheduler order',async count=>{
-  const paths=['first.js','second.js','third.js'].slice(0,count);
+test.each([[2,'added'],[3,'added'],[4,'added'],[4,'modified']])('default automatic stage overlaps %i independent %s files but publishes in scheduler order',async (count,kind)=>{
+  const paths=['first.js','second.js','third.js','z-last.js'].slice(0,count);
   const providerModule=require('./incrementalSource');
   const acquisition=require('../code-architecture-context/codeSourceAcquisition');
-  const sample=await fixture({rows:syntaxRows('baseline.py',code(1)),changes:paths.map(path=>({kind:'added',path})),files:{}});
+  const sample=await fixture({rows:syntaxRows('baseline.py',code(1)),changes:paths.map(path=>({kind,path})),files:{}});
   const capacity=jest.spyOn(require('./assuranceCapacity'),'assuranceLookaheadLimit').mockReturnValue(count-1);
   const releases=new Map(),finished=[];
   const calls=[];
@@ -424,7 +424,7 @@ test.each([2,3])('default automatic stage overlaps %i independent files but publ
   const read=jest.spyOn(acquisition,'readGitHubSnapshotFile').mockResolvedValue({content:'export function run(){deliver();}',textDigest:'synthetic'});
   const published=[],events=[];
   try{
-    await runAutomaticArchitectureUpdate({...sample.options,stage:stageSourceChange,onProgress:value=>{events.push(value);if(value.phase==='Architecture updated')published.push(value.path);}});
+    await runAutomaticArchitectureUpdate({...sample.options,stage:stageSourceChange,assessDiff:async({change,observation})=>({decision:'analyze',evidence:{path:change.path,baselineSha:observation.baselineSha,targetSha:observation.targetSha}}),onProgress:value=>{events.push(value);if(value.phase==='Architecture updated')published.push(value.path);}});
     expect(events).toEqual(expect.arrayContaining([expect.objectContaining({completedChunks:2,totalChunks:5,lastSavedAt:1234,retryCount:1,completed:0,total:count})]));
     expect(finished).toEqual([...paths].reverse());expect(calls.sort()).toEqual(paths);
     expect(published).toEqual(paths);
@@ -571,5 +571,83 @@ test.each(['ARCHITECTURE_IMPACT_REVIEW_REQUIRED','ARCHITECTURE_GROUNDING_REVIEW_
     stage.mockClear();
     await expect(runAutomaticArchitectureUpdate({...sample.options,stage,assessDiff:async()=>({decision:'analyze'}),observation:{...sample.observation,generation:current.sequence}})).rejects.toMatchObject({completed:1,total:3});
     expect(stage.mock.calls.map(([args])=>args.change.path)).toEqual(['blocked.yaml']);
+  }finally{sample.db.close();}
+});
+
+async function unchangedFixture(){
+  const changes=[{kind:'added',path:'guide.md'},{kind:'modified',path:'notes.txt'},{kind:'added',path:'other.rb'}];
+  const rows=syntaxRows('logic.py',code(1));
+  const sample=await fixture({files:{},changes,rows});
+  const storage=require('../code-architecture-storage/chunkedRecord');
+  const saved=await storage.stageRecord(sample.db,STORE,sample.scope,rows);
+  await putRawRecord(sample.db,STORE,sample.scope,saved);
+  return {...sample,changes,saved};
+}
+
+test('unchanged files share one merge and retain separate evidence, history and restart progress',async()=>{
+  const sample=await unchangedFixture();
+  const stop=new AbortController();
+  const storage=require('../code-architecture-storage/chunkedRecord');
+  const scans=jest.spyOn(storage,'iterateRecordDescriptorBatches');
+  const versions=require('./sourceVersions');
+  const merge=jest.spyOn(versions,'mergeReviewedSource');
+  try{
+    await expect(runAutomaticArchitectureUpdate({...sample.options,signal:stop.signal,onProgress:p=>{
+      if(p.phase==='Architecture updated')stop.abort();
+    }})).rejects.toMatchObject({name:'AbortError'});
+    expect(merge).toHaveBeenCalledTimes(1);
+    expect(merge.mock.calls[0][3]).toHaveLength(2);
+    expect(scans).not.toHaveBeenCalled();
+    expect(await rawRecord(sample.db,STORE,sample.scope)).toEqual(sample.saved);
+    const revision=await activeSourceRevision(sample.scope);
+    expect(revision.sequence).toBe(6);
+    for(const [i,{path}] of sample.changes.entries()){
+      const {target}=await previewSourceVersion(sample.scope,2*i+2);
+      expect(target.summary.file).toBe(path);
+      expect(target.metadata.assuranceUpdate.reviewedCount).toBe(i+1);
+    }
+    const evidence=await rawRecord(sample.db,STORE,sample.scope+':assurance:approved-impact:'+JSON.stringify('other.rb'));
+    expect(evidence.decision).toBe('outside-scope');
+    const result=await runAutomaticArchitectureUpdate({...sample.options,observation:{...sample.observation,generation:revision.sequence}});
+    expect(result.plan.resumed).toBe(3);
+    expect(result.counts.unchangedFiles).toBe(3);
+    expect(sample.analyze).not.toHaveBeenCalled();
+  }finally{merge.mockRestore();scans.mockRestore();sample.db.close();}
+});
+
+test('cancellation before a batch publishes leaves the original version intact',async()=>{
+  const sample=await unchangedFixture();
+  const stop=new AbortController();
+  try{
+    await expect(runAutomaticArchitectureUpdate({...sample.options,signal:stop.signal,onProgress:p=>{
+      if(p.phase==='Saving 3 unchanged file reviews')stop.abort();
+    }})).rejects.toMatchObject({name:'AbortError'});
+    expect((await activeSourceRevision(sample.scope)).sequence).toBe(0);
+    expect(await rawRecord(sample.db,STORE,sample.scope+':metadata')).not.toHaveProperty('assuranceUpdate');
+    expect((await runAutomaticArchitectureUpdate(sample.options)).counts.unchangedFiles).toBe(3);
+  }finally{sample.db.close();}
+});
+
+test('transitive changes through an unchanged adapter publish once per path and reuse the updated graph',async()=>{
+  const paths=['client.js','adapter.js','service.js'];
+  const rows=paths.map((fromFile,i)=>({traceId:'edge-'+i,fromFile,toFile:paths[i+1]||fromFile,from:'run',to:'action',action:'Call',fromDetails:'before'}));
+  const changes=[paths[0],paths[2]].map(path=>({kind:'modified',path}));
+  const sample=await fixture({files:{},rows,changes});
+  const {stageRecord}=require('../code-architecture-storage/chunkedRecord');
+  await putRawRecord(sample.db,STORE,sample.scope,await stageRecord(sample.db,STORE,sample.scope,rows));
+  const indexed=[];
+  sample.analyze.mockImplementation(async({change})=>({rows:rows.filter(row=>row.fromFile===change.path).map(row=>({...row,fromDetails:'after'}))}));
+  try{
+    const result=await runAutomaticArchitectureUpdate({...sample.options,assessDiff:async({change,observation})=>({decision:'analyze',evidence:{path:change.path,baselineSha:observation.baselineSha,targetSha:observation.targetSha}}),
+      stage:args=>{
+        indexed.push(args.rowIndex.relationships?.root);
+        return sample.stage(args);
+      }});
+    expect(sample.analyze.mock.calls.map(([args])=>args.change.path)).toEqual([...paths].reverse());
+    expect(indexed.every(Boolean)).toBe(true);
+    expect(new Set(indexed).size).toBe(3);
+    expect(result.files).toBe(3);
+    expect(result.revision.commitSha).toBe(sha('b'));
+    expect((await readRecord(sample.db,STORE,sample.scope)).map(row=>row.traceId)).toEqual(rows.map(row=>row.traceId));
   }finally{sample.db.close();}
 });

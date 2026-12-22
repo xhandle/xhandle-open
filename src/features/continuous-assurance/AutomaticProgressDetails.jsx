@@ -12,6 +12,19 @@ export default function AutomaticProgressDetails({progress}){
   useEffect(()=>{setNow(Date.now());if(progress?.status!=='running')return undefined;
     const timer=setInterval(()=>setNow(Date.now()),5000);return ()=>clearInterval(timer);
   },[progress?.status]);
+  if(progress?.repositoryProgress&&progress.status==='review-required'){
+    return <div className="as-progress-details">{progress.completed} of {progress.total} files accounted for · {progress.deferredFiles?.length} unresolved · Architecture unchanged</div>;
+  }
+  if(progress?.repositoryProgress){
+    const {verified,restored,retries,failures,failed,lastIssue,active,queued,capacityMessage,target}=progress.repositoryProgress;
+    return <div className="as-progress-details">
+      <span>{progress.repositoryProgress.screened||0} screened out · {verified} analyzed · {progress.repositoryProgress.pendingReview||0} pending review · {restored} sections reused · {retries} retries · {failed} sections needing attention</span>
+      {failures&&<span>Failed requests · {failures.truncated} truncated · {failures.timeout} timed out · {failures.validation} validation · {failures.transport} transport</span>}
+      <span>{active-queued} in flight · {queued} waiting for capacity · target {target} output tokens</span>
+      {capacityMessage&&<p>{capacityMessage}</p>}
+      {lastIssue&&<p>Most recent issue — {lastIssue}</p>}
+    </div>;
+  }
   if(!progress?.totalChunks)return null;
   const age=progress.lastSavedAt?Math.max(0,Math.floor((now-progress.lastSavedAt)/1000)):null;
   const elapsed=age===null?'Awaiting first saved section':age<60?`${age}s ago`:`${Math.floor(age/60)}m ${age%60}s ago`;

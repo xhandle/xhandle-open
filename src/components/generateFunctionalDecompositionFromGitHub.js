@@ -2080,7 +2080,11 @@ async function requestOpenAIProxyJsonWithMetrics({ metricsRun = null, ...params 
   const adaptive = isClaudeProvider(guard?.settings?.provider || settingsFromAuth(buildAIAuthOpts()).provider);
   const operation = async requestSignal => {
     const startedAt = performance.now();
-    const { payload } = await requestOpenAIProxyWithRetry({ ...params, onCapacityStatus: message => analysisRecoveryReporters.get(metricsRun)?.(message), onAttempt: ({ queueMs }) => {
+    const { payload } = await requestOpenAIProxyWithRetry({ ...params, onCapacityStatus: message => {
+      params.onCapacityStatus?.(message);
+      analysisRecoveryReporters.get(metricsRun)?.(message);
+    }, onAttempt: ({ queueMs }) => {
+      params.onAttempt?.({queueMs});
       if (metricsRun) { metricsRun.requestAttempts = (metricsRun.requestAttempts || 0) + 1; metricsRun.requestQueueMs = (metricsRun.requestQueueMs || 0) + queueMs; }
     }, signal: requestSignal, runGuard: params.runGuard || (metricsRun ? analysisRunGuards.get(metricsRun) : null) });
     const result = extractAITextFromPayload(payload);
@@ -2091,6 +2095,7 @@ async function requestOpenAIProxyJsonWithMetrics({ metricsRun = null, ...params 
       usage: payload.usage,
       durationMs: performance.now() - startedAt,
     });
+    params.onUsage?.(payload.usage || payload.raw?.usage);
     if (payload?.choices?.some(choice => choice.finish_reason === "length") || payload?.finish_reason === "length") throw incompleteResponse("The AI response exceeded its output capacity.", "FUNCTIONAL_RESPONSE_TRUNCATED");
     return { ...payload, result };
   };
@@ -2121,7 +2126,7 @@ export function createSemanticTransport(beforeRequest, production) {
   const guard = production?.guard || createRunGuard(() => settingsFromAuth(buildAIAuthOpts()));
   if (beforeRequest) guard.beforeRequest = beforeRequest;
   let routine;
-  const send = async (prompt, signal, { kind, route, experimentProfileHeader }) => {
+  const send = async (prompt, signal, { kind, route, experimentProfileHeader, maxTokens, onAttempt, onCapacityStatus, onUsage }) => {
     guard.check();
     if (route === 'sonnet' && !routine) {
       if (!isClaudeProvider(guard.settings.provider)) throw Error('Mixed routing requires Claude.');
@@ -2133,9 +2138,13 @@ export function createSemanticTransport(beforeRequest, production) {
       routine.beforeRequest = beforeRequest;
     }
     const runGuard = route === 'sonnet' ? routine : guard;
+    const outputLimit=kind==='repository-update'
+      ? Math.min(8192,Math.max(2048,maxTokens || 6144))
+      : ['capabilities', 'global-review', 'screening','module','hierarchy','critique','repair'].includes(kind) ? 16000 : 6000;
     const { result } = await requestOpenAIProxyJsonWithMetrics({
       prompt, signal, runGuard, experimentProfileHeader, bearer: getLocalAccessToken(),
-      metricsRun: production?.metricsRun, label: (production ? 'Architecture ' : 'Architecture experiment ') + kind, maxTokens: ['capabilities', 'global-review', 'screening','module','hierarchy','critique','repair'].includes(kind) ? 16000 : 6000, jsonMode: true,
+      metricsRun: production?.metricsRun, label: (production ? 'Architecture ' : 'Architecture experiment ') + kind,
+      maxTokens:outputLimit, jsonMode:true, onAttempt, onCapacityStatus, onUsage,
     });
     return result;
   };

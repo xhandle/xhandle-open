@@ -79,6 +79,7 @@ function SourceMonitor({visible,project, repo, sourcePicker, onSourceUpdated, on
   }
   const [fileReview,setFileReview]=useState(null);
   const [tab,setTab] = useState('Overview');
+  const [repositoryMode,setRepositoryMode]=useState(false);
   const [sha,setSha] = useState(repo.commitSha || '');
   const preferenceKey='xhandle:continuous-assurance:schedule:'+source;
   const [schedule,setSchedule]=useState(()=>{try{return JSON.parse(localStorage.getItem(preferenceKey)) || {enabled:false,frequency:'nightly'};}catch{return {enabled:false,frequency:'nightly'};}});
@@ -173,7 +174,7 @@ function SourceMonitor({visible,project, repo, sourcePicker, onSourceUpdated, on
       const observed = await recordObservation(report,abort.signal,version);
       if (applyAutomatic) {
         setReviewProgress([{at:Date.now(),reviews:0}]);
-        const result = await runAutomaticArchitectureUpdate({scope:storageScope,repo,observation:observed,
+        const result = await runAutomaticArchitectureUpdate({scope:storageScope,repo,observation:observed,repositoryMode,
           openObservations:database,signal:abort.signal,onProgress:progress=>{
             if(abort.signal.aborted)return;
             progressState=mergeAutomaticProgress(progressState,progress);
@@ -246,7 +247,7 @@ function SourceMonitor({visible,project, repo, sourcePicker, onSourceUpdated, on
   const checkRef=useRef(check);
   checkRef.current=check;
   const scheduleNext=()=> {
-    const now=new Date();
+    const now=new Date(Date.now());
     if(schedule.frequency==='nightly')return new Date(now.getFullYear(),now.getMonth(),now.getDate()+1).getTime();
     return now.getTime()+Number(schedule.frequency)*3600000;
   };
@@ -308,6 +309,8 @@ function SourceMonitor({visible,project, repo, sourcePicker, onSourceUpdated, on
     {error&&<p className="as-alert" role="alert">{error}</p>}
     <div className={'as-body '+(tab==='Overview'?'as-overview':'as-detail')}>
     {tab==='Overview'&&<>
+      {updateMode==='automatic'&&<label className="as-update-policy"><input type="checkbox" checked={repositoryMode} disabled={busy} onChange={e=>setRepositoryMode(e.target.checked)}/> Analyze changes together · Preview
+        <span className="as-automation-help"> Use the saved architecture for repository-wide updates during this session.</span></label>}
       <DriftOverview updateProgress={automaticState} generation={generation} latest={latest} history={history} checkpoint={checkpoint} reviewProgress={reviewProgress} chunkProgress={chunkProgress?.path===automaticState?.path?chunkProgress:null} reviewRunning={automaticState?.status==='running'} sha={sha} busy={busy} setSha={setSha} check={()=>check()} openTab={setTab}/>
     </>}
     {(tab==='Overview' || automaticState?.status==='running' || automaticState?.status==='checking') && <section className="as-update-policy">

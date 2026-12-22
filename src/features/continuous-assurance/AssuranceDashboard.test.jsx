@@ -314,3 +314,48 @@ test('a running check survives leaving the workspace and viewing another source,
     expect(document.querySelector('#activities-dropdown').textContent).toContain('Architecture baseline updated');
   }finally{act(()=>root.unmount());run.mockRestore();}
 });
+
+test('nightly monitoring uses the selected repository review mode once when due',async()=>{
+  const project={id:'nightly',name:'Example',repos:[{id:'r',owner:'example',repo:'source',branch:'main',commitSha:'a'.repeat(40)}]};
+  const key='xhandle:continuous-assurance:schedule:'+JSON.stringify([project.id,'r','main']);
+  const dueKey=key+':next:nightly',modeKey=key+':architecture-updates';
+  const due=new Date();
+  due.setHours(24,0,0,0);
+  localStorage.setItem(key,JSON.stringify({enabled:true,frequency:'nightly'}));
+  localStorage.setItem(modeKey,'automatic');
+  localStorage.setItem(dueKey,String(due.getTime()));
+  const clock=jest.spyOn(Date,'now').mockReturnValue(due.getTime()-1000);
+  const intervals=jest.spyOn(window,'setInterval');
+  const run=jest.spyOn(require('./automaticArchitectureUpdate'),'runAutomaticArchitectureUpdate')
+    .mockRejectedValue(Error('synthetic stop'));
+  assessRepository.mockResolvedValue({targetSha:'b'.repeat(40),baselineSha:'a'.repeat(40),
+    outstanding:[{kind:'modified',path:'src/changed.js'}],sinceLastCheck:null});
+  const host=document.createElement('div'),root=createRoot(host);
+  const wait=async predicate=>{
+    for(let i=0;i<100;i++){
+      await act(async()=>{await new Promise(resolve=>setTimeout(resolve,10));});
+      if(predicate())return;
+    }
+    throw Error('Dashboard did not settle');
+  };
+  try{
+    act(()=>root.render(<AssuranceDashboard projects={[project]}/>));
+    const checkbox=()=>host.querySelector('.as-update-policy input');
+    await wait(()=>checkbox()&&!checkbox().disabled);
+    const tick=intervals.mock.calls.find(([,ms])=>ms===30000)[0];
+    act(()=>checkbox().click());
+    act(()=>tick());
+    expect(run).not.toHaveBeenCalled();
+    clock.mockReturnValue(due.getTime());
+    act(()=>tick());
+    await wait(()=>host.textContent.includes('synthetic stop')&&!checkbox().disabled);
+    expect(run).toHaveBeenCalledWith(expect.objectContaining({repositoryMode:true}));
+    expect(Number(localStorage.getItem(dueKey))).toBeGreaterThan(due.getTime());
+    act(()=>tick());
+    expect(run).toHaveBeenCalledTimes(1);
+  }finally{
+    act(()=>root.unmount());
+    run.mockRestore();intervals.mockRestore();clock.mockRestore();
+    for(const item of [key,modeKey,dueKey])localStorage.removeItem(item);
+  }
+});

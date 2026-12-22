@@ -1,3 +1,5 @@
+import {relationshipIndex,pinnedReviewReader} from './repositoryReviewPlan';
+import {reviewRowCache} from './reviewRowCache';
 import {isExcludedArchitecturePath,isTestSourcePath,architectureExclusionReason} from '../code-architecture-context/architectureSourceScope';
 import {createAnalysisLookahead,independentCandidates} from './analysisLookahead';
 import {assuranceLookaheadLimit} from './assuranceCapacity';
@@ -42,19 +44,23 @@ async function netChanges(observation,openObservations,signal) {
 async function architecturePlan(scope, observation, jobs, signal) {
   const fileJobs = new Map([...jobs.values()].flatMap(change => [change.path,change.previousPath].filter(Boolean).map(path => [path,change])));
   const db = await openCbaIndexedDB();
+  const pendingCallers=new Set(),index=relationshipIndex();
+  let rowCount=0;
   const affectedCallers = new Set(), dependencies = new Map();
   try {
     const rows = await rawRecord(db,STORE,scope,{signal});
     if (!rows) throw Error('This source has no saved architecture to update.');
     for await (const batch of iterateRecordFields(db,STORE,rows,['fromFile','toFile','lineage'],{signal})) {
+      rowCount+=batch.length;
       for (const row of batch) {
+        index.add(row);
         if (isExcludedArchitecturePath(row.fromFile)) {
           // Excluded callers cannot invalidate production work. A removed file
           // that owns saved rows still needs metadata-only retirement.
           if(row.lineage?.status!=='historical' && fileJobs.has(row.fromFile))fileJobs.get(row.fromFile).referenced=true;
           continue;
         }
-        if (row.fromFile && row.lineage?.impactedAtCommit === observation.targetSha && row.lineage?.impactAssessedAtCommit !== observation.targetSha) affectedCallers.add(row.fromFile);
+        if (row.fromFile && row.lineage?.impactedAtCommit === observation.targetSha && row.lineage?.impactAssessedAtCommit !== observation.targetSha) {affectedCallers.add(row.fromFile);pendingCallers.add(row.fromFile);}
         if (row.fromFile && row.fromFile !== row.toFile && fileJobs.get(row.toFile)?.kind === 'deleted') affectedCallers.add(row.fromFile);
         if (row.lineage?.status === 'historical') continue;
         if(row.fromFile && row.toFile && row.fromFile!==row.toFile){
@@ -80,11 +86,11 @@ async function architecturePlan(scope, observation, jobs, signal) {
       jobs.set(path,{...(jobs.get(path)||{kind:'modified',path}),impacted:true,referenced:true});
       reviewed.delete(path);
     }
-    return {jobs,reviewed,dependencies};
+    return {jobs,reviewed,dependencies,rowIndex:{root:rows.root,rowCount,pendingCallers,relationships:index.finish(rows.root)}};
   } finally {db.close();}
 }
 
-async function applyUpdate({scope,repo,observation,openObservations,signal,onProgress:emit,stage,assessDiff}) {
+async function applyUpdate({repositoryMode,repositoryTools,scope,repo,observation,openObservations,signal,onProgress:emit,stage,assessDiff}) {
   if (!observation.baselineSha || observation.origin === 'runner' || observation.coverage) {
     throw Error('Check the repository against its original commit before automatic updates.');
   }
@@ -116,7 +122,7 @@ async function applyUpdate({scope,repo,observation,openObservations,signal,onPro
       jobs.set(job.previousPath,{kind:'deleted',path:job.previousPath,impacted:false,referenced:false});
     }else recordExclusion(path);
   }
-  let sequence=current.sequence,previousTarget;
+  let sequence=current.sequence,previousTarget,pendingPublication;
   const stateDb=await openCbaIndexedDB();
   try{
     const metadata=await rawRecord(stateDb,STORE,scope+':metadata',{signal});
@@ -124,6 +130,7 @@ async function applyUpdate({scope,repo,observation,openObservations,signal,onPro
     if(update&&!update.synchronized){
       if(update.baselineSha!==observation.baselineSha)throw Error('The interrupted baseline changed. Check the repository again.');
       if(update.targetSha!==observation.targetSha)previousTarget=update.targetSha;
+      else if(update.repositoryReview?.publication)pendingPublication=update.repositoryReview.publication;
     }
   }finally{stateDb.close();}
   const plan={...countsByKind,baselineSha:observation.baselineSha,targetSha:observation.targetSha,previousTarget,
@@ -136,18 +143,45 @@ async function applyUpdate({scope,repo,observation,openObservations,signal,onPro
     sequence=await reconcileInterruptedSource(scope,{sequence,baselineSha:observation.baselineSha,targetSha:previousTarget,signal});
   }
   stopped(signal);
+  if(pendingPublication){
+    // A repository merge already committed all rows. Only finalize that exact
+    // merge, even if the application restarted with repository mode disabled.
+    const {report,changes,paths,mergeSequence}=pendingPublication;
+    if(mergeSequence!==sequence || changes.length!==jobs.size ||
+       changes.some(([path,kind])=>jobs.get(path)?.kind!==kind) ||
+       paths.length!==report.files || [...jobs.keys()].some(path=>!paths.includes(path)))
+      throw Error('The interrupted repository comparison changed. Check source history.');
+    onProgress({status:'running',phase:'Completing saved repository update',completed:paths.length,total:paths.length});
+    const revision=await completeAutomaticUpdate(scope,{sequence,expectedPaths:new Set(paths),baselineSha:observation.baselineSha,
+      targetSha:observation.targetSha,report,signal});
+    return {...report,revision};
+  }
   if(!observation.total){
     if(current.commitSha===observation.targetSha)return {files:0,counts:{new:0,modified:0,removed:0,impacted:0,unchangedFiles:0},plan,revision:{...current,sequence}};
     if(!await originalSourceCheckpoint(scope))await protectSourceCheckpoint(scope,{baselineSha:observation.baselineSha});
     return completeUnchangedSource(scope,{sequence,baselineSha:observation.baselineSha,targetSha:observation.targetSha,signal});
   }
   onProgress({status:'running',phase:'Preparing scoped analysis',completed:0});
-  const {reviewed,dependencies} = await architecturePlan(scope,observation,jobs,signal);
+  onProgress({status:'running',phase:'Indexing dependencies across the repository comparison',completed:0});
+  const changedPaths=new Set(jobs.keys());
+  const {reviewed,dependencies,rowIndex} = await architecturePlan(scope,observation,jobs,signal);
   for(const [path,job] of jobs){
     if(isExcludedArchitecturePath(path) && job.kind==='deleted' && !job.referenced && !reviewed.has(path)){
       jobs.delete(path);
       recordExclusion(path);
       plan.excludedTests=excludedTests;plan.excludedNonProduction=excludedNonProduction;
+    }
+  }
+  const repositoryReview=repositoryMode && [...jobs.values()].every(change=>['added','modified'].includes(change.kind));
+  if(repositoryReview){
+    // Changing a target can affect an unchanged caller. Only follow direct
+    // active edges into the original diff, never recursively expand the graph.
+    for(const [path,targets] of dependencies){
+      if(jobs.has(path)||isExcludedArchitecturePath(path))continue;
+      for(const dependency of targets)if(changedPaths.has(dependency)){
+        jobs.set(path,{kind:'modified',path,impacted:true,referenced:true});
+        break;
+      }
     }
   }
   const inScope=observation.total-plan.excludedTests-plan.excludedNonProduction;
@@ -159,17 +193,34 @@ async function applyUpdate({scope,repo,observation,openObservations,signal,onPro
   }
   const start=await previewSourceVersion(scope,0);
   if(start.sequence!==sequence)throw Error('The architecture changed while planning. Check the repository again.');
+  if(repositoryReview){
+    const {savedRepositoryUpdate}=await import('./savedRepositoryUpdate');
+    return savedRepositoryUpdate({scope,repo,start,jobs,changedPaths,plan,signal,onProgress,read:repositoryTools?.read,request:repositoryTools?.request});
+  }
   const fileScope = await baselineFileTypes(scope,signal);
+  rowIndex.readMetadata=reviewRowCache(['rowRef','fromFile','toFile','lineage']);
+  const readRelationships=reviewRowCache(['fromFile','toFile','from','to','action','lineage']);
   const pairedAssessments=new Map();
+  function knownAssessment(change) {
+    if(change.kind==='added'){
+      if(!fileScope.types.length)throw Object.assign(new Error('The baseline file types are unavailable. Restore the baseline analysis selection before analyzing new files.'),{code:'BASELINE_FILE_TYPES_UNAVAILABLE'});
+      const type=architectureFileType(change.path);
+      if(!fileScope.types.includes(type))return {decision:'outside-scope',evidence:{version:1,method:'baseline-file-type-filter-v1',decision:'outside-scope',path:change.path,baselineSha:observation.baselineSha,targetSha:observation.targetSha,fileType:type,baselineFileTypes:fileScope.types,scopeMethod:fileScope.method,reason:'This new file type was not considered in the baseline analysis.'}};
+    }
+    return pairedAssessments.get(change.path);
+  }
   const scheduler=new DependencyReviewScheduler(dependencies,reviewed);
+  scheduler.plan(jobs.keys());
+  const readFile=pinnedReviewReader();
   const endpoints=new Map();
   lookahead=stage===stageSourceChange ? createAnalysisLookahead({
-    prepare:args=>scopedProviderContext({...args,endpoints}),
-    analyze:args=>analyzeWithProvider({...args,endpoints}),signal,limit:assuranceLookaheadLimit,
+    prepare:args=>scopedProviderContext({...args,endpoints,relationships:rowIndex.relationships}),
+    analyze:args=>analyzeWithProvider({...args,endpoints,readFile,relationships:rowIndex.relationships}),signal,limit:assuranceLookaheadLimit,
   }) : null;
   const deferred=new Map();
   const pending=()=>[...jobs.keys()].filter(path=>!reviewed.has(path)&&!deferred.has(path));
   const deferCallers=()=>{
+    if(!deferred.size)return;
     let changed=true;
     while(changed){
       changed=false;
@@ -194,12 +245,7 @@ async function applyUpdate({scope,repo,observation,openObservations,signal,onPro
       scheduler.begin(change.path);
       try {
       const source = supportsScopedFile(change.path);
-      let diffAssessment;
-      if(change.kind==='added'){
-        if(!fileScope.types.length)throw Object.assign(new Error('The baseline file types are unavailable. Restore the baseline analysis selection before analyzing new files.'),{code:'BASELINE_FILE_TYPES_UNAVAILABLE'});
-        const type=architectureFileType(change.path);
-        if(!fileScope.types.includes(type))diffAssessment={decision:'outside-scope',evidence:{version:1,method:'baseline-file-type-filter-v1',decision:'outside-scope',path:change.path,baselineSha:observation.baselineSha,targetSha:observation.targetSha,fileType:type,baselineFileTypes:fileScope.types,scopeMethod:fileScope.method,reason:'This new file type was not considered in the baseline analysis.'}};
-      }
+      let diffAssessment=knownAssessment(change);
       if(!diffAssessment && diagnosticCandidate(change)){
         onProgress({status:'running',phase:'Checking diagnostic script for application impact',path:change.path,completed,total:jobs.size});
         diffAssessment=await assessDiagnosticSource({repo,change,observation,signal});
@@ -211,7 +257,12 @@ async function applyUpdate({scope,repo,observation,openObservations,signal,onPro
           const pair=await assessNpmPair({repo,observation,change,jobs,signal});
           if(pair)for(const [path,result] of pair)pairedAssessments.set(path,result);
         }
-        diffAssessment=pairedAssessments.get(change.path) || await assessDiff({scope,repo,observation,change,signal});
+        if(lookahead?.has(change.path)){
+          const snapshot=await sourceSnapshotForReview(scope);
+          if(snapshot.sequence!==sequence)throw Error('The architecture changed during analysis. Check the repository again.');
+          diffAssessment=await lookahead.assessment({scope,observation,change,baseRows:snapshot.current.rows});
+        }
+        diffAssessment=pairedAssessments.get(change.path) || diffAssessment || await assessDiff({scope,repo,observation,change,signal,readRelationships,readFile,relationships:rowIndex.relationships});
         stopped(signal);
       }
       const noArchitecture = !source && !change.referenced && documentation(change.path);
@@ -221,39 +272,79 @@ async function applyUpdate({scope,repo,observation,openObservations,signal,onPro
       if(revision.sequence!==sequence)throw Error('The architecture changed during analysis. Check the repository again.');
       const observed = {...observation,generation:revision.sequence,previousTarget};
       const progressBase = {path:change.path,completed,total:jobs.size,impactReason:change.impactReason};
-      const args = {scope,repo,observation:observed,change,signal,diffAssessment,deferBaselineAdvance:true,automatic:true,
+      const args = {scope,repo,rowIndex,observation:observed,change,signal,diffAssessment,deferBaselineAdvance:true,automatic:true,
         provider:!noArchitecture && (change.impacted || !change.path.endsWith('.py')) && change.kind !== 'deleted',
         reviewReason:noArchitecture ? 'Documentation assessment found no saved architecture relationships for this file.' : undefined,
         onProgress:progress => onProgress({...progress,status:'running',...progressBase,
           phase:progress.message || 'Analyzing scoped architecture'})};
       if(lookahead){
         args.analyze=lookahead.consume;
+        await lookahead.promote(change.path,args.provider && !['outside-scope','no-impact'].includes(diffAssessment?.decision));
         if(lookahead.available){
           const eligible=remaining.filter(path=>{
             const job=jobs.get(path);
             return !lookahead.has(path) && job.kind!=='deleted' && !diagnosticCandidate(job) && supportsScopedFile(path) && !path.endsWith('.py') &&
-              (job.impacted || (job.kind==='added' && fileScope.types.includes(architectureFileType(path))));
+              (job.impacted || job.kind==='modified' || (job.kind==='added' && fileScope.types.includes(architectureFileType(path))));
           });
           let snapshot;
           for(const candidate of independentCandidates(change.path,remaining,scheduler.dependencies,eligible)){
             if(!snapshot)snapshot=await sourceSnapshotForReview(scope);
             if(snapshot.sequence!==sequence)throw Error('The architecture changed during analysis. Check the repository again.');
-            lookahead.start({scope,repo,observation:observed,change:jobs.get(candidate),baseRows:snapshot.current.rows});
+            const job=jobs.get(candidate);
+            const triage=job.kind==='modified' && !job.impacted
+              ? inputs=>assessDiff({...inputs,readRelationships,readFile,relationships:rowIndex.relationships}) : undefined;
+            lookahead.start({scope,repo,observation:observed,change:job,baseRows:snapshot.current.rows},triage);
             if(!lookahead.available)break;
           }
         }
       }
+      let nextIndex;
+      args.onIndexed=index=>{nextIndex=index;};
       let proposal = await stage(args);
       if (source && change.kind !== 'deleted' && !args.provider && (proposal.unmanaged || proposal.sourceChanged)) {
+        nextIndex=null;
         proposal = await stage({...args,provider:true,semanticChanges:proposal.changedSymbols});
       }
       stopped(signal);
       if (proposal.unmanaged) throw Object.assign(Error('Scoped analysis could not reconcile all relationships. Review its proposal manually.'),{code:'ARCHITECTURE_IMPACT_REVIEW_REQUIRED'});
-      await mergeReviewedSource(scope,proposalKey(scope,observed,change),proposal.id);
-      sequence+=2;
+      // Only combine decisions already known without fetching or analyzing another file.
+      // A dependency, uncertain verdict or changed source ends the batch.
+      const batch=[change], extra=[];
+      let last=proposal;
+      if (proposal.unchangedReview) {
+        let candidates=remaining.filter(path=>path!==change.path);
+        while(candidates.length && batch.length<32){
+          const next=jobs.get(scheduler.next(candidates));
+          if(next.impacted || next.referenced || !['modified','added'].includes(next.kind) ||
+             isExcludedArchitecturePath(next.path) || (next.kind==='added' && !fileScope.types.length))break;
+          const assessment=knownAssessment(next);
+          const doc=documentation(next.path);
+          if(!['outside-scope','no-impact'].includes(assessment?.decision) &&
+             (!doc || !rowIndex.relationships || rowIndex.relationships.positions.has(next.path)))break;
+          stopped(signal);
+          const generation=sequence+2*batch.length;
+          const nextObservation={...observed,generation};
+          const staged=await stage({...args,change:next,observation:nextObservation,
+            priorReview:{sequence:generation,current:last.result},provider:!doc,
+            reviewReason:doc?'Documentation assessment found no saved architecture relationships for this file.':undefined,
+            diffAssessment:assessment,onProgress:undefined});
+          if(!staged.unchangedReview)throw Error('Architecture changed during batch review.');
+          extra.push({key:proposalKey(scope,nextObservation,next),id:staged.id});
+          last=staged;
+          batch.push(next);
+          candidates=candidates.filter(path=>path!==next.path);
+        }
+      }
+      stopped(signal);
+      if(extra.length)onProgress({status:'running',phase:'Saving '+batch.length+' unchanged file reviews',...progressBase});
+      await mergeReviewedSource(scope,proposalKey(scope,observed,change),proposal.id,extra,signal);
+      sequence+=2*batch.length;
+      if(nextIndex && nextIndex.root===proposal.result.rows.root){
+        Object.assign(rowIndex,nextIndex);
+        for(const target of nextIndex.targets)scheduler.invalidatedBy(change.path,target);
+      }
       if(proposal.reused)plan.reused++;
-      reviewed.add(change.path);
-      scheduler.completed(change.path);
+      for(const item of batch){reviewed.add(item.path);scheduler.completed(item.path);}
       for (const path of proposal.impactFiles || []) {
         if(isExcludedArchitecturePath(path) || path===change.path || jobs.get(path)?.kind==='deleted')continue;
         scheduler.invalidatedBy(path,change.path);

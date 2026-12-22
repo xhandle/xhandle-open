@@ -18,7 +18,8 @@ export async function contextIdentity(context,signal){
 export function createAnalysisLookahead({prepare,analyze,signal,limit=()=>1}) {
   const pending=new Map();
   const stats={started:0,reused:0,discarded:0};
-  const slots=()=>Math.max(0,limit()-pending.size);
+  const background=()=>[...pending.values()].filter(entry=>!entry.foreground);
+  const slots=()=>Math.max(0,limit()-background().length);
   const key=args=>JSON.stringify([args.scope,args.observation.targetSha,args.change]);
   const controller=new AbortController();
   const abort=()=>controller.abort();
@@ -27,19 +28,25 @@ export function createAnalysisLookahead({prepare,analyze,signal,limit=()=>1}) {
   const check=()=>{if(controller.signal.aborted)throw new DOMException('Automatic update stopped','AbortError');};
   const context=async args=>{check();const value=await prepare({...args,signal:controller.signal});check();return value;};
   return {
-    start(args) {
+    start(args,assess) {
       if(controller.signal.aborted || !slots() || pending.has(args.change.path))return;
-      const entry={key:key(args)};
+      const entry={key:key(args),root:args.baseRows?.root};
       pending.set(args.change.path,entry);
       stats.started++;
       entry.promise=(async()=>{
+        if(assess){
+          entry.verdict=Promise.resolve().then(()=>{check();return assess({...args,signal:controller.signal});});
+          const verdict=await entry.verdict;
+          check();
+          if(verdict.decision!=='analyze')return {skipped:true};
+        }
         const preparedContext=await context(args);
         entry.context=await contextIdentity(preparedContext,controller.signal);
         check();
         // Capacity may fall while evidence is loading. Keep foreground work
         // available even if a speculative request can no longer start.
-        const dispatched=[...pending.values()].filter(item=>item.dispatched).length;
-        if(dispatched>=limit()){
+        const dispatched=background().filter(item=>item.dispatched).length;
+        if(!entry.foreground && dispatched>=limit()){
           pending.delete(args.change.path);
           stats.discarded++;
           return {skipped:true};
@@ -48,6 +55,22 @@ export function createAnalysisLookahead({prepare,analyze,signal,limit=()=>1}) {
         const result=await analyze({...args,signal:controller.signal,preparedContext,onProgress:()=>{}});
         check();return {result};
       })().catch(error=>({error})); // Never leave a rejected speculative promise unhandled.
+    },
+    async assessment(args){
+      const entry=pending.get(args.change.path);
+      // Only reuse a verdict for the exact immutable graph it was based on.
+      if(!entry?.verdict || !entry.root || entry.root!==args.baseRows?.root || entry.key!==key(args))return;
+      try{return await entry.verdict;}catch{check();return undefined;}
+    },
+    async promote(path,needsAnalysis){
+      const entry=pending.get(path);
+      if(!entry)return;
+      if(needsAnalysis){entry.foreground=true;return;}
+      const outcome=await entry.promise;
+      check();
+      pending.delete(path);
+      if(outcome.skipped)stats.reused++;
+      else stats.discarded++;
     },
     async consume(args) {
       check();

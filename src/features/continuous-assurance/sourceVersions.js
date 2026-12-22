@@ -160,30 +160,41 @@ export async function restoreSourceVersion(scope,preview,signal) {
   });
 }
 
-async function publishVersion(db,scope,fresh,targetKey,expectedTarget,merging,completion=false) {
+async function publishVersion(db,scope,fresh,targetKey,expectedTarget,merging,completion=false,additional=[]) {
   const tx=db.transaction(STORE,'readwrite'),done=transactionDone(tx),store=tx.objectStore(STORE);
-  const keys=[...liveKeys(scope),sequenceKey(scope),targetKey,...(fresh.manualGuard?[fresh.manualGuard.key]:[])];
+  const keys=[...liveKeys(scope),sequenceKey(scope),targetKey,...additional.map(item=>item.key),...(fresh.manualGuard?[fresh.manualGuard.key]:[])];
   const reads=keys.map(key=>store.get(key));let failure;
   reads.at(-1).onsuccess=()=>{
     try{
-      const [rows,run,metadata,deleted,cleanup,sequence,target,journal]=reads.map(r=>r.result?.value);
+      const [rows,run,metadata,deleted,cleanup,sequence,target,...others]=reads.map(r=>r.result?.value);
       if((sequence || 0)!==fresh.sequence||deleted||cleanup||!equal({rows,run,metadata},fresh.current)||!equal(target,expectedTarget))throw Error('Concurrent edit detected. Reopen the comparison.');
-      if(fresh.manualGuard&&!equal(journal,fresh.manualGuard.root))throw Error('Repository history changed. Reopen the oldest pending review.');
-      const at=new Date().toISOString(),prior=(sequence || 0)+1,restored=prior+1;
-      function append(id,kind,record,count){
-        const summary={id,kind,createdAt:at,rowCount:count,commitSha:record.metadata?.assuranceBaselineSha || record.metadata?.commitSha || record.summary?.commitSha || '',restoredFrom:kind==='Restored'?fresh.id:null, ...(completion && kind==='Automatic update' ? {automatic:record.metadata.automaticAssurance} : {}), ...(merging && kind==='Merged' ? {file:expectedTarget.file || 'Commit review',targetSha:expectedTarget.targetSha,automatic:expectedTarget.automatic || false,impact:expectedTarget.impact,operations:expectedTarget.counts,pagesKey:expectedTarget.pagesKey,pages:expectedTarget.pages} : {})};
-        store.add({key:versionPrefix(scope)+id,value:{...record,summary}});
-        store.add({key:versionPrefix(scope)+id+':summary',value:summary});
+      if(fresh.manualGuard&&!equal(others.at(-1),fresh.manualGuard.root))throw Error('Repository history changed. Reopen the oldest pending review.');
+      if(additional.some(({proposal},i)=>!equal(others[i],proposal)))throw Error('Concurrent review edit detected.');
+      const at=new Date().toISOString();
+      let restored=sequence || 0;
+      function recordPair(fresh,expectedTarget){
+        const prior=restored+1;
+        restored=prior+1;
+        function append(id,kind,record,count){
+          const summary={id,kind,createdAt:at,rowCount:count,commitSha:record.metadata?.assuranceBaselineSha || record.metadata?.commitSha || record.summary?.commitSha || '',restoredFrom:kind==='Restored'?fresh.id:null, ...(completion && kind==='Automatic update' ? {automatic:record.metadata.automaticAssurance} : {}), ...(merging && kind==='Merged' ? {file:expectedTarget.file || 'Commit review',targetSha:expectedTarget.targetSha,automatic:expectedTarget.automatic || false,impact:expectedTarget.impact,operations:expectedTarget.counts,pagesKey:expectedTarget.pagesKey,pages:expectedTarget.pages} : {})};
+          store.add({key:versionPrefix(scope)+id,value:{...record,summary}});
+          store.add({key:versionPrefix(scope)+id+':summary',value:summary});
+        }
+        append(prior,completion?'Before baseline update':merging?'Before merge':'Before restoration',fresh.current,fresh.currentCount);
+        append(restored,completion?'Automatic update':merging?'Merged':'Restored',fresh.target,fresh.targetCount);
+        if(merging&&expectedTarget.file){
+          const impactKey=scope+':assurance:approved-impact:'+JSON.stringify(expectedTarget.file);
+          if(expectedTarget.impactAssessment)store.put({key:impactKey,value:expectedTarget.impactAssessment});
+          else store.delete(impactKey);
+        }
       }
-      append(prior,completion?'Before baseline update':merging?'Before merge':'Before restoration',fresh.current,fresh.currentCount);
-      append(restored,completion?'Automatic update':merging?'Merged':'Restored',fresh.target,fresh.targetCount);
-      if(merging&&expectedTarget.file){
-        const impactKey=scope+':assurance:approved-impact:'+JSON.stringify(expectedTarget.file);
-        if(expectedTarget.impactAssessment)store.put({key:impactKey,value:expectedTarget.impactAssessment});
-        else store.delete(impactKey);
+      recordPair(fresh,expectedTarget);
+      for(const {proposal} of additional){
+        recordPair({...fresh,current:proposal.base,target:proposal.result},proposal);
       }
       store.put({key:sequenceKey(scope),value:restored});
-      const values=[fresh.target.rows,fresh.target.run,fresh.target.metadata];
+      const finalRecord=additional.at(-1)?.proposal.result || fresh.target;
+      const values=[finalRecord.rows,finalRecord.run,finalRecord.metadata];
       liveKeys(scope).slice(0,3).forEach((key,i)=>{if(values[i]==null)store.delete(key);else store.put({key,value:values[i]});});
     }catch(error){failure=error;tx.abort();}
   };
@@ -191,7 +202,7 @@ async function publishVersion(db,scope,fresh,targetKey,expectedTarget,merging,co
   notifyBackupDataChanged({db:db.name,stores:[STORE]});
 }
 
-export async function mergeReviewedSource(scope, stageKey, approvalId) {
+export async function mergeReviewedSource(scope, stageKey, approvalId, extra=[], signal) {
   if (!stageKey.startsWith(scope+':assurance:proposal:')) throw Error('Invalid proposal scope.');
   await flushArchitectureWrites(scope);
   return withArchitectureStorageCleanup(scope, async () => {
@@ -209,7 +220,23 @@ export async function mergeReviewedSource(scope, stageKey, approvalId) {
         const [page]=await readSet(db,[proposal.pagesKey+i]);
         if(!Array.isArray(page) || await digestText(JSON.stringify(page))!==proposal.pageHashes[i])throw Error('Review evidence changed. Rebuild the proposal.');
       }
-      await publishVersion(db,scope,{sequence:proposal.sequence,current:proposal.base,target:proposal.result,currentCount,targetCount,manualGuard},stageKey,proposal,true);
+      const additional=[];
+      let previous=proposal;
+      for(const {key,id} of extra){
+        if(signal?.aborted)throw new DOMException('Automatic update stopped','AbortError');
+        const [next]=await readSet(db,[key]);
+        if(!key.startsWith(scope+':assurance:proposal:') || !next || next.id!==id ||
+           !previous.automatic || !previous.unchangedReview || !next.automatic || !next.unchangedReview ||
+           next.sequence!==previous.sequence+2 || next.targetSha!==proposal.targetSha ||
+           !equal(next.base,previous.result) || next.pages!==0 || next.unmanaged ||
+           !equal(next.result.rows,proposal.base.rows) || !equal(next.result.run,proposal.base.run))
+          throw Error('Invalid unchanged file review chain.');
+        await verify(db,scope,next.result,verificationSession);
+        additional.push({key,proposal:next});
+        previous=next;
+      }
+      if(signal?.aborted)throw new DOMException('Automatic update stopped','AbortError');
+      await publishVersion(db,scope,{sequence:proposal.sequence,current:proposal.base,target:proposal.result,currentCount,targetCount,manualGuard},stageKey,proposal,true,false,additional);
     } finally { db.close(); }
   });
 }
