@@ -74,3 +74,23 @@ test('checks direct active callers and resumes a merged comparison without repla
     expect((await readRecord(db,STORE,scope))[0].controlActionDetails).toBe('save when ready');
   }finally{interrupted.mockRestore();db.close();}
 });
+
+test('a missed local exchange blocks publication even after two confident empty answers',async()=>{
+  const db=await openCbaIndexedDB(),scope='cba:repository:coverage',path=row.fromFile;
+  try{
+    await putRawRecord(db,STORE,scope,[row]);
+    await putRawRecord(db,STORE,scope+':metadata',{commitSha:base,sourceType:'github'});
+    const request=jest.fn(async input=>JSON.stringify(input.startsWith('Resolve only')?
+      {review:false,line:2,quote:'dispatch()',reason:'checked',edits:[]}:
+      {files:[{path,review:false,reason:'checked'}],edits:[]}));
+    const run=runAutomaticArchitectureUpdate({scope,repositoryMode:true,repo:{owner:'example',repo:'example'},
+      observation:{baselineSha:base,targetSha:target,total:1,id:1,generation:0},
+      openObservations:async()=>({get:async()=>[{path,kind:'modified'}],close(){}}),
+      repositoryTools:{request,read:async ref=>ref===base?'function load(){save()}':
+        'function dispatch(){save()}\nfunction load(){dispatch()}'}});
+    await expect(run).rejects.toMatchObject({code:'ARCHITECTURE_IMPACT_REVIEW_REQUIRED'});
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(await readRecord(db,STORE,scope)).toEqual([row]);
+    expect((await activeSourceRevision(scope)).commitSha).toBe(base);
+  }finally{db.close();}
+});

@@ -1,3 +1,4 @@
+import {relocateEvidence} from './functionalCoverage';
 import {preparePatch,generatePatch} from './repositoryPatch';
 import {readGitHubSnapshotFile,digestText,listGitHubSnapshot} from '../code-architecture-context/codeSourceAcquisition';
 import {ensureCodeArchitectureTraceIds} from '../code-architecture-hazard-analysis/codeArchitectureHazardUtils';
@@ -98,6 +99,7 @@ export async function savedRepositoryUpdate({scope,repo,start,jobs,changedPaths,
     if(unresolved.length)throw Object.assign(Error('Repository review needs attention. The saved architecture is unchanged. '+unresolved.length+' files flagged. '+unresolved.slice(0,3).map(item=>item.path+' — '+item.reason.slice(0,180)).join(' · ')),{
       code:'ARCHITECTURE_IMPACT_REVIEW_REQUIRED',deferredFiles:unresolved,total:paths.length,completed:paths.length-unresolved.length});
     progress('Verifying and staging repository edits',paths.length);
+    relocateEvidence(saved,comparison);
     const touched=[],counts={added:0,modified:0,retired:0};
     let maxRef=saved.reduce((max,row)=>Math.max(max,+row.rowRef||0),0);
     for(const edit of analysis.changes){
