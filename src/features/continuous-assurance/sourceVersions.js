@@ -180,8 +180,8 @@ async function publishVersion(db,scope,fresh,targetKey,expectedTarget,merging,co
           store.add({key:versionPrefix(scope)+id,value:{...record,summary}});
           store.add({key:versionPrefix(scope)+id+':summary',value:summary});
         }
-        append(prior,completion?'Before baseline update':merging?'Before merge':'Before restoration',fresh.current,fresh.currentCount);
-        append(restored,completion?'Automatic update':merging?'Merged':'Restored',fresh.target,fresh.targetCount);
+        append(prior,expectedTarget.repair?'Before architecture repair':completion?'Before baseline update':merging?'Before merge':'Before restoration',fresh.current,fresh.currentCount);
+        append(restored,expectedTarget.repair?'Architecture repair':completion?'Automatic update':merging?'Merged':'Restored',fresh.target,fresh.targetCount);
         if(merging&&expectedTarget.file){
           const impactKey=scope+':assurance:approved-impact:'+JSON.stringify(expectedTarget.file);
           if(expectedTarget.impactAssessment)store.put({key:impactKey,value:expectedTarget.impactAssessment});
@@ -241,7 +241,7 @@ export async function mergeReviewedSource(scope, stageKey, approvalId, extra=[],
   });
 }
 
-export async function completeAutomaticUpdate(scope, {sequence, expectedPaths, baselineSha, targetSha, report, signal}) {
+export async function completeAutomaticUpdate(scope, {sequence, expectedPaths, baselineSha, targetSha, report, signal, prepareFunctional}) {
   await flushArchitectureWrites(scope);
   return withArchitectureStorageCleanup(scope, async () => {
     const db = await openCbaIndexedDB();
@@ -261,9 +261,17 @@ export async function completeAutomaticUpdate(scope, {sequence, expectedPaths, b
         }
       }
       if(remaining.size || update.pendingImpactCount!==0)throw Error('Architecture review is incomplete.');
-      const target = {...fresh.current,metadata:{...metadata,commitSha:targetSha,
+      const verified=await prepareFunctional?.(fresh.current.rows);
+      if(verified?.functional)report.functional=verified.functional;
+      const rows=verified?.rows||fresh.current.rows;
+      if(verified?.rows){
+        const result=await inspectRecord(db,STORE,rows,{prefix:scope,verifyHashes:true,signal});
+        if(result.kind!=='array'||result.count!==fresh.currentCount)throw Error('Functional update changed the source row count.');
+      }
+      const target = {...fresh.current,rows,metadata:{...metadata,commitSha:targetSha,
+        ...(report.functional?{functionalProcessingError:''}:{}),
         ...(metadata.sourceType === 'github' ? {snapshotId:targetSha} : {}),
-        assuranceBaselineSha:targetSha,assuranceUpdate:{...update,synchronized:true},
+        assuranceBaselineSha:targetSha,assuranceUpdate:{...update,rowsRoot:rows.root,synchronized:true},
         automaticAssurance:{...report,targetSha,baselineSha,completedAt:new Date().toISOString()}}};
       const key = scope + ':assurance:automatic-completion:' + report.id;
       await putRawRecord(db, STORE, key, target);

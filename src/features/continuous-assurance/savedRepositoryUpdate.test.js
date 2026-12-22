@@ -94,3 +94,65 @@ test('a missed local exchange blocks publication even after two confident empty 
     expect((await activeSourceRevision(scope)).commitSha).toBe(base);
   }finally{db.close();}
 });
+
+test('repairs recent coverage and functional hierarchy without advancing the Git baseline',async()=>{
+  const {repairArchitecture}=require('./savedRepositoryUpdate');
+  const {functionalModelIsReady,restoreFunctionalCsvSnapshot}=require('../code-architecture-context/functionalModel');
+  const {functionalHierarchyIsReady}=require('../code-architecture-context/functionalHierarchy');
+  const {listSourceVersions}=require('./sourceVersions');
+  const db=await openCbaIndexedDB(),scope='cba:repository:repair',path=row.fromFile;
+  const repo={owner:'example',repo:'example'};
+  try{
+    await putRawRecord(db,STORE,scope,[row]);
+    await putRawRecord(db,STORE,scope+':metadata',{commitSha:base,sourceType:'github'});
+    await runAutomaticArchitectureUpdate({scope,repositoryMode:true,repo,
+      observation:{baselineSha:base,targetSha:target,total:1,id:1,generation:0},
+      openObservations:async()=>({get:async()=>[{path,kind:'modified'}],close(){}}),
+      repositoryTools:{request:async()=>JSON.stringify({files:[{path,review:false,reason:'checked'}],edits:[]}),
+        read:async ref=>ref===base?'load()':'load(1)'}});
+    const options={scope,repo,onProgress:()=>{},
+      read:async ref=>ref===base?'function load(){save()}':'function emit(){save()}\nfunction load(){emit()}',
+      request:async()=>JSON.stringify({line:2,quote:'emit()',reason:'new dependency',review:false,
+        edits:[[0,2,'emit()',{0:'load',2:'Load records',3:'send',4:'Send records',5:'emit',6:path,7:'Emit records',13:'Function Call'}]]})};
+    const prior=await activeSourceRevision(scope);
+    await expect(repairArchitecture({...options,process:async()=>[]})).rejects.toThrow(/incomplete/);
+    expect(await activeSourceRevision(scope)).toEqual(prior);
+    expect(await readRecord(db,STORE,scope)).toHaveLength(1);
+    const allocation={subsystem:'System',csci:'Records',csc:'Output'};
+    const process=async batch=>{
+      const augmented=batch.map(r=>({...r,functionalCsvSnapshot:{version:1,kind:'data'}}));
+      return restoreFunctionalCsvSnapshot(augmented).map(r=>({...r,functionalAbstraction:{
+        ...r.functionalAbstraction,hierarchyVersion:1,
+        source:{...r.functionalAbstraction.source,id:r.from,architecture:allocation},
+        target:{...r.functionalAbstraction.target,architecture:allocation}
+      }}));
+    };
+    const result=await repairArchitecture({...options,process});
+    expect(result.revision).toEqual({sequence:prior.sequence+2,commitSha:target});
+    const saved=await readRecord(db,STORE,scope);
+    expect(saved).toHaveLength(2);
+    expect(saved[1].to).toBe('emit');
+    expect(functionalModelIsReady(saved)).toBe(true);
+    expect(functionalHierarchyIsReady(saved)).toBe(true);
+    expect((await listSourceVersions(scope))[0].kind).toBe('Architecture repair');
+    expect(result.counts.unchangedFiles).toBe(0);
+    const unused=jest.fn();
+    const repeated=await repairArchitecture({...options,process:unused,request:unused});
+    expect(unused).not.toHaveBeenCalled();
+    expect(repeated.revision).toEqual(result.revision);
+  }finally{db.close();}
+});
+
+test('caller corrections cannot introduce a duplicate behind the reconciliation check',async()=>{
+  const {savedRepositoryUpdate}=require('./savedRepositoryUpdate');
+  const scope='cba:repository:collision',path=row.fromFile;
+  const evidence={path,commitSha:target,line:3,quote:'save()'};
+  const rows=[{...row,sourceEvidence:evidence},{...row,from:'publish',traceId:'second'}];
+  const process=jest.fn();
+  await expect(savedRepositoryUpdate({scope,repo:{repo:'example'},start:{sequence:0,current:{rows}},
+    jobs:new Map([[path,{path,kind:'modified'}]]),changedPaths:new Set([path]),repair:true,
+    plan:{baselineSha:base,targetSha:target},onProgress:()=>{},process,request:jest.fn(),
+    read:async ref=>ref===base?'function load(){save()}':'function load(){}\nfunction publish(){\n save()\n}'}))
+    .rejects.toThrow('duplicate a saved relationship');
+  expect(process).not.toHaveBeenCalled();
+});

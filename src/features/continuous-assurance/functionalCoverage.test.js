@@ -1,4 +1,4 @@
-import {coverageCandidates,relocateEvidence,missingCoverage} from './functionalCoverage';
+import {repairAttribution,sourceOwner,coverageCandidates,relocateEvidence,missingCoverage} from './functionalCoverage';
 import {preparePatch,generatePatch} from './repositoryPatch';
 
 const path='src/view.jsx',base='a'.repeat(40),target='b'.repeat(40);
@@ -74,4 +74,54 @@ test('distinguishes multiline imports from an invocation on the same line as an 
   await expect(generatePatch(plan,async()=>reply([{...addition,line:2,quote:'group'}]))).rejects.toThrow(/import/);
   const valid=await generatePatch(plan,async()=>reply([{...addition,line:3}]));
   expect(valid.report.changes).toHaveLength(1);
+});
+
+test('tracks an external parser by import binding and skips shadowed calls',()=>{
+  const source="import {parse as read} from 'parser';\nfunction tree(x){return read(x)}\nfunction run(read){return read()}";
+  expect(coverageCandidates(path,{before:'',after:source})).toEqual([
+    {caller:'tree',target:'read',line:2,module:'parser'}
+  ]);
+});
+test('rechecks stored rows without a new full review',async()=>{
+  const plan=await makePlan();
+  plan.repair=true;
+  const request=jest.fn(async input=>{
+    expect(input).toContain('Coverage 1');
+    return JSON.stringify({review:false,line:2,quote:'group(items)',reason:'confirmed',edits:[addition]});
+  });
+  const result=await generatePatch(plan,request,null,undefined,undefined,true);
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(result.report.files[0].review).toBe(false);
+  expect(result.report.changes).toHaveLength(1);
+});
+test('corrects only unambiguous callers cited at the pinned target',()=>{
+  const snapshot={after:'function merge(){}\nfunction publish(){\n  report();\n}'};
+  expect(sourceOwner(snapshot,path,3,'merge')).toBe('publish');
+  expect(sourceOwner(snapshot,path,3,'Publication step')).toBe('Publication step');
+  const evidence={commitSha:target,path,line:3,quote:'report()'};
+  const row={from:'merge',fromFile:path,sourceEvidence:evidence};
+  const repairs=repairAttribution([row,{...row,lineage:{status:'historical'}},
+    {...row,sourceEvidence:{...evidence,commitSha:base}}],{target,snapshots:new Map([[path,snapshot]])});
+  expect(repairs).toHaveLength(1);
+  expect(repairs[0].edit.cells[0]).toBe('publish');
+});
+test('writes a pinned scoped package description as plain text while blocking formulas',async()=>{
+  const plan=await makePlan();
+  plan.snapshots.get(path).after="import {group} from '@example/groups';\nfunction View(){return group(items);}";
+  const request=description=>async()=>reply([{...addition,cells:{...addition.cells,7:description}}]);
+  const result=await generatePatch(plan,request('@example/groups organizes items'));
+  expect(result.report.changes[0].cells[7]).toBe('Package @example/groups organizes items');
+  await expect(generatePatch(plan,request('@SUM(1)'))).rejects.toThrow(/formula/);
+});
+
+test('callee definitions never create self-calls and the previous caller requires a real invocation',()=>{
+  const comparison={target,snapshots:new Map([[path,{after:'function save(){return 1;}\nfunction handle(){save();}'}]])};
+  const original={from:'handle',to:'save',fromFile:path,toFile:path,traceId:'entry',fromDetails:'Save request',
+    sourceEvidence:{path,line:1,quote:'return 1',commitSha:target,reason:'Match the enclosing source function.'}};
+  expect(repairAttribution([original],comparison)).toEqual([]);
+  const bad={...original,from:'save'},prior=new Map([['entry',original]]);
+  expect(repairAttribution([bad],comparison,prior)[0].edit).toMatchObject({line:2,cells:{0:'handle'}});
+  expect(repairAttribution([bad],comparison)).toEqual([]);
+  comparison.snapshots.get(path).after='function save(){return 1;}\nfunction handle(){}';
+  expect(repairAttribution([bad],comparison,prior)).toEqual([]);
 });

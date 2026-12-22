@@ -31,7 +31,11 @@ export function citesImport(snapshot,path,line,quote){
 }
 function interactions(source,path){
   const tree=syntaxTree(source,path);
-  const local=new Set(),sites=new Map();
+  const local=new Set(),sites=new Map(),imports=new Map();
+  for(const node of tree.program.body){
+    if(node.type!=='ImportDeclaration'||node.importKind==='type'||node.source.value.startsWith('.'))continue;
+    for(const spec of node.specifiers)if(spec.importKind!=='type')imports.set(spec.local.name,node.source.value);
+  }
   const functionName=(node,parent)=>node.id?.name||
     (parent?.type==='VariableDeclarator'?parent.id.name:undefined);
   function walk(node,parent,caller,shadowed=new Set()){
@@ -73,7 +77,10 @@ function interactions(source,path){
     }
   }
   walk(tree,null,null);
-  for(const [key,site] of sites)if(!site.fields&&!local.has(site.target))sites.delete(key);
+  for(const [key,site] of sites)if(!site.fields&&!local.has(site.target)){
+    if(imports.has(site.target))site.module=imports.get(site.target);
+    else sites.delete(key);
+  }
   return sites;
 }
 
@@ -93,7 +100,7 @@ export function coverageCandidates(path,{before,after}){
     if(!site.fields){
       const {inputs,...call}=site;
       const added=[...inputs.keys()].filter(name=>!previous?.inputs.has(name));
-      if(!previous)changes.push(call);
+      if(!previous||previous.module!==site.module)changes.push(call);
       else if(added.length)changes.push({...call,line:inputs.get(added[0]),addedInputs:added});
     }else if(previous){
       const added=[...site.fields.keys()].filter(name=>!previous.fields.has(name));
@@ -143,4 +150,64 @@ export function relocateEvidence(rows,comparison){
     const line=positions.get(original);
     if(line&&line!==evidence.line)row.sourceEvidence={...evidence,line,commitSha:comparison.target};
   }
+}
+
+// Only correct a named caller when the cited line has a unique lexical owner.
+// Conceptual labels and ambiguous one-line functions stay with the reviewer.
+const ownerIndexes=new WeakMap();
+export function sourceOwner(snapshot,path,line,caller){
+  if(!snapshot||!/^[$A-Z_a-z][$\w]*$/.test(caller)||!/\.[cm]?[jt]sx?$/i.test(path))return caller;
+  if(!ownerIndexes.has(snapshot)){
+    const spans=[];
+    function visit(node,parent){
+      if(!node?.type)return;
+      if(['FunctionDeclaration','FunctionExpression','ArrowFunctionExpression'].includes(node.type)){
+        const name=node.id?.name||(parent?.type==='VariableDeclarator'&&parent.id.name);
+        if(name)spans.push({name,start:node.loc.start.line,end:node.loc.end.line});
+      }
+      for(const child of Object.values(node)){
+        if(Array.isArray(child))child.forEach(item=>visit(item,node));
+        else if(child?.type)visit(child,node);
+      }
+    }
+    try{visit(syntaxTree(snapshot.after,path),null);}catch{spans.length=0;}
+    ownerIndexes.set(snapshot,spans);
+  }
+  const spans=ownerIndexes.get(snapshot);
+  if(!spans.some(s=>s.name===caller))return caller;
+  const owners=spans.filter(s=>line>=s.start&&line<=s.end);
+  if(owners.some(s=>s.name===caller)||owners.length!==1)return caller;
+  return owners[0].name;
+}
+
+export function repairAttribution(saved,comparison,previous=new Map()){
+  const changed=[],linesByFile=new Map();
+  saved.forEach((row,index)=>{
+    const evidence=row.sourceEvidence,snapshot=comparison.snapshots.get(row.fromFile);
+    if(row.lineage?.status==='historical'||!snapshot||evidence?.path!==row.fromFile||
+      evidence.commitSha!==comparison.target||!evidence.quote)return;
+    if(!linesByFile.has(snapshot))linesByFile.set(snapshot,snapshot.after.split(/\r?\n/));
+    const lines=linesByFile.get(snapshot);
+    if(!lines[evidence.line-1]?.includes(evidence.quote))return;
+    // A definition or callee body is not evidence of recursion. If an
+    // earlier repair made such an edge, recover the saved caller only when
+    // the target tree shows that exact call in the original function.
+    if(row.from===row.to&&row.fromFile===row.toFile){
+      const prior=previous.get(row.traceId);
+      if(prior&&prior.from!==row.from&&prior.to===row.to&&prior.fromFile===row.fromFile&&
+        prior.toFile===row.toFile&&evidence.reason==='Match the enclosing source function.'){
+        const call=interactions(snapshot.after,row.fromFile).get(JSON.stringify([prior.from,row.to]));
+        if(call)changed.push({index,edit:{cells:{0:prior.from,2:prior.fromDetails},
+          path:row.fromFile,line:call.line,quote:lines[call.line-1].trim(),why:'Restore the saved caller verified at the invocation.'}});
+      }
+      return;
+    }
+    const owner=sourceOwner(snapshot,row.fromFile,evidence.line,row.from);
+    if(owner===row.to&&row.fromFile===row.toFile)return;
+    if(owner===row.from)return;
+    const peer=saved.find(item=>item.lineage?.status!=='historical'&&item.fromFile===row.fromFile&&item.from===owner&&item.fromDetails);
+    changed.push({index,edit:{cells:{0:owner,2:peer?.fromDetails||'Coordinates '+owner+' in '+row.fromFile},
+      path:row.fromFile,line:evidence.line,quote:evidence.quote,why:'Match the enclosing source function.'}});
+  });
+  return changed;
 }

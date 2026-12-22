@@ -651,3 +651,20 @@ test('transitive changes through an unchanged adapter publish once per path and 
     expect((await readRecord(sample.db,STORE,sample.scope)).map(row=>row.traceId)).toEqual(rows.map(row=>row.traceId));
   }finally{sample.db.close();}
 });
+
+test('a failed functional refresh can resume without repeating file analysis or advancing the baseline',async()=>{
+  const rows=syntaxRows('logic.py',code(1)).map(row=>({...row,functionalAbstraction:{version:1}}));
+  const sample=await fixture({rows,changes:[{kind:'modified',path:'logic.py'}],
+    files:{[sha('a')]:{'logic.py':code(1)},[sha('b')]:{'logic.py':code(2)}}});
+  const sync=jest.spyOn(require('./functionalSync'),'synchronizeFunctionalRows').mockRejectedValueOnce(Error('Refresh failed'));
+  try {
+    await expect(runAutomaticArchitectureUpdate(sample.options)).rejects.toThrow('Refresh failed');
+    expect((await activeSourceRevision(sample.scope)).commitSha).toBe(sha('a'));
+    const current=await activeSourceRevision(sample.scope);
+    sync.mockImplementationOnce(async rows=>({rows,functional:{active:1,processed:1}}));
+    const result=await runAutomaticArchitectureUpdate({...sample.options,observation:{...sample.observation,generation:current.sequence}});
+    expect(sync).toHaveBeenCalledTimes(2);
+    expect(sample.analyze).toHaveBeenCalledTimes(1);
+    expect(result.revision.commitSha).toBe(sha('b'));
+  } finally {sync.mockRestore();sample.db.close();}
+});

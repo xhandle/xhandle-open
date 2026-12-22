@@ -366,3 +366,35 @@ test('nightly monitoring uses the selected repository review mode once when due'
     for(const item of [key,modeKey,dueKey])localStorage.removeItem(item);
   }
 });
+
+test('repair continues while the dashboard is hidden and reports completion without requiring file counts',async()=>{
+  const project={id:'repair',name:'Example',repos:[{id:'source',owner:'example',repo:'control',branch:'main',commitSha:'a'.repeat(40)}]};
+  const onSourceUpdated=jest.fn(),host=document.createElement('div'),root=createRoot(host);
+  const checkpoint=jest.spyOn(require('./sourceCheckpoints'),'originalSourceCheckpoint').mockResolvedValue({rowCount:4});
+  let finish;
+  const run=jest.spyOn(require('./savedRepositoryUpdate'),'repairArchitecture').mockImplementationOnce(
+    ()=>new Promise(resolve=>{finish=resolve;}));
+  const render=visible=>act(()=>root.render(<AssuranceDashboard projects={[project]} visible={visible}
+    onOpenProject={jest.fn()} onSourceUpdated={onSourceUpdated}/>));
+  const wait=async test=>{
+    for(let i=0;i<80&&!test();i++)await act(async()=>{await new Promise(resolve=>setTimeout(resolve,10));});
+    expect(Boolean(test())).toBe(true);
+  };
+  try{
+    render(true);
+    const button=()=>[...host.querySelectorAll('button')].find(b=>b.textContent==='Repair architecture');
+    await wait(()=>button()&&!button().disabled);
+    act(()=>button().click());
+    await wait(()=>finish);
+    render(false);
+    const {signal,onProgress}=run.mock.calls[0][0];
+    expect(signal.aborted).toBe(false);
+    act(()=>onProgress({phase:'Checking functional inputs',path:'sample'}));
+    render(true);
+    expect(host.textContent).toContain('Checking functional inputs');
+    await act(async()=>finish({revision:{sequence:2,commitSha:project.repos[0].commitSha},
+      functional:{active:4,processed:1},counts:{new:1,modified:0,removed:0,impacted:0}}));
+    expect(host.textContent).toContain('Architecture repaired at the saved baseline');
+    expect(onSourceUpdated).toHaveBeenCalledTimes(1);
+  }finally{act(()=>root.unmount());run.mockRestore();checkpoint.mockRestore();}
+});

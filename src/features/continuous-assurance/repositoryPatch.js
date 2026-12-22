@@ -1,4 +1,4 @@
-import {coverageCandidates,missingCoverage,citesImport} from './functionalCoverage';
+import {coverageCandidates,missingCoverage,citesImport,sourceOwner} from './functionalCoverage';
 import {contextualPrompt,extraEvidence,memberAssignments} from './repositoryContext';
 import {chunkPolicy,expectedOutput,reviewSections,splitSection} from './repositoryChunks';
 import {architectureExclusionReason} from '../code-architecture-context/architectureSourceScope';
@@ -154,7 +154,7 @@ Files are [zero-based index in files input,review boolean,brief reason]. Edits a
 
 const identity=row=>JSON.stringify([0,1,3,5,6].map(i=>row[i].trim()));
 const nonempty=value=>typeof value==='string' && value.trim().length>0;
-function normalizeCells(edit,file,rows){
+function normalizeCells(edit,file,rows,snapshot){
   const cells=edit.cells;
   const label=file.path+' · '+(edit.row?'row '+edit.row:'addition');
   if(!cells||Array.isArray(cells)||typeof cells!=='object'||!Object.keys(cells).length)throw Error(label+' needs a cells object.');
@@ -164,7 +164,11 @@ function normalizeCells(edit,file,rows){
     if(index<0||Object.hasOwn(clean,index))throw Error(label+' has an unknown or repeated column. Use numeric keys 0 through 15.');
     const column=label+' · '+index+' '+headings[index];
     if(typeof raw!=='string' && raw!==null)throw Error(column+' must be a string.');
-    const value=raw?.trim();
+    let value=raw?.trim();
+    // Keep scoped npm identifiers readable while exporting only plain text.
+    const pkg=index===7&&value?.match(/^@[a-z0-9._-]+\/[a-z0-9._-]+/i)?.[0];
+    if(pkg&&(snapshot.after.includes("'"+pkg+"'")||snapshot.after.includes('"'+pkg+'"')))
+      value='Package '+value;
     if(!value){
       if(!edit.row && (index===1||index>=8))continue;
       throw Error(column+' is empty. Provide text or omit unchanged fields on revisions.');
@@ -227,9 +231,13 @@ function validateFile(plan,file,result){
       if(edit.row && claimed.has(edit.row))throw Error(path+' repeats row '+edit.row+'.');
       if(!nonempty(edit.why)||!resolveCitation(edit,plan.snapshots.get(path).after))
         throw Error(path+' has an invalid source citation. Copy an exact substring from one target line and supply its NEW line number and reason.');
-      const cells=normalizeCells(edit,file,plan.rows);
+      const cells=normalizeCells(edit,file,plan.rows,plan.snapshots.get(path));
       const row=edit.row?[...original.get(edit.row)]:Array(16).fill('');
       Object.assign(row,cells);
+      if(!edit.row||cells[0]){
+        const owner=sourceOwner(plan.snapshots.get(path),path,edit.line,row[0]);
+        if(owner!==row[0])throw Error(path+' line '+edit.line+' belongs to '+owner+', not '+row[0]+'. Correct the caller and its description.');
+      }
       const missing=row.findIndex(x=>!nonempty(x));
       if(!edit.row && missing>=0)throw Error(path+' addition needs column '+missing+' '+headings[missing]);
       if(/^(function call|method call)$/i.test(row[13])&&
@@ -397,6 +405,10 @@ export async function generatePatch(plan,request,signal,progress=()=>{},cache,co
   for(let index=0;index<sections.length;index++){
     const file=sections[index];
     check();
+    if(plan.repair){
+      accept(file,{files:[{path:file.path,review:false,reason:'Checked saved relationships against current coverage.'}],edits:[]});
+      continue;
+    }
     const prior=await cache?.read(prompt([file],plan,true));
     if(prior?.subdivide){
       const children=splitSection(file);
@@ -583,7 +595,7 @@ export async function generatePatch(plan,request,signal,progress=()=>{},cache,co
 
       async function reviewGroup(group,edits){
         const questions=group.map(section=>section.site?
-          'Coverage '+section.id+': '+JSON.stringify(section.site)+'. Add this functional exchange using exact names or revise an existing row. For payload changes describe the added fields and their consumer. If already represented under another name, shadowed or purely internal, explain specifically in exclusions:[{id:'+section.id+',reason:"..."}].':
+          'Coverage '+section.id+': '+JSON.stringify(section.site)+'. Add this functional exchange using exact names or revise an existing row. For payload changes name every added field exactly in column 4 and describe the consumer. Use the exact caller identifier. For external imports use the caller file in column 6, name the module in column 7 and use the local target identifier in column 5. If already represented under another name, shadowed or purely internal, explain specifically in exclusions:[{id:'+section.id+',reason:"..."}].':
           accepted.get(section).files[0].reason);
         const focus=group.length===flaggedSections.length?'':'\nResolve only the questions for these sections. Other sections are read-only context. Never repeat existing proposals. '+JSON.stringify(group.map(section=>({section:section.section,patch:section.patch})));
         const input=contextualPrompt(plan,file,questions,edits);

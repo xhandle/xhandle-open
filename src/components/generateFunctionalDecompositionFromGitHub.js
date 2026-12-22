@@ -2151,7 +2151,12 @@ export function createSemanticTransport(beforeRequest, production) {
   return { guard, send, routes: () => ({ configured: guard.actual, sonnet: routine?.actual }) };
 }
 
-async function processResumableFunctionalModel(rows, { scope, bearer, metricsRun, ...options }) {
+export function processAssuranceFunctionalModel(rows,options) {
+  // Keep assurance hierarchy requests below the large generation batch.
+  return processResumableFunctionalModel(rows,{...options,bearer:getLocalAccessToken(),force:true,hierarchyLimit:48});
+}
+
+async function processResumableFunctionalModel(rows, { scope, bearer, metricsRun, hierarchyLimit=Infinity, ...options }) {
   const guard = analysisRunGuards.get(metricsRun) || createRunGuard(() => settingsFromAuth(buildAIAuthOpts()));
   const revision = await functionalWorkRevision(rows, { signal: options.signal });
   const onEvent = event => {
@@ -2169,7 +2174,7 @@ async function processResumableFunctionalModel(rows, { scope, bearer, metricsRun
   const ratePolicy = claudeAnalysisRatePolicy(guard.settings.provider || guard.actual?.provider);
   const request = createFunctionalRequestRuntime({ cache, signal: options.signal, onEvent,
     concurrency: ratePolicy.networkConcurrency, logicalConcurrency: ratePolicy.logicalConcurrency,
-    hierarchyBatchSize: ratePolicy.hierarchyBatchSize,
+    hierarchyBatchSize: Math.min(hierarchyLimit,ratePolicy.hierarchyBatchSize),
     request: async (prompt, signal, meta) => {
       guard.check();
       return (await requestOpenAIProxyJsonWithMetrics({ prompt, bearer, signal, metricsRun,

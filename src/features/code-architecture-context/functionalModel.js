@@ -676,3 +676,62 @@ export async function buildFunctionalModelRowsAsync(rows=[], {signal,onProgress=
   const work=projectFunctionalModelRows(rows,onProgress,true);
   while(true){await cooperate();const step=work.next();if(step.done)return step.value;}
 }
+
+function validFunctionalEndpoints(model){
+  return Boolean(model?.source?.id && (model.disposition==='interaction'
+    ? model.target?.id : model.disposition==='internal'&&!model.target));
+}
+
+// Assurance may retain a validated row only while its full input fingerprint
+// matches. Reprocess every outgoing edge of an affected caller as one group.
+export async function refreshFunctionalModel(rows,{process,signal,onProgress=()=>{},affected=[]}){
+  // A removed or reassigned edge leaves no changed fingerprint on the
+  // remaining rows for the original caller.
+  const items=current(rows),dirty=new Set(affected.map(row=>key(side(row,'from')))),inputs=[];
+  if(!items.length)return {rows,processed:0,active:0};
+  for(const {row,index} of items){
+    abort(signal);
+    const model=row.functionalAbstraction;
+    inputs[index]=functionalInputKey(row);
+    if(model?.version!==FUNCTIONAL_MODEL_VERSION||model.inputKey!==inputs[index]||
+      !validFunctionalEndpoints(model)||!functionalHierarchyIsReady([row]))dirty.add(key(side(row,'from')));
+    if(index%64===63){
+      onProgress({message:'Checking functional inputs · '+(index+1)+' / '+rows.length});
+      await new Promise(resolve=>setTimeout(resolve,0));
+    }
+  }
+  const pending=items.filter(({row})=>dirty.has(key(side(row,'from'))));
+  const next=rows.slice();
+  if(pending.length){
+    const batch=pending.map(({row})=>row);
+    const result=await process(batch,{signal,onProgress});
+    abort(signal);
+    if(result.length!==batch.length||result.some(row=>!validFunctionalEndpoints(row.functionalAbstraction))||
+      !functionalModelIsReady(result)||!functionalHierarchyIsReady(result))
+      throw Error('The refreshed functional model or hierarchy is incomplete.');
+    pending.forEach(({row,index},i)=>{
+      const value=result[i];
+      if(value.traceId!==row.traceId||value.functionalAbstraction?.inputKey!==inputs[index])
+        throw Error('Functional processing changed the source membership.');
+      next[index]={...row,functionalAbstraction:value.functionalAbstraction};
+    });
+  }
+  // Reconnect incoming interactions to their actual caller responsibility,
+  // including edges from unchanged files into a reprocessed function.
+  const owners=new Map();
+  for(const {index} of items){
+    const row=next[index],id=key(side(row,'from')),unit=row.functionalAbstraction.source;
+    if(owners.has(id)&&owners.get(id).id!==unit.id)throw Error('Conflicting functional owners for '+row.from);
+    owners.set(id,unit);
+  }
+  const modelKey=digest(items.map(({index})=>inputs[index]).sort().join('|'));
+  for(const {index} of items){
+    const row=next[index],model=row.functionalAbstraction;
+    const target=model.target&&(owners.get(key(side(row,'to')))||model.target);
+    next[index]={...row,functionalAbstraction:{...model,target,modelKey}};
+  }
+  abort(signal);
+  if(!functionalModelIsReady(next)||!functionalHierarchyIsReady(next))
+    throw Error('Functional architecture validation failed.');
+  return {rows:next,processed:pending.length,active:items.length};
+}

@@ -11,7 +11,7 @@ import {assessSourceDiff} from './sourceDiffTriage';
 import {baselineFileTypes,architectureFileType} from './baselineFileTypes';
 import {withDiagnosticOperation} from '../../lib/diagnosticOperations';
 import {openCbaIndexedDB, XHANDLE_IDB_CBA_STORE as STORE} from '../code-architecture-assurance/codeArchitectureStorage';
-import {iterateRecordArray, iterateRecordFields, rawRecord} from '../code-architecture-storage/chunkedRecord';
+import {hydrateRecordRows,stageRecord,iterateRecordArray, iterateRecordFields, rawRecord} from '../code-architecture-storage/chunkedRecord';
 import {originalSourceCheckpoint, protectSourceCheckpoint} from './sourceCheckpoints';
 import {reconcileInterruptedSource,activeSourceRevision,sourceSnapshotForReview,previewSourceVersion, completeAutomaticUpdate, completeUnchangedSource, mergeReviewedSource} from './sourceVersions';
 import {proposalKey, stageSourceChange, supportsScopedFile, analyzeWithProvider, scopedProviderContext} from './incrementalSource';
@@ -45,12 +45,19 @@ async function architecturePlan(scope, observation, jobs, signal) {
   const fileJobs = new Map([...jobs.values()].flatMap(change => [change.path,change.previousPath].filter(Boolean).map(path => [path,change])));
   const db = await openCbaIndexedDB();
   const pendingCallers=new Set(),index=relationshipIndex();
-  let rowCount=0;
+  let rowCount=0,hasFunctionalModel=false;
   const affectedCallers = new Set(), dependencies = new Map();
   try {
     const rows = await rawRecord(db,STORE,scope,{signal});
     if (!rows) throw Error('This source has no saved architecture to update.');
-    for await (const batch of iterateRecordFields(db,STORE,rows,['fromFile','toFile','lineage'],{signal})) {
+    // Stop fetching functional annotations after establishing that this
+    // source has a model. Detailed-only sources never need a full hydration.
+    const fields=['fromFile','toFile','lineage','functionalAbstraction'];
+    for await (const batch of iterateRecordFields(db,STORE,rows,fields,{signal})) {
+      if(!hasFunctionalModel&&batch.some(row=>row.functionalAbstraction)){
+        hasFunctionalModel=true;
+        fields.pop();
+      }
       rowCount+=batch.length;
       for (const row of batch) {
         index.add(row);
@@ -86,7 +93,7 @@ async function architecturePlan(scope, observation, jobs, signal) {
       jobs.set(path,{...(jobs.get(path)||{kind:'modified',path}),impacted:true,referenced:true});
       reviewed.delete(path);
     }
-    return {jobs,reviewed,dependencies,rowIndex:{root:rows.root,rowCount,pendingCallers,relationships:index.finish(rows.root)}};
+    return {jobs,reviewed,dependencies,hasFunctionalModel,rowIndex:{root:rows.root,rowCount,pendingCallers,relationships:index.finish(rows.root)}};
   } finally {db.close();}
 }
 
@@ -164,7 +171,7 @@ async function applyUpdate({repositoryMode,repositoryTools,scope,repo,observatio
   onProgress({status:'running',phase:'Preparing scoped analysis',completed:0});
   onProgress({status:'running',phase:'Indexing dependencies across the repository comparison',completed:0});
   const changedPaths=new Set(jobs.keys());
-  const {reviewed,dependencies,rowIndex} = await architecturePlan(scope,observation,jobs,signal);
+  const {reviewed,dependencies,rowIndex,hasFunctionalModel} = await architecturePlan(scope,observation,jobs,signal);
   for(const [path,job] of jobs){
     if(isExcludedArchitecturePath(path) && job.kind==='deleted' && !job.referenced && !reviewed.has(path)){
       jobs.delete(path);
@@ -379,7 +386,27 @@ async function applyUpdate({repositoryMode,repositoryTools,scope,repo,observatio
   try { counts = (await rawRecord(db,STORE,scope + ':metadata')).assuranceUpdate.automaticTotals ||
     {new:0,modified:0,removed:0,impacted:0,unchangedFiles:0}; } finally {db.close();}
   const report = {plan,id:crypto.randomUUID(),files:jobs.size,impactedFiles:[...jobs.values()].filter(job => job.impacted).length,detectedFiles:observation.total,counts};
-  const revision = await completeAutomaticUpdate(scope,{sequence,expectedPaths:new Set(jobs.keys()),baselineSha:observation.baselineSha,
+  // File-by-file updates may have already saved their detailed progress.
+  // Keep that progress resumable if the derived model cannot be validated.
+  let prepareFunctional;
+  if(hasFunctionalModel){
+    const modelDb=await openCbaIndexedDB();
+    try{
+      const record=await rawRecord(modelDb,STORE,scope,{signal});
+      const rows=await hydrateRecordRows(modelDb,STORE,record,{signal,immutableEvidence:true});
+      const {synchronizeFunctionalRows}=await import('./functionalSync');
+      const affected=rows.filter(row=>row.lineage?.retiredAtCommit===observation.targetSha);
+      const {rows:updated,functional}=await synchronizeFunctionalRows(rows,{scope,signal,affected,initialize:true,
+        progress:phase=>onProgress({status:'running',phase,path:repo.repo,completed:jobs.size,total:jobs.size})});
+      const staged=await stageRecord(modelDb,STORE,scope,updated,{signal});
+      prepareFunctional=current=>{
+        if(!record.root||current.root!==record.root)throw Error('Architecture changed during functional validation.');
+        return {functional,rows:staged};
+      };
+    }finally{modelDb.close();}
+  }
+  const revision = await completeAutomaticUpdate(scope,{sequence,prepareFunctional,
+    expectedPaths:new Set(jobs.keys()),baselineSha:observation.baselineSha,
     targetSha:observation.targetSha,report,signal});
   return {...report,revision};
 }

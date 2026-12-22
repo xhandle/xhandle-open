@@ -235,6 +235,40 @@ function SourceMonitor({visible,project, repo, sourcePicker, onSourceUpdated, on
       else if (completedRevision) onSourceUpdated?.({projectId:project.id,repo,revision:completedRevision});
     }
   }
+  async function repair(){
+    if(controller.current)return;
+    const abort=new AbortController();
+    controller.current=abort;
+    setBusy(true);setError('');setTab('Overview');setFileReview(null);
+    const activityId='continuous-assurance:'+crypto.randomUUID();
+    const sourceLabel=repo.owner+'/'+repo.repo+' · '+repo.branch;
+    startActivity(activityId,{title:'Architecture repair',
+      project:{workspace:'continuous-assurance',id:project.id,name:project.name||repo.repo,repoId:repo.id,branch:repo.branch},
+      message:sourceLabel+' · Inspecting saved architecture'});
+    let failure;
+    const progress=event=>{
+      if(abort.signal.aborted)return;
+      setAutomaticState({...event,updateStage:'aggregate',status:'running'});
+      updateActivity(activityId,{message:sourceLabel+' · '+event.phase});
+    };
+    progress({phase:'Inspecting saved architecture',path:repo.repo});
+    try{
+      const {repairArchitecture}=await import('./savedRepositoryUpdate');
+      const result=await repairArchitecture({scope:storageScope,repo,signal:abort.signal,onProgress:progress});
+      setAutomaticState({...result,status:'complete',repaired:true});
+      setGeneration(result.revision.sequence);
+      setSha(result.revision.commitSha);
+      onSourceUpdated?.({projectId:project.id,repo,revision:result.revision});
+    }catch(error){
+      failure=error;
+      setAutomaticState(null);
+      if(!abort.signal.aborted)setError(error.message);
+    }finally{
+      finishActivity(activityId,abort.signal.aborted?'canceled':failure?'error':'success',
+        abort.signal.aborted?'Repair stopped':failure?'Repair failed. Open Continuous Assurance for details.':'Architecture repair complete');
+      controller.current=null;setBusy(false);
+    }
+  }
   async function reconcileVersion(revision) {
     const active=await activeSourceRevision(storageScope);
     const baseline=revision ?? active.commitSha;
@@ -303,6 +337,9 @@ function SourceMonitor({visible,project, repo, sourcePicker, onSourceUpdated, on
               event.currentTarget.closest('details')?.removeAttribute('open');
               onOpenProject({projectId:project.id, repoId:repo.id, view});
             }}>{label}</button>)}
+          {checkpoint&&<button type="button" disabled={busy} className="w-full px-3 py-2 text-left text-sm hover:bg-gray-50"
+            title="Review the last two repository updates and refresh the functional model using configured AI"
+            onClick={event=>{event.currentTarget.closest('details')?.removeAttribute('open');repair();}}>Repair architecture</button>}
         </div>
       </ActionsMenu>}
     </header>
@@ -332,18 +369,19 @@ function SourceMonitor({visible,project, repo, sourcePicker, onSourceUpdated, on
       <p className="as-automation-help">{schedule.enabled && schedule.frequency!=='manual' && nextCheck ?
         'Next check · '+new Date(nextCheck).toLocaleString()+' · ' : ''}Scheduled checks start while this view is open. Active checks continue when you navigate away.{updateMode==='automatic'?' Automatic updates use configured AI when needed.':''}</p>
       {automaticState && <div className="as-automatic-status" role="status">
-        <strong>{automaticState.status==='complete' ? automaticState.files ? 'Architecture baseline updated' : (automaticState.plan?.excludedTests || automaticState.plan?.excludedNonProduction) ? 'Only excluded files changed · baseline updated' : 'No outstanding source changes' :
+        <strong>{automaticState.repaired?'Architecture repaired at the saved baseline':automaticState.status==='complete' ? automaticState.files ? 'Architecture baseline updated' : (automaticState.plan?.excludedTests || automaticState.plan?.excludedNonProduction) ? 'Only excluded files changed · baseline updated' : 'No outstanding source changes' :
           automaticState.status==='review-required' ? automaticState.deferredFiles?.length ? 'Independent work finished · unresolved files need review' : 'File impact needs review' : automaticState.status==='error' ? 'Automatic update needs attention' : automaticProgressHeading(automaticState)}</strong>
         {automaticState.status==='review-required'&&<button disabled={busy} onClick={()=>setTab('Changes')}>Review file impact</button>}
         {automaticState.path && automaticState.status!=='review-required' && <p>{automaticState.path} · {automaticState.updateStage?automaticState.phase:`${automaticState.completed || 0} / ${automaticState.total || '…'} files`}</p>}
         {automaticState.deferredFiles?.length>0 && <details><summary>{automaticState.deferredFiles.length} unresolved files</summary>
           <ul>{automaticState.deferredFiles.map(file=><li key={file.path}><strong>{file.path}</strong> — {file.reason}</li>)}</ul>
         </details>}
+        {automaticState.functional&&<p>Functional architecture verified · {automaticState.functional.active} active relationships · {automaticState.functional.processed} refreshed</p>}
         <UpdateRevisionDetails progress={automaticState}/>
         <AutomaticProgressDetails progress={automaticState}/>
         {automaticState.impactedFiles>0 && <p>{automaticState.impactedFiles} connected source files assessed for architecture impact.</p>}
         {automaticState.counts && <dl>{[['new','New'],['modified','Modified'],['impacted','Impacted'],['removed','Removed'],['unchangedFiles','Unchanged files']].map(([key,label]) =>
-          <div key={key}><dt>{label}</dt><dd>{automaticState.counts[key].toLocaleString()}</dd></div>)}</dl>}
+          <div key={key}><dt>{label}</dt><dd>{automaticState.counts[key]?.toLocaleString()??'—'}</dd></div>)}</dl>}
         {['error','review-required'].includes(automaticState.status)&&updateMode==='automatic'&&<button disabled={busy} onClick={()=>check(sha.trim(),generation,true)}>Retry automatic update</button>}
         {busy && <button onClick={()=>controller.current?.abort()}>Stop automatic update</button>}
       </div>}
