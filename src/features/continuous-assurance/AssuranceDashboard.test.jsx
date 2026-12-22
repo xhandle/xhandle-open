@@ -34,7 +34,14 @@ test('explicit enablement records a check, pages its changes and restores histor
     expect(host.textContent).toContain('path-49');expect(host.textContent).not.toContain('path-50');
     act(()=>button('Next').click());await settle();expect(host.textContent).toContain('path-74');
     act(()=>root.render(null));act(()=>root.render(<AssuranceDashboard {...props}/>));await settle();
-    act(()=>button('History').click());expect(host.textContent).toContain('75 outstanding changes');
+    act(()=>button('History').click());
+    expect(host.querySelector('.as-document-history')).not.toBeNull();
+    expect(host.querySelector('.as-history-tools details[open]')).toBeNull();
+    expect(host.querySelector('.as-repository-history')).toBeNull();
+    const log=host.querySelector('.as-history-tools details:last-child');
+    act(()=>log.querySelector('summary').click());
+    expect(log.open).toBe(true);
+    expect(log.textContent).toContain('75 outstanding changes');
   } finally{act(()=>root.unmount());}
 });
 

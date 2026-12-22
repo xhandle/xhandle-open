@@ -1,4 +1,4 @@
-import {contextualPrompt,extraEvidence} from './repositoryContext';
+import {contextualPrompt,extraEvidence,memberAssignments} from './repositoryContext';
 import {chunkPolicy,expectedOutput,reviewSections,splitSection} from './repositoryChunks';
 import {architectureExclusionReason} from '../code-architecture-context/architectureSourceScope';
 import {parseUniqueJson,stripDraftFence} from '../code-architecture-hazard-analysis/scenarioStpaDraft';
@@ -523,66 +523,106 @@ export async function generatePatch(plan,request,signal,progress=()=>{},cache,co
     contextTotal=flagged.length;
     const extras=await pool(flagged,3,async file=>{
       const matching=results.filter(r=>r.files[0].path===file.path);
-      const questions=matching.filter(r=>r.files[0].review).map(r=>r.files[0].reason);
-      const edits=matching.flatMap(r=>r.edits);
-      const input=contextualPrompt(plan,file,questions,edits);
-      const priorAnswer=await cache?.read(input);
-      const expanded=priorAnswer?input:input+extraEvidence(plan,file,questions,edits);
-      const saved=priorAnswer||await cache?.read(expanded);
-      let answer=saved;
-      if(!saved){
-        active++;requests++;notify();
-        try{
-          const raw=await request(expanded,signal,{maxTokens:6144});
-          check();
-          try{answer=parseUniqueJson(stripDraftFence(raw));}
-          catch{failures.validation++;return null;}
-        }catch(error){
-          if(error.code==='FUNCTIONAL_REQUEST_TIMEOUT')failures.timeout++;
-          else if(error.code==='FUNCTIONAL_RESPONSE_TRUNCATED')failures.truncated++;
-          else throw error;
-          return null;
-        }finally{active--;notify();}
-      }
-      if(answer?.review!==false){
-        if(nonempty(answer?.reason))outstandingReasons.set(file.path,answer.reason);
-        return null;
-      }
-      try{
-        if(!nonempty(answer.reason)||!Array.isArray(answer.edits)||!/[\w$]/.test(answer.quote||'')||
-          !resolveCitation(answer,plan.snapshots.get(file.path).after))throw Error('Missing resolution evidence');
-        const proposals=answer.edits.map(edit=>{
-          if(edit.path!==undefined&&edit.path!==file.path)throw Error('Invalid caller');
-          return {...edit,path:file.path};
-        });
-        const corrected=edits.map(e=>({...e}));
-        const seen=new Set();
-        for(const correction of answer.corrections??[]){
-          const {index,line,quote,why,cells,withdraw}=correction;
-          if(!Number.isSafeInteger(index)||!edits[index]||seen.has(index)||!nonempty(why)||
-            !/[\w$]/.test(quote||'')||!resolveCitation(correction,plan.snapshots.get(file.path).after))
-            throw Error('Invalid draft correction or evidence');
-          seen.add(index);
-          if(withdraw===true)corrected[index]=null;
-          else{
-            if(!cells||typeof cells!=='object'||Array.isArray(cells)||!Object.keys(cells).length)
-              throw Error('Missing correction fields');
-            corrected[index]={...edits[index],line:correction.line||line,quote,why,cells:{...edits[index].cells,...cells}};
-          }
-        }
-        const assessment={path:file.path,review:false,reason:answer.reason,line:answer.line,quote:answer.quote,corrections:answer.corrections};
-        const result=validateFile(plan,file,{files:[assessment],edits:[...corrected.filter(Boolean),...proposals]});
-        if(!saved&&cache)await cache.write(expanded,answer);
-        for(const r of matching){r.files=[{...r.files[0],review:false}];r.edits=[];}
-        pendingReview.delete(file.path);
-        notify();
-        return result;
-      }catch(error){
+      const flaggedSections=sections.filter(section=>section.path===file.path&&accepted.get(section).files[0].review);
+      // Keep the complete caller as evidence but bound the work requested.
+      // Carry each validated draft forward. No partial file can be published.
+      const batches=[];
+      for(let i=0;i<flaggedSections.length;i+=3)batches.push(flaggedSections.slice(i,i+3));
+      let edits=matching.flatMap(r=>r.edits),final;
+      const resolutions=[];
+      while(batches.length){
         check();
-        failures.validation++;
-        outstandingReasons.set(file.path,error.message);
-        lastIssue=file.path+' — '+error.message;
-        return null;
+        const group=batches.shift();
+        const result=await reviewGroup(group,edits);
+        if(result==='split')continue;
+        if(!result)return null;
+        final=result;
+        edits=result.edits;
+        resolutions.push(result.files[0]);
+      }
+      if(resolutions.length>1)final.files=[{...final.files[0],resolutions}];
+      for(const r of matching){r.files=[{...r.files[0],review:false}];r.edits=[];}
+      pendingReview.delete(file.path);
+      notify();
+      return final;
+
+      async function reviewGroup(group,edits){
+        const questions=group.map(section=>accepted.get(section).files[0].reason);
+        const focus=group.length===flaggedSections.length?'':'\nResolve only the questions for these sections. Other sections are read-only context. Never repeat existing proposals. '+JSON.stringify(group.map(section=>({section:section.section,patch:section.patch})));
+        const input=contextualPrompt(plan,file,questions,edits);
+        const priorAnswer=!focus&&await cache?.read(input);
+        const expanded=priorAnswer?input:input+extraEvidence(plan,file,questions,edits);
+        const previous=priorAnswer||(!focus&&await cache?.read(expanded));
+        const evidence=previous?expanded:expanded+focus+'\nPinned member assignments '+JSON.stringify(memberAssignments(plan,file));
+        const saved=previous||await cache?.read(evidence);
+        let answer=saved;
+        if(!saved){
+          active++;requests++;notify();
+          try{
+            const raw=await request(evidence+'\nKeep the reason brief. Return only missing architectural interactions and necessary corrections. Omit internal implementation steps. You can encode each missing edit as [row,line,quote,cells] using the same numeric fields. Return JSON only.',signal,{maxTokens:8192});
+            check();
+            try{answer=parseUniqueJson(stripDraftFence(raw));}
+            catch{
+              failures.validation++;
+              outstandingReasons.set(file.path,'Context review returned invalid JSON or duplicate fields.');
+              return null;
+            }
+          }catch(error){
+            check();
+            if(error.code==='FUNCTIONAL_REQUEST_TIMEOUT')failures.timeout++;
+            else if(error.code==='FUNCTIONAL_RESPONSE_TRUNCATED')failures.truncated++;
+            else throw error;
+            if(group.length>1){
+              retries++;
+              const mid=Math.ceil(group.length/2);
+              batches.unshift(group.slice(0,mid),group.slice(mid));
+              return 'split';
+            }
+            outstandingReasons.set(file.path,'Context review failed. '+error.message);
+            return null;
+          }finally{active--;notify();}
+        }
+        if(answer?.review!==false){
+          outstandingReasons.set(file.path,nonempty(answer?.reason)?answer.reason:'Context review returned no decision or explanation.');
+          return null;
+        }
+        try{
+          if(!nonempty(answer.reason)||!Array.isArray(answer.edits)||!/[\w$]/.test(answer.quote||'')||
+            !resolveCitation(answer,plan.snapshots.get(file.path).after))throw Error('Missing resolution evidence');
+          const proposals=answer.edits.map(edit=>{
+            if(Array.isArray(edit)&&edit.length===4){
+              const [row,line,quote,cells]=edit;
+              return {path:file.path,row,line,quote,cells,why:answer.reason};
+            }
+            if(edit.path!==undefined&&edit.path!==file.path)throw Error('Invalid caller');
+            return {...edit,path:file.path};
+          });
+          const corrected=edits.map(e=>({...e}));
+          const seen=new Set();
+          for(const correction of answer.corrections??[]){
+            const {index,line,quote,why,cells,withdraw}=correction;
+            if(!Number.isSafeInteger(index)||!edits[index]||seen.has(index)||!nonempty(why)||
+              !/[\w$]/.test(quote||'')||!resolveCitation(correction,plan.snapshots.get(file.path).after))
+              throw Error('Invalid draft correction or evidence');
+            seen.add(index);
+            if(withdraw===true)corrected[index]=null;
+            else{
+              if(!cells||typeof cells!=='object'||Array.isArray(cells)||!Object.keys(cells).length)
+                throw Error('Missing correction fields');
+              corrected[index]={...edits[index],line:correction.line||line,quote,why,cells:{...edits[index].cells,...cells}};
+            }
+          }
+          const assessment={path:file.path,review:false,reason:answer.reason,line:answer.line,quote:answer.quote,corrections:answer.corrections};
+          const result=validateFile(plan,file,{files:[assessment],edits:[...corrected.filter(Boolean),...proposals]});
+          if(!saved&&cache)await cache.write(evidence,answer);
+          return result;
+        }catch(error){
+          check();
+          failures.validation++;
+          outstandingReasons.set(file.path,error.message);
+          lastIssue=file.path+' — '+error.message;
+          return null;
+        }
       }
     },signal);
     results.push(...extras.filter(Boolean));

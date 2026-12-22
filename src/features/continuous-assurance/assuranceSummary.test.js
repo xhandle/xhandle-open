@@ -71,3 +71,68 @@ test('does not describe an invalidated earlier review as a final triage decision
  expect(report.entries.every(file=>file.decision==='Pending dependency review')).toBe(true);
  expect(report.decisions.retained).toBe(0);
 });
+
+test('the document and download highlight a significant change from an earlier review',()=>{
+ const report=summarizeAssurance({sequence:4,metadata,observationAvailable:true,
+   changes:[{kind:'modified',path:'src/logic.js'},{kind:'renamed',path:'src/next.js',previousPath:'src/old.js'}],
+   reviews:[review('src/logic.js',2),{...review('src/logic.js',4),examples:[]}],
+   safety:{available:true,links:new Map([['REL-1','Unexpected motion']])}});
+ expect(report.sections.map(s=>s.title)).toEqual(['Change Overview','New','Modified','Impacted','Deleted']);
+ const markdown=assuranceSummaryText(report);
+ expect(markdown).toContain('Safety significant');
+ expect(markdown).toContain('Unexpected motion');
+ expect(markdown).toContain('src/old.js');
+ expect(report.sections[1].paragraphs.some(item=>item.safety)).toBe(true);
+});
+
+test('repository review covers later pages, caller impacts, exclusions and project-qualified safety traces',async()=>{
+ const scope='summary-repo',source='example',db=await openCbaIndexedDB();
+ const files=[{path:'src/new.js',reason:'Added control.'},{path:'src/use.js',reason:'Checked caller.'}];
+ const update={baselineSha,targetSha,synchronized:true,pendingImpactCount:0,repositoryReview:{files}};
+ const version={metadata:{assuranceUpdate:update},rows:[{traceId:'last',controlActionDetails:'Stops the pump.'}]};
+ const complete={...version.metadata,assuranceBaselineSha:targetSha,automaticAssurance:{baselineSha,targetSha,plan:{exclusions:[{path:'unit.test.js',reason:'test-source'}]}}};
+ try{
+   for(const [key,value] of Object.entries({
+     ':assurance:sequence':2,':metadata':complete,':assurance:version:1:summary':{kind:'Before merge'},
+     ':assurance:version:2:summary':{kind:'Merged',automatic:true,targetSha,file:'Commit review',id:2,pages:2,pagesKey:scope+':op:'},
+     ':assurance:version:2':version,
+     ':op:0':[{kind:'added',from:'start',to:'enable',fromFile:'src/new.js',traceId:'first'}],
+     ':op:1':[{kind:'modified',from:'stop',to:'disable',fromFile:'src/new.js',traceId:'last'}]
+   }))await putRawRecord(db,STORE,scope+key,value);
+ }finally{db.close();}
+ const hazards=await require('../code-architecture-hazard-analysis/hazardSchema').openHazardSchema();
+ try{
+   const run={id:'review-summary',projectId:'p',repoId:'aggregate',analysisScope:{sources:[{id:'r'}]},generatedSheets:{Summary:[
+     ['Source Trace IDs','Safety Significant','Hazard'],['["other","first"]','Yes','Unrelated'],['["r","last"]','Yes','Overpressure']
+   ]}};
+   await hazards.put('runMetadata',run);await hazards.put('hazardAnalysisRuns',run);
+ }finally{hazards.close();}
+ const openObservations=()=>openDB('summary-observation-repo',1,{upgrade(database){database.createObjectStore('observations',{keyPath:'id'}).createIndex('source','source');database.createObjectStore('changes');}});
+ const obs=await openObservations();
+ await obs.put('observations',{id:1,source,baselineSha,targetSha,total:2});
+ await obs.put('changes',[{kind:'added',path:'src/new.js'},{kind:'added',path:'unit.test.js'}],[1,0]);obs.close();
+ const report=await loadAssuranceSummary({scope,source,openObservations,repoId:'r',projectId:'p'});
+ expect(report.reviewedFiles).toBe(2);
+ expect(report.reviewEvents).toBe(1);
+ expect(report.totals).toMatchObject({added:1,modified:1});
+ expect(report.entries.map(e=>e.path)).not.toContain('Commit review');
+ const text=assuranceSummaryText(report);
+ expect(text).toContain('Overpressure');
+ expect(text).toContain('2 new files');
+ expect(text).not.toContain('comparison is unavailable');
+ expect(text).not.toContain('Unrelated');
+ expect(text).toContain('1 connected file');
+ expect(text).not.toContain('still needs');
+});
+
+test('eligibility alone is not safety significance and a retired trace stays highlighted',()=>{
+ const report=summarizeAssurance({sequence:8,metadata,observationAvailable:true,
+   changes:[{kind:'deleted',path:'src/old.js'},{kind:'modified',path:'src/validator.js'}],
+   reviews:[{file:'src/old.js',operations:{retired:1},examples:[{kind:'retired',from:'check',to:'stop',traceId:'retired'}]},
+     {file:'src/validator.js',operations:{added:1},examples:[{kind:'added',from:'check',to:'run',hazardAnalysisEligibility:'Include',controlActionDetails:'Check the input.'}]}],
+   safety:{available:true,links:new Map([['retired','Unexpected start']])}});
+ expect(report.sections[4].paragraphs.some(item=>item.safety)).toBe(true);
+ expect(report.sections[1].paragraphs.some(item=>item.safety)).toBe(false);
+ expect(assuranceSummaryText(report)).toContain('Validator checks the input.');
+ expect(assuranceSummaryText(report)).toContain('safety significance is unconfirmed');
+});

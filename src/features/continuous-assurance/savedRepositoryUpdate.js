@@ -122,7 +122,8 @@ export async function savedRepositoryUpdate({scope,repo,start,jobs,changedPaths,
     const operations=touched.map(({index,kind})=>{
       const row=resolved[index];
       saved[index]=row;
-      return {kind,from:row.from,to:row.to,fromFile:row.fromFile,toFile:row.toFile,traceId:row.traceId,evidence:[row.sourceEvidence.line]};
+      return {kind,from:row.from,to:row.to,fromFile:row.fromFile,toFile:row.toFile,traceId:row.traceId,
+      controlActionDetails:row.controlActionDetails,hazardAnalysisEligibility:row.hazardAnalysisEligibility,safetySignificant:row.safetySignificant,evidence:[row.sourceEvidence.line]};
     });
     for(let i=0;i<operations.length;i+=50){
       const page=operations.slice(i,i+50);

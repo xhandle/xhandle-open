@@ -116,3 +116,27 @@ export function extraEvidence(plan,file,questions,edits){
   });
   return '\nAdditional pinned evidence. Prefer the exact path from unique import matches. For a local store or API use the integration file in column 6, never a blank field. Include the actual external or storage identity in column 7. '+JSON.stringify({imports,bindings:evidence,target});
 }
+
+// Object properties can be wired long after the object was created. Search
+// the selected pinned files for explicit assignments to invoked members.
+export function memberAssignments(plan,file){
+  const source=plan.snapshots.get(file.path).after;
+  const calls=new Set();
+  for(const match of source.matchAll(/\b([\w$]+)\s*\??\.\s*([\w$]+)\s*(?:\?\.)?\s*\(/g)){
+    calls.add(match[1]+'.'+match[2]);
+  }
+  const evidence=[];
+  if(!calls.size)return evidence;
+  for(const [path,snapshot] of plan.snapshots){
+    if(path===file.path)continue;
+    const lines=snapshot.after.split(/\r?\n/);
+    for(let i=0;i<lines.length;i++){
+      for(const match of lines[i].matchAll(/\b([\w$]+)\s*\.\s*([\w$]+)\s*=(?!=|>)/g)){
+        if(!calls.has(match[1]+'.'+match[2]))continue;
+        evidence.push([path,i+1,lines[i].slice(Math.max(0,match.index-60),match.index+300)]);
+        if(evidence.length===16)return evidence;
+      }
+    }
+  }
+  return evidence;
+}

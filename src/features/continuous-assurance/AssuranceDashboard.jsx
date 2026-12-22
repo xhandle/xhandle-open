@@ -21,6 +21,7 @@ import ChangeTable from './ChangeTable';
 import ScopeAssessment from './ScopeAssessment';
 import SourceVersionHistory from './SourceVersionHistory';
 import AssuranceSummary from './AssuranceSummaryPanel';
+import AssuranceDocumentHistory from './AssuranceDocumentHistory';
 import {assessRepository} from './repositoryAssessment';
 
 const database = () => openDB('xhandle-assurance-observations', 1, {
@@ -307,7 +308,7 @@ function SourceMonitor({visible,project, repo, sourcePicker, onSourceUpdated, on
     </header>
     <nav aria-label="Continuous Assurance views" className="as-tabs">{tabs.map(([name,Icon])=><button key={name} aria-pressed={tab===name} onClick={()=>setTab(name)}><Icon size={15}/>{name}</button>)}</nav>
     {error&&<p className="as-alert" role="alert">{error}</p>}
-    <div className={'as-body '+(tab==='Overview'?'as-overview':'as-detail')}>
+    <div className={'as-body '+(tab==='Overview'?'as-overview':tab==='History'?'as-detail as-history':'as-detail')}>
     {tab==='Overview'&&<>
       {updateMode==='automatic'&&<label className="as-update-policy"><input type="checkbox" checked={repositoryMode} disabled={busy} onChange={e=>setRepositoryMode(e.target.checked)}/> Analyze changes together · Preview
         <span className="as-automation-help"> Use the saved architecture for repository-wide updates during this session.</span></label>}
@@ -367,12 +368,24 @@ function SourceMonitor({visible,project, repo, sourcePicker, onSourceUpdated, on
         <p>Inspect the proposed relationship changes for each file, then approve its architecture update.</p>{changeTable}</section>}
       <ScopeAssessment key={latest?.id} storageScope={storageScope} observation={latest} openObservations={database}/>
     </>}
-    {tab==='Summary'&&<AssuranceSummary scope={storageScope} source={source} openObservations={database} generation={generation}/>}
-    {tab==='History'&&<div>{checkpoint?<p>Original source checkpoint · {checkpoint.rowCount} relationships · {new Date(checkpoint.createdAt).toLocaleString()}</p>:<button disabled={busy} onClick={protect} className="rounded border px-3 py-1">Protect original source checkpoint</button>}</div>}
-    {tab==='History'&&checkpoint&&<SourceVersionHistory scope={storageScope} onRestored={async revision=>{configureUpdates('manual');setAutomaticState(null);await reconcileVersion(revision);}}/>}
-    {tab==='History'&&generation>0&&<DownstreamReview key={generation} projectId={project.id} repoId={repo.id} scope={storageScope} generation={generation}/>}
-    {tab==='History'&&<RepositoryChangeHistory scope={storageScope} repo={repo} onMerged={reconcileVersion}/>}
-    {tab==='History'&&<ObservationHistory source={source} reports={history}/>}
+    {tab==='Summary'&&<AssuranceSummary projectId={project.id} repoId={repo.id} scope={storageScope} source={source} openObservations={database} generation={generation}/>}
+    {tab==='History'&&<AssuranceDocumentHistory key={storageScope} projectId={project.id} repoId={repo.id} scope={storageScope} source={source} openObservations={database} generation={generation}/>}
+    {tab==='History'&&<section className="as-history-tools" aria-label="History tools">
+      <details>
+        <summary>Compare or restore versions</summary>
+        {checkpoint?<p>Original source checkpoint · {checkpoint.rowCount} relationships · {new Date(checkpoint.createdAt).toLocaleString()}</p>:
+          <button disabled={busy} onClick={protect} className="as-secondary">Protect original source checkpoint</button>}
+        {checkpoint&&<SourceVersionHistory scope={storageScope} onRestored={async revision=>{configureUpdates('manual');setAutomaticState(null);await reconcileVersion(revision);}}/>}
+      </details>
+      {generation>0&&<details>
+        <summary>Review linked hazard analyses and design items</summary>
+        <DownstreamReview key={generation} projectId={project.id} repoId={repo.id} scope={storageScope} generation={generation}/>
+      </details>}
+      <details>
+        <summary>Repository check log</summary>
+        <ObservationHistory source={source} reports={history}/>
+      </details>
+    </section>}
     </div></section>;
 }
 function monitorKey({key,repo}) {

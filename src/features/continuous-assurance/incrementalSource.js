@@ -253,7 +253,8 @@ export async function stageSourceChange({scope,repo,rowIndex,onIndexed,priorRevi
   }
   async function note(kind,row) {
     if (kind === 'impacted') impacted++; else counts[kind]++;
-    operations.push({kind,from:row.from,to:row.to,fromFile:row.fromFile,toFile:row.toFile,traceId:row.traceId,evidence:row.relationshipEvidence?.lines || []});
+    operations.push({kind,from:row.from,to:row.to,fromFile:row.fromFile,toFile:row.toFile,traceId:row.traceId,
+      controlActionDetails:row.controlActionDetails,hazardAnalysisEligibility:row.hazardAnalysisEligibility,safetySignificant:row.safetySignificant,evidence:row.relationshipEvidence?.lines || []});
     if (operations.length === 50) await flush();
   }
   async function* indexedFields(paths,fields){

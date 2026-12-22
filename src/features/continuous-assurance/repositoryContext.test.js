@@ -31,3 +31,11 @@ test('caller callback names reveal object and JSX providers after many forwardin
   expect(text).toContain('onOpen={display}');
   expect(text.length).toBeLessThan(30000);
 });
+
+test('finds property injection outside the caller without matching comparisons',()=>{
+  const {memberAssignments}=require('./repositoryContext');
+  const file={path:'src/use.js'};
+  const snapshots=new Map([[file.path,{after:'store?.read(items)'}],
+    ['src/setup.js',{after:'store.read === null;\nstore.read = makeReader();\nother.read = f;'}]]);
+  expect(memberAssignments({snapshots},file)).toEqual([['src/setup.js',2,'store.read = makeReader();']]);
+});

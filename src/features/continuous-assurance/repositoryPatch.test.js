@@ -262,3 +262,38 @@ test('rejects missing added endpoints but keeps unchanged boundary labels on rev
   expect(result.report.changes).toHaveLength(0);
   expect((await generatePatch(plan,async()=>reply([edit]))).report.changes).toHaveLength(1);
 });
+
+test.each(['FUNCTIONAL_REQUEST_TIMEOUT','FUNCTIONAL_RESPONSE_TRUNCATED','invalid'])('reports follow-up failure %s',async code=>{
+  const plan=await setup();
+  const result=await generatePatch(plan,async input=>{
+    if(!input.startsWith('Resolve only'))return JSON.stringify({files:[[0,true,'initial question']],edits:[]});
+    if(code==='invalid')return '{';
+    throw Object.assign(Error('provider stopped'),{code});
+  },null,undefined,undefined,true);
+  expect(result.report.files[0]).toMatchObject({review:true,reason:expect.stringMatching(/^Context review/)});
+});
+test('compact follow-up edits still require pinned evidence',async()=>{
+  const plan=await setup();
+  const result=await generatePatch(plan,async input=>input.startsWith('Resolve only')?
+    JSON.stringify({review:false,reason:'confirmed',line:1,quote:'save()',edits:[[2,1,'save()',{4:'ready'}]]}):
+    JSON.stringify({files:[[0,true,'unknown']],edits:[]}),null,undefined,undefined,true);
+  expect(result.rows[0][4]).toBe('ready');
+});
+
+test.each([true,false])('splits a truncated context review and requires every answer (%s)',async resolved=>{
+  const plan=await setup();
+  plan.files[0].patch=Array.from({length:80},(_,i)=>'+ :'+(i+1)+' save()').join('\n');
+  let followups=0;
+  const request=async input=>{
+    if(!input.startsWith('Resolve only'))return JSON.stringify({files:[[0,true,'missing binding']],edits:[]});
+    if(++followups===1)throw Object.assign(Error('capacity'),{code:'FUNCTIONAL_RESPONSE_TRUNCATED'});
+    expect(input).toContain('Other sections are read-only');
+    if(followups===3)expect(input).toContain('verified change');
+    return JSON.stringify({review:followups===3&&!resolved,reason:'checked',line:1,quote:'save()',
+      edits:followups===2?[[2,1,'save()',{4:'verified change'}]]:[]});
+  };
+  const result=await generatePatch(plan,request,null,undefined,undefined,true);
+  expect(followups).toBe(3);
+  expect(result.report.files[0].review).toBe(!resolved);
+  expect(result.report.changes.length).toBe(resolved?1:0);
+});
