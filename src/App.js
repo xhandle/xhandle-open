@@ -14843,8 +14843,8 @@ Rules:
         // guards for the asynchronous planning and checkpoint lookup steps.
         confirmScenarioReuse: isCurrentRun,
         confirmScenarioRequests: isCurrentRun,
-        confirmScenarioContinuation: ({calls}) => isCurrentRun() && window.confirm(
-          `STPA needs more requests to recover incomplete or invalid output. Continue in smaller sections with up to ${calls} additional model requests? These may incur additional charges. Cancel stops this run without saving an incomplete draft.`
+        confirmScenarioContinuation: ({calls,reason}) => isCurrentRun() && window.confirm(
+          `STPA needs more requests to recover incomplete or invalid output. ${reason ? 'Validation issue: '+reason+'. ' : ''}Continue in smaller sections with up to ${calls} additional model requests? These may incur additional charges. Cancel stops this run without saving an incomplete draft.`
         ) && isCurrentRun(),
         onScenarioRecovery: value => { scenarioRecovery = value; },
         cbaRows: projectScopedHazardRows,

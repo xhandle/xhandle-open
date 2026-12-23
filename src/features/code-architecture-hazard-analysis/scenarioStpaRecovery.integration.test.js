@@ -1740,7 +1740,7 @@ describe('nested finding recovery',()=>{
     const f={...action.NP.findings[0]};
     action[key]={applicable:true,rationale:'Synthetic check',findings:[{...f},f]};
     f.verificationType='Invalid option';
-    expect(validationFeedback(failure(draft))).toBe('invalid finding');
+    expect(validationFeedback(failure(draft))).toBe('invalid classification');
     f.verificationType='Characterization';
     f.sourceRowIds=[2,'bad'];
     expect(validationFeedback(failure(draft))).toBe('invalid evidence');
@@ -1965,5 +1965,62 @@ test('two invalid siblings retain their validation failures when the first split
   const parts=result.generatedSheets['Scenario Audit'].slice(1).map(row=>JSON.parse(row[1]));
   expect(parts.map(r=>r.context.scenario)).toEqual(['Morning','Midday','Midday','Evening','Evening','Overnight']);
   for(const start of [1,3])expect(parts.slice(start,start+2).flatMap(r=>r.selection.ids).sort()).toEqual([2,3,4,5,6,7,8]);
+  expect(input.confirmScenarioContinuation).not.toHaveBeenCalled();
+});
+
+test('split requests retain specific guide feedback across restart for one 48-row scope',async()=>{
+  const id='synthetic-guide-split-resume';
+  const input={...automaticInput(id),...largeInventory(48,id),operationalContexts:[],
+    confirmScenarioContinuation:jest.fn(()=>false)};
+  const bad=compactDraft();
+  delete bad.controlActions[0].LATE;
+  const messages=[];
+  input.setProgress=p=>messages.push(p.message);
+  const instruction='Include NP, P, EARLY, LATE, ORDER, SHORT and LONG';
+  const children=[];
+  let interrupt=true;
+  fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan())).mockImplementation(prompt=>{
+    const data=JSON.parse(prompt.split('\n').at(-1));
+    if (!data.subpart) return JSON.stringify(bad);
+    expect(data.checklist.responseStyle).toContain(instruction);
+    children.push(data.subpart);
+    if (interrupt && data.subpart==='B') throw Error('Synthetic interruption');
+    return completePart(prompt);
+  });
+  await expect(run(input)).rejects.toThrow('Synthetic interruption');
+  expect(messages.some(m=>m?.includes('Validation failed: incomplete guide decisions'))).toBe(true);
+  interrupt=false;
+  const result=await run(input);
+  expect(children).toEqual(['A','B','B']);
+  const parts=result.generatedSheets['Scenario Audit'].slice(1).map(row=>JSON.parse(row[1]));
+  expect(parts.flatMap(p=>p.selection.ids).sort((a,b)=>a-b)).toEqual(Array.from({length:48},(_,i)=>i+2));
+  expect(parts[0].local).toBe(true);
+  expect(input.confirmScenarioContinuation).not.toHaveBeenCalled();
+});
+
+test('repeated invalid hazards disclose the reason before extra calls without publishing',async()=>{
+  const id='synthetic-hazard-split';
+  const input={...automaticInput(id),...largeInventory(48,id),operationalContexts:[],
+    confirmScenarioContinuation:jest.fn(()=>false)};
+  fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan())).mockImplementation(prompt=>{
+    const draft=JSON.parse(completePart(prompt));
+    draft.controlActions[0].NP.findings[0].h=[999];
+    return JSON.stringify(draft);
+  });
+  await expect(run(input)).rejects.toThrow('additional requests');
+  expect(input.confirmScenarioContinuation).toHaveBeenCalledWith({calls:8,reason:'invalid finding hazards'});
+  expect(fetchLLMResponse.mock.calls.slice(2).every(([p])=>p.includes('Every finding must include h'))).toBe(true);
+  expect(fetchLLMResponse).toHaveBeenCalledTimes(7);
+});
+
+test('a healthy small generic scope completes in one assessment without subdivisions',async()=>{
+  const id='synthetic-small-generic';
+  const input={...automaticInput(id),...largeInventory(48,id),operationalContexts:[],
+    confirmScenarioContinuation:jest.fn(()=>false)};
+  fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan())).mockImplementation(completePart);
+  const result=await run(input);
+  expect(fetchLLMResponse).toHaveBeenCalledTimes(2);
+  expect(fetchLLMResponse.mock.calls[1][0]).toContain('Decision a is a boolean');
+  expect(result.generatedSheets['Guide Phrase Decisions']).toHaveLength(15);
   expect(input.confirmScenarioContinuation).not.toHaveBeenCalled();
 });

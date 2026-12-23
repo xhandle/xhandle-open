@@ -52,6 +52,9 @@ export async function scenarioRequests({data,yieldTask,groups,records,selection,
     let guidance=instructions, decisions=rules, checks=checklist;
     if (literalText) {
       guidance=literalGuidance;
+      if (current==='clarified' && compactDecisions && numberedHazards) {
+        decisions+='Decision a is a boolean. In each finding a is allocation text, h lists local hazard numbers and s lists only supplied relationship IDs. Never duplicate JSON keys.\n';
+      }
 
       if (checks) checks=Object.fromEntries(Object.entries(checks).map(([key,value])=>[key,typeof value==='string'?compactFindingInstructions(value):value]));
       decisions+=(sharedText && numberedHazards && !feedback?'In every finding h is a nonempty array of positive integers from this response’s hazards[].number. ':'')+

@@ -11,19 +11,21 @@ export function scenarioPartitions(jobs) {
   // Every split strictly reduces the number of relationships in each child.
   // Even a restored tree can have at most one leaf per input occurrence.
   const maximum=jobs.reduce((total,j)=>total+j.selection.ids.length-1,0);
-  const splits=[];
+  const splits=[], reasons=[];
   jobs.forEach((job,i)=>{job.slot=i;});
-  function divide(i) {
+  function divide(i,reason) {
     const parent=jobs[i];
     if (!parent || !Number.isInteger(i) || splits.length>=maximum || parent.selection.ids.length<2) throw Error('Invalid STPA subdivision checkpoint.');
     const children=parent.bisect().map((part,n)=>({...parent,...part,slot:roots+2*splits.length+n}));
     splits.push(i);
+    reasons.push(reason || null);
+    if (reason) for (const child of children) child.selection.parentFailure=reason;
     jobs.splice(i,1,...children);
     return children;
   }
-  return {roots,splits,divide,restore(indices=[]) {
+  return {roots,splits,reasons,divide,restore(indices=[],feedback=[]) {
     if (!Array.isArray(indices)) throw Error('Invalid STPA subdivision checkpoint.');
-    for (const i of indices) divide(i);
+    indices.forEach((i,n)=>divide(i,feedback[n]));
   }};
 }
 

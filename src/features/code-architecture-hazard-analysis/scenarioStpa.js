@@ -191,7 +191,9 @@ async function analyze(options,openResume) {
   let completedParts=0,plannedParts=0;
   const durable=new Map();
   let checkpointWarning=false;
+  let lastRejection;
   const progressCounts=()=>[
+    lastRejection && 'Last validation issue: '+lastRejection,
     plannedParts && completedParts<plannedParts && completedParts+' of '+plannedParts+' parts processed',
     durable.size && completedParts<plannedParts && durable.size+' checkpointed',
     checkpointWarning && 'Checkpoint storage unavailable. Keep this analysis open.',
@@ -364,7 +366,12 @@ async function analyze(options,openResume) {
   const partitions=scenarioPartitions(jobs);
   if (restore && previous.count!==partitions.roots) changed();
   cache?.bind(partitions.roots);
-  partitions.restore(restore ? previous.plan.subdivisions : recovery?.subdivisions);
+  const layout=restore ? previous.plan : recovery;
+  // Restore only known categories. Never use checkpoint prose as instructions.
+  const reasons=Array.isArray(layout?.splitReasons) ? layout.splitReasons.map(reason=>
+    typeof reason==='string' && Object.hasOwn(retryRules,reason) ? reason : null) : [];
+  partitions.restore(layout?.subdivisions,reasons);
+  lastRejection=reasons.filter(Boolean).at(-1);
   plannedParts=jobs.length;
   let split = jobs.length>contexts.length;
   if (recovery && (recovery.total !== jobs.length || !Array.isArray(recovery.responses) ||
@@ -447,11 +454,11 @@ async function analyze(options,openResume) {
   // Never silently turn the original retry allowance into an unbounded bill.
   // Additional work runs only on the ordered consumer, outside the worker pool.
   let extraCalls=0;
-  const extend=async count=>{
+  const extend=async (count,reason=lastRejection)=>{
     guard(signal);
     if (extraCalls<count) {
       const calls=8;
-      const accepted=await options.confirmScenarioContinuation({calls});
+      const accepted=await options.confirmScenarioContinuation({calls,reason});
       guard(signal);
       if (!accepted) throw Error('STPA stopped before additional requests. No incomplete draft was saved.');
       extraCalls=calls;
@@ -566,7 +573,7 @@ async function analyze(options,openResume) {
     planPrefix='candidatePlan='+JSON.stringify(catalog)+'\n';
     if (hazardPromptBytes(planPrefix)>reserve) throw new Error('Semantic STPA plan exceeds the reserved input budget. No scenario requests sent.');
     semanticPlan={catalog,stats};
-    await savePart(-1,{...semanticPlan,rowLimit,subdivisions:partitions.splits});
+    await savePart(-1,{...semanticPlan,rowLimit,subdivisions:partitions.splits,splitReasons:partitions.reasons});
     for (const {index:position,focus} of focusedJobs) {
       guard(signal);
       const refined=await focus(catalog);
@@ -648,9 +655,12 @@ async function analyze(options,openResume) {
     // Replay from the common prefix, never splice a different schema into
     // details that were already selected under another byte budget.
     const commonPrompt=prompt, commonBase=basePrompt;
-    const offered=crossScenario && contextIndex>0
+    const inherited=selection.parentFailure;
+    const correctionRule=typeof inherited==='string' && Object.hasOwn(retryRules,inherited)
+      ? retryRules[inherited] : undefined;
+    const offered=!correctionRule && crossScenario && contextIndex>0
       ? baselineFor(baseline,visible,budget-hazardPromptBytes(commonPrompt)-512) : null;
-    const assemble=(offer,currentWire=true)=>{
+    const assemble=(offer,currentWire=true,clarify=true)=>{
       let body=commonPrompt, base=commonBase, candidates;
       const metadata={};
       if (offer) {
@@ -664,7 +674,7 @@ async function analyze(options,openResume) {
         }
       }
       if (semantic && currentWire) {
-        const revised=job.prompt(proposedScenarios.get(contextIndex),undefined,candidates,true);
+        const revised=job.prompt(proposedScenarios.get(contextIndex),correctionRule,candidates,clarify && !offer ? 'clarified' : true);
         body=body.slice(0,-base.length)+revised;
         base=revised;
       }
@@ -686,6 +696,9 @@ async function analyze(options,openResume) {
       return {body,base,candidates,metadata};
     };
     const current=assemble(offered);
+    if (correctionRule && current.metadata.promptBytes>budget) {
+      throw Error('The corrected STPA request exceeds the input budget. Reduce the scenario scope.');
+    }
     const {candidates}=current;
     prompt=current.body;
     basePrompt=current.base;
@@ -705,6 +718,10 @@ async function analyze(options,openResume) {
       if (hash===selection.promptHash) return current;
       if (!hash) return null;
       if (semantic) {
+        if (!offered && compactDecisions && numberedHazards) {
+          const priorLiteral=assemble(offered,true,false);
+          if (priorLiteral.metadata.promptHash===hash) return priorLiteral;
+        }
         const previous=assemble(offered,false);
         if (previous.metadata.promptHash===hash) return previous;
       }
@@ -835,6 +852,7 @@ async function analyze(options,openResume) {
         return;
       }
       const reason=validationFeedback(error);
+      lastRejection=reason;
       const previous=replacing ? rejected.selection : selection;
       selection.rejectedAttempt={startedAt:previous.startedAt,finishedAt:previous.finishedAt,
         responseCharacters:text.length,usage:previous.usage,reason,response:text};
@@ -903,7 +921,7 @@ async function analyze(options,openResume) {
     const existing = responses[i] != null;
     const visible = new Map(selection.ids.map(id => [id,records.get(id)]));
     progress('Inspecting selected relationships', 'xHandle · Evidence lookup', job.selection.groupIds.length+' caller groups');
-    const checkpoint = {version,scope,rowLimit,subdivisions:partitions.splits,...(semantic?{semanticPlan,focusedMode,compactDecisions,sharedText,crossScenario}:{}),...(useResponsibilities?{useResponsibilities:true}:{}),responses,selections,originals,total:jobs.length,split,planningTokens,concise,planWithGrounding,namedLosses,numberedHazards,governed};
+    const checkpoint = {version,scope,rowLimit,subdivisions:partitions.splits,splitReasons:partitions.reasons,...(semantic?{semanticPlan,focusedMode,compactDecisions,sharedText,crossScenario}:{}),...(useResponsibilities?{useResponsibilities:true}:{}),responses,selections,originals,total:jobs.length,split,planningTokens,concise,planWithGrounding,namedLosses,numberedHazards,governed};
     const snapshot=async()=>{
       await restorePrefix();
       return parallel ? {...checkpoint,parallel:true,pending:[...queuedFailures.values(),...pending.values()]} : checkpoint;
@@ -939,6 +957,11 @@ async function analyze(options,openResume) {
         guard(signal);
         const truncated=canDivide && error.name==='TruncatedResponseError' &&
           !pending.has(i) && !queuedFailures.has(i);
+        const reason=invalid ? validationFeedback(invalid) : undefined;
+        if (reason) {
+          lastRejection=reason;
+          progress('Validation failed: '+reason,'xHandle · Recovery',selection.ids.length+' relationships');
+        }
         if ((truncated || invalid) && selection.ids.length===1 && options.confirmScenarioContinuation) {
           pending.delete(i);
           if (invalid) {
@@ -954,9 +977,8 @@ async function analyze(options,openResume) {
         }
         if ((truncated || invalid) && selection.ids.length>1 && (splitsLeft || options.confirmScenarioContinuation)) {
           if (splitsLeft) splitsLeft--;
-          else await extend(2);
-          const children=partitions.divide(i);
-          if (invalid) for (const child of children) child.selection.parentFailure=validationFeedback(invalid);
+          else await extend(2,reason);
+          const children=partitions.divide(i,reason || selection.parentFailure);
           plannedParts=jobs.length;
           selections.splice(i,1,...children.map(child=>child.selection));
           for (const map of [pending,queuedFailures,errors]) shiftLaterEntries(map,i);
@@ -967,8 +989,8 @@ async function analyze(options,openResume) {
           if (i<firstLater) firstLater++;
           if (!split) for (const row of results) row['Scenario Part']='1 of 1';
           split=true;
-          await savePart(-1,{...semanticPlan,rowLimit,subdivisions:partitions.splits});
-          progress((invalid?'Validation failed. ':'Output limit reached. ')+'Retrying as two smaller evidence sets','xHandle · Recovery',splitsLeft+' automatic subdivisions left');
+          await savePart(-1,{...semanticPlan,rowLimit,subdivisions:partitions.splits,splitReasons:partitions.reasons});
+          progress((invalid?'Validation failed: '+reason+'. ':'Output limit reached. ')+'Retrying as two smaller evidence sets','xHandle · Recovery',splitsLeft+' automatic subdivisions left');
           i--;
           continue;
         }

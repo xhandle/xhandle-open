@@ -450,7 +450,7 @@ test.each(['github','local'])('standard generation on %s publishes the indexed g
  const repoConfig=()=>source==='github'?config:registerLocalFolder({sourceId:'graph-fixture',files:mixed.map(({path})=>({
    name:path,webkitRelativePath:'fixture/'+path,size:bodies[path].length,text:async()=>bodies[path],
  }))});
- const generateStandard=extra=>run(source==='github'?['.c','.js','.md','.bin']:undefined,{repoConfig:repoConfig(),...extra});
+ const generateStandard=extra=>run(source==='github'?['.c','.js','.md','.bin','.csproj','.cs']:undefined,{repoConfig:repoConfig(),...extra});
  delete process.env.REACT_APP_ARCHITECTURE_ENGINE;
  bodies['ui.js']='function render(){nativeSend(42);}';
  bodies['native.c']='int nativeSend(int v){return v;}';
@@ -510,14 +510,14 @@ test.each(['github','local'])('standard generation on %s publishes the indexed g
 });
 
 test('mixed selections never fetch Markdown, binaries or example code and report exclusions',async()=>{
- const omitted=['README.md','guide.MD','model.bin','examples/helper.js'];
+ const omitted=['src/sample.csproj','src/SAMPLE.CSPROJ','src/Module.cs','README.md','guide.MD','model.bin','examples/helper.js'];
  listGitHubSnapshot.mockResolvedValue([...files,...omitted.map(path=>({path,sha:'ignored',size:20}))]);
- await run(['.c','.js','.md','.bin']);
+ await run(['.c','.js','.md','.bin','.csproj','.cs']);
  const {run:saved}=await readPublishedArchitectureState(scope);
  expect(saved.sourceFileTypes).toEqual(['.c','.js']);
  expect(saved.inputManifest.map(file=>file.path).sort()).toEqual(['native.c','ui.js']);
  const reasons=Object.fromEntries(saved.selectionManifest.map(file=>[file.path,file.reason]));
- expect(reasons).toMatchObject({'README.md':'markdown','guide.MD':'markdown','model.bin':'unsupported-source-type','examples/helper.js':'example'});
+ expect(reasons).toMatchObject({'src/sample.csproj':'unsupported-source-type','src/SAMPLE.CSPROJ':'unsupported-source-type','src/Module.cs':'unsupported-source-type','README.md':'markdown','guide.MD':'markdown','model.bin':'unsupported-source-type','examples/helper.js':'example'});
  expect(readGitHubSnapshotFile.mock.calls.some(([args])=>omitted.includes(args.path))).toBe(false);
  expect(prompts.some(prompt=>omitted.some(path=>prompt.includes(path)))).toBe(false);
 });
