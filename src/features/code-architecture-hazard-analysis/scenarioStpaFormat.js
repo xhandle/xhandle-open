@@ -27,9 +27,8 @@ export function planningSchema(allowed) {
   return object({
     groups:list(object({controller:text,process:text,outcome:text,state:text,feedback:text,limitation:text,
       sampleIds:list({type:'integer',enum:[...allowed]})})),
-    losses:list(text),
-    hazards:list(object({state:text,oneBasedLossIndex:index,constraint:text})),
-    links:{type:'array',items:object({fromGroup:index,toGroup:index,
+    losses:list(object({description:text,hazards:list(object({state:text,constraint:text}))})),
+    links:{type:'array',items:object({oneBasedSourceGroup:index,oneBasedDestinationGroup:index,
       type:{type:'string',enum:['input','decision','execution','feedback']},hypothesis:text})},
   });
 }
@@ -47,5 +46,17 @@ export function planningTuples(data,schema) {
     if (!Array.isArray(data[key])) throw Error('Invalid STPA planning collection');
     return data[key].map(row=>exact(row,schema.properties[key].items));
   };
-  return {groups:rows('groups'),losses:data.losses,hazards:rows('hazards'),links:rows('links')};
+  // A nested hazard belongs to its parent loss by construction. Reference
+  // numbers come from the actual order, never a guessed or clamped index.
+  const losses=[],hazards=[];
+  const rule=schema.properties.losses.items.properties.hazards.items;
+  for (const [description,children] of rows('losses')) {
+    const position=losses.push(description);
+    if (!Array.isArray(children) || !children.length) throw Error('Missing STPA planning hazards');
+    for (const child of children) {
+      const [state,constraint]=exact(child,rule);
+      hazards.push([state,position,constraint]);
+    }
+  }
+  return {groups:rows('groups'),losses,hazards,links:rows('links')};
 }

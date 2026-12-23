@@ -2139,7 +2139,7 @@ test('Opus constrains planning and assessment separately and leaves endpoint rep
     draft.links[0][0]=9;
     fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify({
       groups:[{controller:'Writer',process:'Display',outcome:'Publish',state:'Age',feedback:'Acknowledgement',limitation:'Binding unknown',sampleIds:[2]}],
-      losses:['Missing report'],hazards:[{state:'No reading',oneBasedLossIndex:1,constraint:'Report status'}],links:[],
+      losses:[{description:'Missing report',hazards:[{state:'No reading',constraint:'Report status'}]}],links:[],
     }))
       .mockResolvedValueOnce(JSON.stringify(draft)).mockResolvedValueOnce('{"positions":[2]}')
       .mockResolvedValue(JSON.stringify(compactDraft()));
@@ -2165,11 +2165,17 @@ test('named planner preserves all references and rejects invented evidence or fi
   const {validatePlan}=require('./semanticStpa');
   const allowed=new Set([2,4]),schema=planningSchema(allowed);
   const group={controller:'Sender',process:'Reader',outcome:'Publish',state:'Age',feedback:'Ack',limitation:'Unknown',sampleIds:[4]};
-  const plan={groups:[group,{...group,controller:'Reader',sampleIds:[2]}],losses:['L'],
-    hazards:[{state:'Late',oneBasedLossIndex:1,constraint:'Report'}],
-    links:[{fromGroup:2,toGroup:1,type:'feedback',hypothesis:'Delayed acknowledgement'}]};
+  const plan={groups:[group,{...group,controller:'Reader',sampleIds:[2]}],losses:[
+      {description:'L',hazards:[{state:'Late',constraint:'Report'},{state:'Stale',constraint:'Reject'}]},
+      {description:'Other',hazards:[{state:'Early',constraint:'Wait'}]}],
+    links:[{oneBasedSourceGroup:2,oneBasedDestinationGroup:1,type:'feedback',hypothesis:'Delayed acknowledgement'}]};
   const read=()=>validatePlan(planningTuples(plan,schema),allowed);
   expect(read().links).toEqual([[2,1,'feedback','Delayed acknowledgement']]);
+  expect(read().hazards).toEqual([['Late',1,'Report'],['Stale',1,'Reject'],['Early',2,'Wait']]);
+  const children=plan.losses[0].hazards;
+  plan.losses[0].hazards=[];
+  expect(read).toThrow('Missing STPA planning hazards');
+  plan.losses[0].hazards=children;
   group.sampleIds=[3];
   expect(read).toThrow('group evidence');
   group.extra='Unexpected';

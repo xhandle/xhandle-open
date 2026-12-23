@@ -558,7 +558,7 @@ async function analyze(options,openResume) {
             /^claude-opus-5(?:[.-]|$)/.test(stats.model) && plan.allowed.size<=512) {
           const schema=planningSchema(plan.allowed);
           const named=body.replace(/Return only minified JSON with nonempty arrays: [^\n]+/,
-            'Return minified JSON using the specified named fields. Every group needs six nonempty descriptions and at least one sampleIds entry copied from the first column of samples. Loss and group positions start at 1. Link only distinct groups. Use an empty links array when unsupported.');
+            'Return minified JSON using the specified named fields. Every group needs six nonempty descriptions and at least one sampleIds entry copied from the first column of samples. Describe each stakeholder loss and nest its hazards directly under it. Each hazard needs a specific unsafe state and enforceable constraint. Never write "needs review" or leave text blank. Use one-based positions in groups for causal links, never sample IDs. Link only distinct groups. Use an empty links array when unsupported.');
           if (hazardPromptBytes(named)+hazardPromptBytes(JSON.stringify(schema))<=room) {
             body=named;
             format={schema};
