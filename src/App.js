@@ -1,4 +1,4 @@
-import {isMarkdown,sourceExtensions} from './features/code-architecture-context/sourceLanguages';
+import {isMarkdown} from './features/code-architecture-context/sourceLanguages';
 import {prepareFirstFindings} from './features/code-architecture-hazard-analysis/hazardFirstPage';
 import CodeArchitectureHazardPanel from './features/code-architecture-hazard-analysis/ScopeAwareHazardPanel';
 import useSavedScopeHazards from './features/code-architecture-hazard-analysis/useSavedScopeHazards';
@@ -4083,7 +4083,15 @@ const [isCodeArchitectureRepoVerifying, setIsCodeArchitectureRepoVerifying] = us
 const [isCodeArchitectureRepoAnalyzing, setIsCodeArchitectureRepoAnalyzing] = useState(false);
 const [isCodeArchitectureContextGenerating, setIsCodeArchitectureContextGenerating] = useState(false);
 const [codeArchitectureRepoFilesForModal, setCodeArchitectureRepoFilesForModal] = useState([]);
-const [advancedFileSelection,setAdvancedFileSelection]=useState(false);
+const [initialFileTypes, setInitialFileTypes] = useState([]);
+const analyzeOnOpen = useRef(false);
+const analyzeConfiguredRepo = useEventCallback(() => saveCodeArchitectureRepoConfig({ analyze: true }));
+useEffect(() => {
+  if (showCodeArchitectureRepoConfig && analyzeOnOpen.current) {
+    analyzeOnOpen.current = false;
+    analyzeConfiguredRepo();
+  }
+}, [showCodeArchitectureRepoConfig, analyzeConfiguredRepo]);
 const [codeArchitectureFileSelectorOpen, setCodeArchitectureFileSelectorOpen] = useState(false);
 const codeArchitectureFileSelectorResolver = useRef(null);
 const [codeArchitectureAnalysisModeSelection, setCodeArchitectureAnalysisModeSelection] = useState(null);
@@ -4469,7 +4477,7 @@ function upsertCodeArchitectureRepo(projectId, repoConfig, { setActive = true } 
   });
 }
 
-function openCodeArchitectureRepoConfig(projectId = activeCodeArchitectureProjectId, repoId = null) {
+function openCodeArchitectureRepoConfig(projectId = activeCodeArchitectureProjectId, repoId = null, analyze = false) {
   repoSourceRequestRef.current?.abort();
   setIsCodeArchitectureRepoVerifying(false);
   setIsCodeArchitectureContextGenerating(false);
@@ -4477,7 +4485,7 @@ function openCodeArchitectureRepoConfig(projectId = activeCodeArchitectureProjec
   const repoConfig = repoId
     ? (project?.repos || []).find((entry) => entry.id === repoId)
     : null;
-  setAdvancedFileSelection(false);
+  analyzeOnOpen.current = analyze;
   setCodeArchitectureRepoConfigProjectId(projectId);
   setCodeArchitectureRepoConfigRepoId(repoConfig?.id || null);
   setCodeArchitectureRepoDraft({
@@ -4680,23 +4688,25 @@ async function saveCodeArchitectureRepoConfig({ analyze = false } = {}) {
   try {
     const verified = await verifyCodeArchitectureRepo({ silent: analyze });
     if (!verified?.repoConfig || !current()) return;
-    let selectedExtensions = verified.repoConfig.selectedExtensions || [];
+    const project = codeArchitectureProjects.find(entry => entry.id === projectId);
+    if (!project) throw new Error('This project is no longer available.');
+    const existing = project.repos?.find(entry => codeArchitectureReposMatch(entry, verified.repoConfig));
+    const sameSource = existing && codeArchitectureReposMatch(existing, { ...verified.repoConfig, id: null });
+    let selectedExtensions = sameSource ? existing.selectedExtensions || [] : [];
     if (analyze) {
       const supported = filterSelectableRepoFiles(verified.repoFiles);
       if (!supported.length) {
         setCodeArchitectureRepoConfigMessage("No supported source files found. Markdown, tests, examples and generated output are excluded.");
         return;
       }
-      selectedExtensions = advancedFileSelection ? await awaitCodeArchitectureFileTypes(supported) : sourceExtensions(supported);
+      setInitialFileTypes(selectedExtensions);
+      selectedExtensions = await awaitCodeArchitectureFileTypes(supported);
       if (!current()) return;
       if (!selectedExtensions?.length) {
         setCodeArchitectureRepoConfigMessage("Analysis cancelled. No file types selected.");
         return;
       }
     }
-    const project = codeArchitectureProjects.find(entry => entry.id === projectId);
-    if (!project) throw new Error('This project is no longer available.');
-    const existing = project.repos?.find(entry => codeArchitectureReposMatch(entry, verified.repoConfig));
     const repoConfig = {
       ...verified.repoConfig,
       id: existing?.id || verified.repoConfig.id,
@@ -18240,7 +18250,7 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
               <button
                 type="button"
                 disabled={cbaLoading}
-                onClick={() => handleBaselineRepo({ projectId: activeCodeArchitectureProject.id, repoConfig: activeCodeArchitectureRepo }).catch(error => { if (!["SOURCE_ANALYSIS_INCOMPLETE", "SOURCE_PUBLICATION_PENDING", "SOURCE_PUBLICATION_CONFLICT", "SOURCE_STORAGE_FAILED", "SOURCE_ANALYSIS_CANCELLED"].includes(error?.code)) openCodeArchitectureRepoConfig(activeCodeArchitectureProject.id, activeCodeArchitectureRepo.id); setCodeArchitectureRepoConfigMessage(error.message); })}
+                onClick={() => openCodeArchitectureRepoConfig(activeCodeArchitectureProject.id, activeCodeArchitectureRepo.id, true)}
                 className="inline-flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Sparkles size={15} />
@@ -22731,17 +22741,7 @@ const updateRiskInProject = async (projectId, predicate) => {
                     </div>
                   )}
                 </div>
-                <div className="rounded-lg border px-3 py-2 text-sm">
-                  <label className="flex items-center gap-2 font-medium">
-                    <input type="checkbox" checked={advancedFileSelection}
-                      disabled={isCodeArchitectureRepoAnalyzing || isCodeArchitectureRepoVerifying}
-                      onChange={event=>setAdvancedFileSelection(event.target.checked)}/>
-                    Advanced file selection
-                  </label>
-                  <p className="mt-1 text-xs text-slate-500">{advancedFileSelection
-                    ? 'Choose supported source types when you click Analyze.'
-                    : 'Analyze automatically selects supported source files. Markdown, tests, examples and generated output are excluded.'}</p>
-                </div>
+                <p className="text-sm text-gray-600">Choose supported file types after clicking Analyze.</p>
                 {codeArchitectureRepoConfigMessage && (
                   <div className="rounded-md border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-700">{codeArchitectureRepoConfigMessage}</div>
                 )}
@@ -22771,6 +22771,7 @@ const updateRiskInProject = async (projectId, predicate) => {
         <FileTypeSelectorModal
           open={codeArchitectureFileSelectorOpen}
           files={codeArchitectureRepoFilesForModal}
+          initialExtensions={initialFileTypes}
           onCancel={() => {
             setCodeArchitectureFileSelectorOpen(false);
             codeArchitectureFileSelectorResolver.current?.([]);

@@ -45,7 +45,9 @@ test('matrix drill-down, evidence, row navigation and scenario-specific filterin
   const host=document.createElement('div'),root=createRoot(host),onOpen=jest.fn();
   const click=text=>act(()=>[...host.querySelectorAll('button')].find(el=>el.textContent.includes(text)).click());
   try{
-    await act(async()=>root.render(<HazardGroups state={{data:fixture()}} run={{}} sheet={sheet} onOpen={onOpen}/>));
+    const saved=fixture();
+    saved.register[0].title='HYPOTHETICAL: missing signal';
+    await act(async()=>root.render(<HazardGroups state={{data:saved}} run={{}} sheet={sheet} onOpen={onOpen}/>));
     click('Overlap matrix');
     act(()=>host.querySelector('[aria-label="OS-02 · Missing signal"]').click());
     expect(host.textContent).not.toContain('SD-001');

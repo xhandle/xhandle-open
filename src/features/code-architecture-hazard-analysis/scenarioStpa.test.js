@@ -1,3 +1,4 @@
+import {parseScenarioRecords} from './scenarioStpaRecords';
 import {prepareCitationEdits} from './scenarioStpaCitations';
 import {scenarioReport} from './scenarioStpaCsv';
 import {fetchLLMResponse} from '../../components/aiAnalysisSTPA';
@@ -521,4 +522,21 @@ test('incomplete coverage reports all empty required arrays and stops before the
   const sheets=resumed.generatedSheets;
   expect(JSON.parse(sheets['Scenario Audit'][1][1]).originalResponse).toBe(original);
   expect(scenarioReport(sheets.Summary)).toHaveLength(30);
+});
+
+test('scenario results use direct statements and retain the operating boundary',async()=>{
+  respond({...plan,scope:'Offline replay only',
+    hazards:[{...plan.hazards[0],hazard:'HYPOTHETICAL: vehicle exceeds speed limit'}],
+    raw:plan.raw.map(item=>item.replace('Unsafe update','Tentative: unsafe update')).join('\n')});
+  const result=await run(options);
+  const summary=JSON.stringify(result.generatedSheets.Summary);
+  expect(summary).toContain('Vehicle exceeds speed limit');
+  expect(summary).toContain('Unsafe update');
+  expect(summary).not.toMatch(/hypothetical:|tentative:/i);
+  expect(JSON.stringify(result.generatedSheets)).toContain('Offline replay only');
+});
+
+test('invalid catalog entries report the STPA validation error before formatting',()=>{
+  expect(()=>parseScenarioRecords(JSON.stringify({...plan,hazards:[null]}),new Map(),5))
+    .toThrow('Scenario-first STPA validation failed: H missing id');
 });

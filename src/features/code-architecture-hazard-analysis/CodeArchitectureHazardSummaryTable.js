@@ -1,3 +1,4 @@
+import {displayStatement} from './stpaResultStyle';
 import {SCENARIO_STPA} from './codeArchitectureHazardTypes';
 import HazardDiagramCell, {traceColumnType} from './HazardDiagramCell';
 import {createColumnDragAutoScroll} from '../../components/columnDragAutoScroll';
@@ -628,7 +629,8 @@ export default function CodeArchitectureHazardSummaryTable({
           const pinned = pinnedOffsets.has(colIndex);
           const details = isScenario && !compact ? SCENARIO_DETAILS.get(field) : null;
           const traceType = traceColumnType(header);
-          const value = String(row?.[colIndex] ?? "");
+          const rawValue = String(row?.[colIndex] ?? "");
+          const value = isScenario ? displayStatement(field, rawValue) : rawValue;
           return (
             <td
               data-column-index={colIndex}

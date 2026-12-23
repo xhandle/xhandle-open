@@ -5,9 +5,9 @@ traverse(parse(source,{sourceType:'module',plugins:['jsx']}),{FunctionDeclaratio
  if(['saveCodeArchitectureRepoConfig','awaitCodeArchitectureFileTypes','awaitCodeArchitectureAnalysisMode'].includes(node.id?.name)) functions.push(source.slice(node.start,node.end));
 }});
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
-function fixture({hasAnalysis=true,advancedFileSelection=true}={}) {
+function fixture({hasAnalysis=true}={}) {
  const calls={saved:[],analyses:[],messages:[],modes:[]}, draft={analysisContextText:'fixture',analysisContextFiles:[]};
- const context={Promise,Object,Boolean,Error,advancedFileSelection,
+ const context={Promise,Object,Boolean,Error,setInitialFileTypes:types=>calls.initial=types,
   filterSelectableRepoFiles:files=>files.filter(file=>context.sourceLanguage(file.path)), codeArchitectureRepoDraft:draft, codeArchitectureRepoConfigProjectId:'p',activeCodeArchitectureProjectId:'p',
   codeArchitectureProjects:[{id:'p',repos:[{id:'existing',owner:'fixture',repo:'mixed'}]}],codeArchitectureConfigWorkflowRef:{current:null},
   repoContextDraftRef:{current:{draft,open:true,project:'p',repo:'existing',section:'code-architecture',activeProject:'p'}},
@@ -59,12 +59,36 @@ test('publication changes while the mode dialog is open require a fresh decision
  assert.equal(calls.saved.length,0);assert.equal(calls.analyses.length,0);assert.match(calls.messages.at(-1),/saved analysis changed/);
 });
 
-test('automatic selection bypasses the picker and still confirms the analysis mode',async()=>{
- const {context,calls}=fixture({advancedFileSelection:false});
+test('repeat analysis offers the saved selection before confirming the analysis mode',async()=>{
+ const {context,calls}=fixture();
+ context.codeArchitectureProjects[0].repos[0].selectedExtensions=['.js'];
  const pending=context.saveCodeArchitectureRepoConfig({analyze:true});await tick();
- assert.equal(context.codeArchitectureFileSelectorResolver.current,null);
+ assert.deepEqual(calls.initial,['.js']);
+ assert.equal(calls.modes.length,0);
+ context.codeArchitectureFileSelectorResolver.current(['.js']);await tick();
+
  assert.equal(calls.saved.length,0);assert.equal(calls.modes.length,1);
  context.codeArchitectureAnalysisModeResolver.current('replace');await pending;
  assert.equal(calls.analyses.length,1);
  assert.deepEqual([...calls.analyses[0].repoConfig.selectedExtensions],['.js']);
+});
+test('verification alone preserves saved file types without starting an analysis',async()=>{
+ const {context,calls}=fixture();
+ context.codeArchitectureProjects[0].repos[0].selectedExtensions=['.js'];
+ await context.saveCodeArchitectureRepoConfig({analyze:false});
+ assert.equal(calls.analyses.length,0);
+ assert.equal(context.codeArchitectureFileSelectorResolver.current,null);
+ assert.deepEqual(calls.saved[0][1].selectedExtensions,['.js']);
+});
+test('editing a connection to point at a different source clears its previous selection',async()=>{
+ const {context,calls}=fixture();
+ context.codeArchitectureProjects[0].repos[0].selectedExtensions=['.js'];
+ context.codeArchitectureReposMatch=(a,b)=>a.id===b.id || a.repo===b.repo;
+ context.verifyCodeArchitectureRepo=async()=>({repoConfig:{id:'existing',owner:'fixture',repo:'other'},repoFiles:[{path:'ui.js'}]});
+ const pending=context.saveCodeArchitectureRepoConfig({analyze:true});await tick();
+ assert.deepEqual([...calls.initial],[]);
+ context.codeArchitectureFileSelectorResolver.current([]);
+ await pending;
+ assert.equal(calls.saved.length,0);
+ assert.equal(calls.analyses.length,0);
 });

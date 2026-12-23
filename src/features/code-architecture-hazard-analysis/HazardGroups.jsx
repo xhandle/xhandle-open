@@ -1,3 +1,4 @@
+import {resultStatement} from './stpaResultStyle';
 import React,{useEffect,useMemo,useState} from 'react';
 import requestHazardRows from './requestHazardRows';
 import {PAGED_HAZARD} from './hazardRowIndex';
@@ -106,7 +107,8 @@ export default function HazardGroups({state,run,sheet,context,fromRow,onOpen}){
         {matrix?scenarios.map(([id,name])=><th key={id} title={name}>{id}</th>):<th>Classification</th>}
       </tr></thead><tbody>
         {groups.slice(current*30,current*30+30).map(group=>{
-          const {id,title,counts,rows}=group,open=expanded?.id===id;
+          const title=resultStatement(group.title);
+          const {id,counts,rows}=group,open=expanded?.id===id;
           return <React.Fragment key={id}><tr>
             <td><button className="hg-title" aria-expanded={open} onClick={()=>toggle(id)}>{open?'▾':'▸'} {title}</button></td>
             <td>{counts.size}/{scenarios.length}</td><td>{rows.length.toLocaleString()}</td>

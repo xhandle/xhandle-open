@@ -1,4 +1,4 @@
-import {isMarkdown,sourceExtensions} from '../features/code-architecture-context/sourceLanguages';
+import {isMarkdown} from '../features/code-architecture-context/sourceLanguages';
 import ClaudeCodeConnectionSettings from './ClaudeCodeConnectionSettings';
 import { inventoryLogicalStorage, deleteLogicalStorageItem, logicalItemConfirmation } from './logicalStorageItems';
 import { reconcileStorageCleanup } from './storageCleanupWorkspace';
@@ -1062,7 +1062,7 @@ export default function SettingsModal({
   function clearBackupMsgSoon() { setTimeout(() => setBackupMsg(""), 3000); }
 
   // ===== File-type chooser (adds to baseline; does not change Repo Sync) =====
-  const [advancedFileSelection,setAdvancedFileSelection]=useState(false);
+  const [initialFileTypes, setInitialFileTypes] = useState([]);
   const [extModalOpen, setExtModalOpen] = useState(false);
   const [filesForModal, setFilesForModal] = useState([]);
   const resolverRef = useRef(null);
@@ -1136,7 +1136,11 @@ export default function SettingsModal({
         throw new Error("No supported architecture source files found in this repo.");
       }
 
-      const selectedExtensions = advancedFileSelection ? await awaitExtSelection(repoFiles) : sourceExtensions(repoFiles);
+      const selectionKey = `githubSelectedExtensions:${owner.trim().toLowerCase()}/${repo.trim().toLowerCase()}`;
+      let saved;
+      try { saved = JSON.parse(localStorage.getItem(selectionKey)); } catch {}
+      setInitialFileTypes(Array.isArray(saved) ? saved : []);
+      const selectedExtensions = await awaitExtSelection(repoFiles);
       if (!selectedExtensions.length) {
         setMsg("ℹ️ Baseline cancelled (no file types selected).");
         clearMsgSoon();
@@ -1145,6 +1149,7 @@ export default function SettingsModal({
 
       // Persist selection for future runs
       try {
+        localStorage.setItem(selectionKey, JSON.stringify(selectedExtensions));
         localStorage.setItem("githubSelectedExtensions", JSON.stringify(selectedExtensions));
       } catch {}
       saveAnalysisContextPrefs();
@@ -1516,10 +1521,6 @@ export default function SettingsModal({
                 Save
               </button>
 
-              {githubConnected && <label className="flex items-center gap-2 text-sm">
-                <input type="checkbox" checked={advancedFileSelection} disabled={isSyncing}
-                  onChange={event=>setAdvancedFileSelection(event.target.checked)}/> Advanced file selection
-              </label>}
               {githubConnected ? (
                 <button
                   className="bg-blue-600 hover:bg-blue-700 text-white rounded px-3 py-2"
@@ -2093,6 +2094,7 @@ export default function SettingsModal({
       <FileTypeSelectorModal
         open={extModalOpen}
         files={filesForModal}
+        initialExtensions={initialFileTypes}
         onCancel={handleExtCancel}
         onConfirm={handleExtConfirm}
       />

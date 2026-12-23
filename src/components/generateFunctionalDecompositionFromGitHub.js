@@ -471,11 +471,6 @@ function tallyExtensions(files) {
   return map;
 }
 
-function isDefaultCodeArchitectureSourceSelection(extToken) {
-  if (!extToken) return false;
-  return Boolean(sourceLanguage(extToken));
-}
-
 function buildFileTypeGroups(counts) {
   const groups = [];
   const seen = new Set();
@@ -518,21 +513,18 @@ function buildFileTypeGroups(counts) {
   return groups;
 }
 
-export function FileTypeSelectorModal({ open, files, onCancel, onConfirm }) {
+export function FileTypeSelectorModal({ open, files, initialExtensions, onCancel, onConfirm }) {
   const counts = React.useMemo(() => tallyExtensions(filterSelectableRepoFiles(files)), [files]);
   const groups = React.useMemo(() => buildFileTypeGroups(counts), [counts]);
-  const defaultSelected = React.useMemo(
-    () =>
-      new Set(
-        Array.from(counts.keys()).filter((ext) => isDefaultCodeArchitectureSourceSelection(ext))
-      ),
-    [counts]
-  );
+  const defaultSelected = React.useMemo(() => {
+    const saved = initialExtensions?.filter(ext => counts.has(ext));
+    return new Set(saved?.length ? saved : counts.keys());
+  }, [counts, initialExtensions]);
   const [selected, setSelected] = React.useState(defaultSelected);
 
   React.useEffect(() => {
-    setSelected(defaultSelected);
-  }, [defaultSelected]);
+    if (open) setSelected(defaultSelected);
+  }, [open, defaultSelected]);
 
   const toggleExt = (e) => {
     const next = new Set(selected);
@@ -569,7 +561,7 @@ export function FileTypeSelectorModal({ open, files, onCancel, onConfirm }) {
 
         <div className="p-5 space-y-4 overflow-auto max-h-[60vh]">
           <p className="text-sm text-slate-600">
-            All supported source types are selected. Clear types to narrow the analysis. Markdown, tests, examples, generated output and unsupported files are excluded.
+            Select the source types to analyze. Markdown, tests, examples, generated output and unsupported files are excluded.
           </p>
           <div className="flex gap-2">
             <button
@@ -622,6 +614,7 @@ export function FileTypeSelectorModal({ open, files, onCancel, onConfirm }) {
             Cancel
           </button>
           <button
+            disabled={!selected.size}
             onClick={() => onConfirm(Array.from(selected))}
             className="px-3 py-2 rounded bg-blue-600 text-white hover:bg-blue-700"
           >

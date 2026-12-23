@@ -1,3 +1,4 @@
+import {resultStatement} from './stpaResultStyle';
 import {parseDraft,stripDraftFence} from './scenarioStpaDraft';
 import {expandSemantic} from './semanticStpa';
 import {inspectCitations} from './scenarioStpaCitations';
@@ -77,6 +78,11 @@ export function parseScenarioRecords(response, records, version = 6, governed = 
   if (plan.contract) check(!plan.linkIssues.length,plan.linkIssues.join('. '));
   const losses = catalog(plan.losses, 'id loss', 'L');
   const hazards = catalog(plan.hazards, 'id hazard constraint', 'H');
+  for (const item of losses.values()) item.loss = resultStatement(item.loss);
+  for (const item of hazards.values()) {
+    item.hazard = resultStatement(item.hazard);
+    item.constraint = resultStatement(item.constraint);
+  }
   for (const h of hazards.values()) h.lossIds = ids(h.lossIds, losses, h.id + ' losses');
   const fields = 'id controller target action level basis';
   const groups = catalog(plan.groups, version === 6 ? fields : fields+' applicability', 'CA');
@@ -114,6 +120,7 @@ export function parseScenarioRecords(response, records, version = 6, governed = 
     const where = 'Record ' + (i+1);
     const fields = plan.contract ? line : typeof line === 'string' ? line.split('|').map(s => s.trim()) : [];
     check(fields.length === 10 && fields.every(Boolean), where + ' needs ten nonempty pipe-delimited fields');
+    for (const index of [2,3,5,6,7]) fields[index] = resultStatement(fields[index]);
     const [ca,key,context,deviation,hz,cause,requirement,verification,specific,allocation] = fields;
     const action = groups.get(ca);
     check(action?.findings.has(key), where + ' has unknown action or guide phrase');
