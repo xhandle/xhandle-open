@@ -5,9 +5,10 @@ traverse(parse(source,{sourceType:'module',plugins:['jsx']}),{FunctionDeclaratio
  if(['saveCodeArchitectureRepoConfig','awaitCodeArchitectureFileTypes','awaitCodeArchitectureAnalysisMode'].includes(node.id?.name)) functions.push(source.slice(node.start,node.end));
 }});
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
-function fixture({hasAnalysis=true}={}) {
+function fixture({hasAnalysis=true,advancedFileSelection=true}={}) {
  const calls={saved:[],analyses:[],messages:[],modes:[]}, draft={analysisContextText:'fixture',analysisContextFiles:[]};
- const context={Promise,Object,Boolean,Error, codeArchitectureRepoDraft:draft, codeArchitectureRepoConfigProjectId:'p',activeCodeArchitectureProjectId:'p',
+ const context={Promise,Object,Boolean,Error,advancedFileSelection,
+  filterSelectableRepoFiles:files=>files.filter(file=>context.sourceLanguage(file.path)), codeArchitectureRepoDraft:draft, codeArchitectureRepoConfigProjectId:'p',activeCodeArchitectureProjectId:'p',
   codeArchitectureProjects:[{id:'p',repos:[{id:'existing',owner:'fixture',repo:'mixed'}]}],codeArchitectureConfigWorkflowRef:{current:null},
   repoContextDraftRef:{current:{draft,open:true,project:'p',repo:'existing',section:'code-architecture',activeProject:'p'}},
   codeArchitectureFileSelectorResolver:{current:null},codeArchitectureAnalysisModeResolver:{current:null},
@@ -20,6 +21,7 @@ function fixture({hasAnalysis=true}={}) {
   assertArchitectureAppendDestination:()=>{},upsertCodeArchitectureRepo:(...args)=>calls.saved.push(args),handleBaselineRepo:async args=>calls.analyses.push(args),
  };
  vm.createContext(context);
+ vm.runInContext(fs.readFileSync('src/features/code-architecture-context/sourceLanguages.js','utf8').replaceAll('export ',''),context);
  vm.runInContext(fs.readFileSync('src/features/code-architecture-context/repositoryContextRequest.js','utf8').replaceAll('export function','function'),context);
  for(const fn of functions)vm.runInContext(fn,context);
  return {context,calls};
@@ -55,4 +57,14 @@ test('publication changes while the mode dialog is open require a fresh decision
  context.readPublishedArchitectureState=async()=>({hasAnalysis:true,identity:'other'});
  context.codeArchitectureAnalysisModeResolver.current('replace');await pending;
  assert.equal(calls.saved.length,0);assert.equal(calls.analyses.length,0);assert.match(calls.messages.at(-1),/saved analysis changed/);
+});
+
+test('automatic selection bypasses the picker and still confirms the analysis mode',async()=>{
+ const {context,calls}=fixture({advancedFileSelection:false});
+ const pending=context.saveCodeArchitectureRepoConfig({analyze:true});await tick();
+ assert.equal(context.codeArchitectureFileSelectorResolver.current,null);
+ assert.equal(calls.saved.length,0);assert.equal(calls.modes.length,1);
+ context.codeArchitectureAnalysisModeResolver.current('replace');await pending;
+ assert.equal(calls.analyses.length,1);
+ assert.deepEqual([...calls.analyses[0].repoConfig.selectedExtensions],['.js']);
 });
