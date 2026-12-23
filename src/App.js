@@ -14841,7 +14841,14 @@ Rules:
         incremental: options.incremental===true,
         // Run authorizes the selected scope. Keep the stale-scope and stop
         // guards for the asynchronous planning and checkpoint lookup steps.
-        confirmScenarioReuse: isCurrentRun,
+        confirmScenarioReuse: ({emptyExhaustedPlan,parts} = {}) => {
+          if (!isCurrentRun()) return false;
+          if (!emptyExhaustedPlan) return true;
+          const restart=window.confirm(
+            `The previous STPA used all automatic subdivisions and saved no assessment results across ${parts} parts. Start a fresh plan for this scope? New model requests may incur charges. Cancel keeps the interrupted plan and sends no requests.`
+          );
+          return restart && isCurrentRun() ? 'fresh' : false;
+        },
         confirmScenarioRequests: isCurrentRun,
         confirmScenarioContinuation: ({calls,reason}) => isCurrentRun() && window.confirm(
           `STPA needs more requests to recover incomplete or invalid output. ${reason ? 'Validation issue: '+reason+'. ' : ''}Continue in smaller sections with up to ${calls} additional model requests? These may incur additional charges. Cancel stops this run without saving an incomplete draft.`

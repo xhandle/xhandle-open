@@ -20,7 +20,10 @@ export async function openScenarioResume(identity) {
       if (!key || key[1]!==-1) return;
       const count=JSON.parse(key[0]).at(-1);
       if (!Number.isSafeInteger(count) || count<1) return;
-      return {count,plan:(await db.get(store,key))?.value};
+      // A section checkpoint is valuable too. Count any key after the plan,
+      // including partial guide pages, without loading any response bodies.
+      const saved=await db.getKey(store,IDBKeyRange.bound([key[0],0],[key[0],Number.MAX_SAFE_INTEGER]));
+      return {count,plan:(await db.get(store,key))?.value,hasSavedWork:saved!==undefined};
     },
     readSection:async (index,key)=>(await db.get(store,[scope,index,key]))?.value,
     writeSection:(index,key,value)=>db.put(store,{value,expires:Date.now()+86400000},[scope,index,key]),

@@ -3,7 +3,7 @@ import {scenarioPages} from './scenarioStpaPages';
 import {initialSubdivisions,scenarioPartitions,scenarioRowLimit,shiftLaterEntries} from './scenarioStpaPartitions';
 import {scenarioPressureGate,desktopStpaCapacity} from './scenarioStpaPressure';
 import {collectBaseline,baselineFor,expandBaseline} from './scenarioStpaBaseline';
-import {endpointRepair,validationFeedback,retryRules} from './scenarioStpaRepair';
+import {endpointRepair,validationFeedback,validationDiagnostic,retryRules} from './scenarioStpaRepair';
 import {openScenarioResume} from './scenarioStpaResume';
 import {hazardSheetBatches} from './hazardCsvStream';
 import {compactFindingInstructions,retrieveScenario,semanticFields,indexInteractions,scenarioFocus,plannerPrompt,validatePlan,semanticInstructions,focusDetail} from './semanticStpa';
@@ -319,7 +319,12 @@ async function analyze(options,openResume) {
     } catch { cacheWarning(); }
     guard(signal);
     if (previous?.plan?.stats?.promptHash===promptHash) {
-      const choice=await options.confirmScenarioReuse?.();
+      const splits=previous.plan.subdivisions;
+      const emptyExhaustedPlan=previous.hasSavedWork===false && Array.isArray(splits) &&
+        splits.length>=initialSubdivisions;
+      const choice=await options.confirmScenarioReuse?.({
+        emptyExhaustedPlan,parts:previous.count+(Array.isArray(splits) ? splits.length : 0),
+      });
       guard(signal);
       if (choice===true) restore=true;
       else if (choice!=='fresh') throw new Error('STPA stopped. The interrupted checkpoint was kept. No new requests were sent.');
@@ -611,7 +616,7 @@ async function analyze(options,openResume) {
     const {context,contextIndex}=job;
     const selection=selections[i];
     const visible=new Map(selection.ids.map(id=>[id,records.get(id)]));
-    let basePrompt=job.prompt(proposedScenarios.get(contextIndex));
+    const basePrompt=job.prompt(proposedScenarios.get(contextIndex));
     let prompt = planPrefix+basePrompt;
     if (governed) {
       selection.organizationContextHash=provenance.contextHash;
@@ -660,7 +665,7 @@ async function analyze(options,openResume) {
       ? retryRules[inherited] : undefined;
     const offered=!correctionRule && crossScenario && contextIndex>0
       ? baselineFor(baseline,visible,budget-hazardPromptBytes(commonPrompt)-512) : null;
-    const assemble=(offer,currentWire=true,clarify=true)=>{
+    const assemble=(offer,currentWire=true,layout='clarified',feedback=correctionRule)=>{
       let body=commonPrompt, base=commonBase, candidates;
       const metadata={};
       if (offer) {
@@ -674,7 +679,7 @@ async function analyze(options,openResume) {
         }
       }
       if (semantic && currentWire) {
-        const revised=job.prompt(proposedScenarios.get(contextIndex),correctionRule,candidates,clarify && !offer ? 'clarified' : true);
+        const revised=job.prompt(proposedScenarios.get(contextIndex),feedback,candidates,!offer ? layout : true);
         body=body.slice(0,-base.length)+revised;
         base=revised;
       }
@@ -695,13 +700,16 @@ async function analyze(options,openResume) {
       metadata.promptHash=sha256().update(body).digest('hex');
       return {body,base,candidates,metadata};
     };
-    const current=assemble(offered);
+    // Prefer explicit object shapes, but do not displace evidence or
+    // invalidate earlier replies when the extra instructions do not fit.
+    const strict=semantic && compactDecisions && numberedHazards && !offered;
+    let current=assemble(offered,true,strict ? 'strict' : 'clarified');
+    if (strict && current.metadata.promptBytes>budget) current=assemble(offered);
     if (correctionRule && current.metadata.promptBytes>budget) {
       throw Error('The corrected STPA request exceeds the input budget. Reduce the scenario scope.');
     }
     const {candidates}=current;
     prompt=current.body;
-    basePrompt=current.base;
     Object.assign(selection,current.metadata);
     selection.provider = getStoredActiveAIProvider();
     selection.model = getStoredAIProviderModelPreference(selection.provider,{includeDefault:true});
@@ -719,7 +727,9 @@ async function analyze(options,openResume) {
       if (!hash) return null;
       if (semantic) {
         if (!offered && compactDecisions && numberedHazards) {
-          const priorLiteral=assemble(offered,true,false);
+          const priorReview=assemble(offered);
+          if (priorReview.metadata.promptHash===hash) return priorReview;
+          const priorLiteral=assemble(offered,true,true);
           if (priorLiteral.metadata.promptHash===hash) return priorLiteral;
         }
         const previous=assemble(offered,false);
@@ -852,24 +862,28 @@ async function analyze(options,openResume) {
         return;
       }
       const reason=validationFeedback(error);
-      lastRejection=reason;
+      lastRejection=validationDiagnostic(error);
       const previous=replacing ? rejected.selection : selection;
       selection.rejectedAttempt={startedAt:previous.startedAt,finishedAt:previous.finishedAt,
-        responseCharacters:text.length,usage:previous.usage,reason,response:text};
+        responseCharacters:text.length,usage:previous.usage,reason,diagnostic:lastRejection,response:text};
       delete selection.usage;
       const patch=reason==='invalid causal link' && endpointRepair(text);
       const correction=patch && hazardPromptBytes(patch.prompt)<=budget ? patch : null;
-      const retryPrompt=correction ? correction.prompt :
-        prompt.slice(0,-basePrompt.length).replace(candidates?.prefix || '','')+
-          job.prompt(proposedScenarios.get(contextIndex),retryRules[reason]);
+      // Recompute optional context and output capacity for the corrected
+      // schema. Reusing a full first-pass prefix can overrun the input budget.
+      const rule=retryRules[reason];
+      const feedback=rule===correctionRule ? 'Rebuild the response from the evidence and verify each object before closing it. '+rule : rule;
+      let retry=correction ? null : assemble(null,true,'strict',feedback);
+      if (retry && retry.metadata.promptBytes>budget) retry=assemble(null,true,'clarified',feedback);
+      const retryPrompt=correction ? correction.prompt : retry.body;
       if (!correction && selection.baselineReuse) {
         selection.rejectedAttempt.baselineReuse=selection.baselineReuse;
         delete selection.baselineReuse;
       }
-      const tokens=correction ? Math.min(4096,selection.maxTokens) : selection.maxTokens;
-      selection.repair={kind:correction ? 'link endpoints' : 'regeneration',
+      const tokens=correction ? Math.min(4096,selection.maxTokens) : retry.metadata.maxTokens;
+      selection.repair={...(retry ? retry.metadata : {}),kind:correction ? 'link endpoints' : 'regeneration',
         promptHash:sha256().update(retryPrompt).digest('hex'),maxTokens:tokens};
-      progressFor(i)('Automatically correcting '+reason,'xHandle · Recovery',retriesLeft+' automatic retries left');
+      progressFor(i)('Automatically correcting '+lastRejection,'xHandle · Recovery',retriesLeft+' automatic retries left');
       pending.delete(i);
       const reply=await send(retryPrompt,tokens);
       queuedFailures.delete(i);
@@ -959,8 +973,8 @@ async function analyze(options,openResume) {
           !pending.has(i) && !queuedFailures.has(i);
         const reason=invalid ? validationFeedback(invalid) : undefined;
         if (reason) {
-          lastRejection=reason;
-          progress('Validation failed: '+reason,'xHandle · Recovery',selection.ids.length+' relationships');
+          lastRejection=validationDiagnostic(invalid);
+          progress('Validation failed: '+lastRejection,'xHandle · Recovery',selection.ids.length+' relationships');
         }
         if ((truncated || invalid) && selection.ids.length===1 && options.confirmScenarioContinuation) {
           pending.delete(i);
@@ -977,7 +991,7 @@ async function analyze(options,openResume) {
         }
         if ((truncated || invalid) && selection.ids.length>1 && (splitsLeft || options.confirmScenarioContinuation)) {
           if (splitsLeft) splitsLeft--;
-          else await extend(2,reason);
+          else await extend(2,invalid ? lastRejection : undefined);
           const children=partitions.divide(i,reason || selection.parentFailure);
           plannedParts=jobs.length;
           selections.splice(i,1,...children.map(child=>child.selection));

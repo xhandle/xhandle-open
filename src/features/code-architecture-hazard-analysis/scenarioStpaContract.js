@@ -5,6 +5,8 @@ import schema from './scenarioStpaSchema.json';
 // Paths come from the bundled contract and array indices, never provider keys.
 function invalid(path,detail='') {
   const error=new Error('Scenario-first STPA validation failed: invalid '+path+detail);
+  error.contractPath=path;
+  error.contractDetail=detail;
   const finding=/\.findings(?:\[\d+\])?(?:\.(\w+))?(?=\[|\.|$)/.exec(path);
   if (finding) {
     error.invalidFinding=true;
@@ -92,7 +94,7 @@ function flatten(data,version,governed) {
     }
     if (!action.evidenceStatus.trim()) {
       if (!untraced || action.analysisLevel!=='Boundary control action') {
-        throw new Error('Scenario-first STPA validation failed: invalid analysis.controlActions['+index+'].evidenceStatus');
+        invalid('analysis.controlActions['+index+'].evidenceStatus');
       }
       action.evidenceStatus=action.noEvidenceStatus;
     }

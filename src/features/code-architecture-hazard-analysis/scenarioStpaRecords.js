@@ -63,7 +63,10 @@ export function parseScenarioRecords(response, records, version = 6, governed = 
   if (text.startsWith('{')) {
     const corrections = version===6 && governed ? [] : null;
     try { plan = parseDraft(text,corrections,semantic); }
-    catch { throw Object.assign(new Error('Scenario-first STPA returned incomplete or malformed JSON. No draft saved.'),{malformedScenario:true}); }
+    catch (error) {
+      if (error.duplicateField) throw error;
+      throw Object.assign(new Error('Scenario-first STPA returned incomplete or malformed JSON. No draft saved.'),{malformedScenario:true});
+    }
     if (semantic) ({expanded:plan,links}=expandSemantic(plan));
     if (version === 6 || typeof plan.scenario === 'object' || 'controlActions' in plan || 'records' in plan) plan = contractPlan(plan,version,governed);
     else check(!('contract' in plan), 'Invalid legacy response');

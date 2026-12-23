@@ -15,7 +15,7 @@ export function parseUniqueJson(text) {
       const raw=text.slice(start+1,i);
       const key=raw.includes('\\') ? JSON.parse(text.slice(start,i+1)) : raw;
       const keys=objects[objects.length-1];
-      if(keys.has(key)) throw new Error('Duplicate JSON field in STPA response.');
+      if(keys.has(key)) throw Object.assign(new Error('Duplicate JSON field in STPA response.'),{duplicateField:true});
       keys.add(key);
     }
   }
@@ -32,7 +32,7 @@ export function stripDraftFence(response) {
 export function parseDraft(text,corrections,semantic) {
   try { return parseUniqueJson(text); }
   catch (error) {
-    if (!corrections) throw error;
+    if (!corrections || error.duplicateField) throw error;
     const stack=[];
     let quoted=false;
     let start=0;
@@ -44,6 +44,20 @@ export function parseDraft(text,corrections,semantic) {
       if (quoted) continue;
       if (c==='{' || c==='[') stack.push(c==='{' ? '}' : ']');
       if (c==='}' || c===']') {
+        // A comma after a complete member is unambiguous. Never fill an
+        // array hole, complete a truncated object or edit quoted content.
+        if (semantic && c===stack.at(-1)) {
+          let comma=i-1;
+          while (comma>=0 && /\s/.test(text[comma])) comma--;
+          if (text[comma]===',') {
+            let end=comma-1;
+            while (end>=0 && /\s/.test(text[end])) end--;
+            if (end<0 || '[{,:'.includes(text[end])) throw error;
+            corrections.push({offset:comma,from:',',to:''});
+            result+=text.slice(start,comma);
+            start=comma+1;
+          }
+        }
         // Semantic responses occasionally duplicate the action's closing
         // brace just before the next controller. Only accept a single such
         // repair at the top-level action array if the rest parses verbatim.

@@ -2008,7 +2008,7 @@ test('repeated invalid hazards disclose the reason before extra calls without pu
     return JSON.stringify(draft);
   });
   await expect(run(input)).rejects.toThrow('additional requests');
-  expect(input.confirmScenarioContinuation).toHaveBeenCalledWith({calls:8,reason:'invalid finding hazards'});
+  expect(input.confirmScenarioContinuation).toHaveBeenCalledWith({calls:8,reason:'invalid finding hazards at analysis.controlActions[0].NP.findings[0].hazardNumbers[0] (undeclared H ID)'});
   expect(fetchLLMResponse.mock.calls.slice(2).every(([p])=>p.includes('Every finding must include h'))).toBe(true);
   expect(fetchLLMResponse).toHaveBeenCalledTimes(7);
 });
@@ -2023,4 +2023,87 @@ test('a healthy small generic scope completes in one assessment without subdivis
   expect(fetchLLMResponse.mock.calls[1][0]).toContain('Decision a is a boolean');
   expect(result.generatedSheets['Guide Phrase Decisions']).toHaveLength(15);
   expect(input.confirmScenarioContinuation).not.toHaveBeenCalled();
+});
+
+describe('safe recovery diagnostics',()=>{
+  const parse=text=>require('./scenarioStpaRecords').parseScenarioRecords(text,new Set([2]),6,true,true);
+  const {validationFeedback}=require('./scenarioStpaRepair');
+  function failure(text) {
+    try { parse(text); } catch(error) { return error; }
+    throw Error('Expected rejection');
+  }
+  test('distinguishes duplicate keys from syntax errors without echoing response text',()=>{
+    const text=JSON.stringify(compactDraft());
+    const duplicate=text.replace('"u":','"\\u0075":"SyntheticSecret","u":');
+    const err=failure(duplicate);
+    expect(validationFeedback(err)).toBe('duplicate JSON field');
+    expect(err.message).not.toContain('SyntheticSecret');
+    expect(validationFeedback(failure(text.slice(0,-1)))).toBe('malformed JSON');
+  });
+  test('rejects unknown action fields without copying model keys or values to the diagnostic',()=>{
+    const draft=compactDraft();
+    draft.controlActions[0].SyntheticPrivateKey='SyntheticPrivateValue';
+    const err=failure(JSON.stringify(draft));
+    const diagnostic=require('./scenarioStpaRepair').validationDiagnostic(err);
+    expect(diagnostic).toMatch(/^invalid action header at analysis.controlActions\[0\] \(unexpected field #\d+\)$/);
+    expect(diagnostic).not.toContain('SyntheticPrivate');
+  });
+  test('checks every field after a logged trailing comma correction without changing quoted content',()=>{
+    const draft=compactDraft();
+    draft.scenario.boundary='Quoted punctuation ,] and ,} stays literal.';
+    const text=JSON.stringify(draft);
+    const corrected=parse(text.slice(0,-1)+', }');
+    expect(corrected.plan.contract).toEqual(parse(text).plan.contract);
+    expect(corrected.plan.delimiterCorrections).toEqual([{offset:text.length-1,from:',',to:''}]);
+    expect(()=>parse(text.slice(0,-1)+',,}')).toThrow();
+    expect(()=>parse(text.replace('"links":[','"links":[,') )).toThrow();
+    expect(()=>parse(text.replace('"u":','"u":"ambiguous","u":').slice(0,-1)+',}')).toThrow();
+  });
+  test('a syntax retry retains compact guidance and identifies a later action failure before spending more',async()=>{
+    const id='synthetic-contract-recovery';
+    const input={...automaticInput(id),...largeInventory(48,id),operationalContexts:[],
+      confirmScenarioContinuation:jest.fn(()=>false)};
+    fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan()))
+      .mockResolvedValueOnce('{').mockImplementation(prompt=>{
+        const draft=JSON.parse(completePart(prompt));
+        delete draft.controlActions[0].boundaryReviewNote;
+        return JSON.stringify(draft);
+      });
+    await expect(run(input)).rejects.toThrow('additional requests');
+    const retry=fetchLLMResponse.mock.calls[2][0];
+    const wire=JSON.parse(retry.split('\n').at(-2));
+    expect(wire.properties.links.items.prefixItems[2].enum).toEqual(['input','decision','execution','feedback']);
+    expect(wire.properties.controlActions.minItems).toBe(1);
+    expect(retry).toContain('Decision a is a boolean');
+    for(const [prompt] of fetchLLMResponse.mock.calls.slice(1)) {
+      expect(prompt).toContain('scenario.boundary');
+      expect(prompt).toContain('no trailing commas');
+      expect(prompt).toContain('boundaryReviewNote must be boolean');
+    }
+    expect(JSON.parse(retry.split('\n').at(-1)).checklist.responseStyle).toContain('soft target');
+    expect(input.confirmScenarioContinuation).toHaveBeenCalledWith({calls:8,
+      reason:expect.stringContaining('analysis.controlActions[0].boundaryReviewNote')});
+    expect(fetchLLMResponse.mock.calls.slice(3).every(([p])=>p.includes('boundaryReviewNote must be boolean'))).toBe(true);
+    expect(fetchLLMResponse).toHaveBeenCalledTimes(7);
+  });
+});
+
+test('an exhausted split tree with no usable replies can restart at the full scope only after confirmation',async()=>{
+  const id='synthetic-empty-checkpoint';
+  const input={...automaticInput(id),...largeInventory(48,id),operationalContexts:[],
+    confirmScenarioContinuation:jest.fn(()=>false)};
+  fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan())).mockResolvedValue('{');
+  await expect(run(input)).rejects.toThrow('additional requests');
+  fetchLLMResponse.mockReset();
+  input.confirmScenarioReuse.mockReturnValue(false);
+  await expect(run(input)).rejects.toThrow('checkpoint was kept');
+  expect(input.confirmScenarioReuse).toHaveBeenCalledWith({emptyExhaustedPlan:true,parts:5});
+  expect(fetchLLMResponse).not.toHaveBeenCalled();
+  input.confirmScenarioReuse.mockReturnValue('fresh');
+  fetchLLMResponse.mockResolvedValueOnce(JSON.stringify(candidatePlan())).mockImplementation(completePart);
+  const result=await run(input);
+  expect(fetchLLMResponse).toHaveBeenCalledTimes(2);
+  const audit=JSON.parse(result.generatedSheets['Scenario Audit'][1][1]);
+  expect(audit.selection.ids).toHaveLength(48);
+  expect(audit.selection.subpart).toBeUndefined();
 });

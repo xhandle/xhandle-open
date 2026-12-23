@@ -52,10 +52,18 @@ export async function scenarioRequests({data,yieldTask,groups,records,selection,
     let guidance=instructions, decisions=rules, checks=checklist;
     if (literalText) {
       guidance=literalGuidance;
-      if (current==='clarified' && compactDecisions && numberedHazards) {
+      if ((current==='clarified' || current==='strict') && compactDecisions && numberedHazards) {
         decisions+='Decision a is a boolean. In each finding a is allocation text, h lists local hazard numbers and s lists only supplied relationship IDs. Never duplicate JSON keys.\n';
       }
 
+      if (current==='strict') {
+        wire.properties.links.items={type:'array',minItems:4,maxItems:4,prefixItems:[
+          {type:'integer',minimum:1},{type:'integer',minimum:1},
+          {enum:['input','decision','execution','feedback']},{type:'string',minLength:1},
+        ]};
+        for (const key of ['losses','hazards','controlActions']) wire.properties[key].minItems=1;
+        decisions+='Write exactly one object with scenario, losses, hazards, controlActions and links. Put boundary in scenario.boundary. Write object catalogs, never candidate-plan tuples. Each action needs nonempty evidenceStatus, a noEvidenceStatus string (empty when traced), and anchorRowIds as an array. allowAnchorFallback and boundaryReviewNote must be boolean. Use no trailing commas.\n';
+      }
       if (checks) checks=Object.fromEntries(Object.entries(checks).map(([key,value])=>[key,typeof value==='string'?compactFindingInstructions(value):value]));
       decisions+=(sharedText && numberedHazards && !feedback?'In every finding h is a nonempty array of positive integers from this response’s hazards[].number. ':'')+
         (baseline?'Never mix base with u,d,a. Use all three literals if unsure. ':feedback?'':'Never emit base. ')+
@@ -68,7 +76,7 @@ export async function scenarioRequests({data,yieldTask,groups,records,selection,
       ...(part.parts>1 || part.branch ? {partition:partInstruction,part:part.part,parts:part.parts,sharedScenario:scenario} : {}),
       ...(part.details ? {samples} : {sampleRelationshipIds:samples}),format,
       evidence:directory(part.groups,records,new Set(part.ids),part.details),
-      ...(checks || feedback ? {checklist:feedback ? {...checks,responseStyle:feedback} : checks} : {})});
+      ...(checks || feedback ? {checklist:feedback ? {...checks,responseStyle:current==='strict' ? [checks?.responseStyle,feedback].filter(Boolean).join(' ') : feedback} : checks} : {})});
   };
 
   const makePart = (slice,details=false) => {
