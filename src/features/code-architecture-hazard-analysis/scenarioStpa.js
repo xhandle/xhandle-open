@@ -1,4 +1,5 @@
 import {createHazardAutomaticRecovery} from './hazardAutomaticRecovery';
+import {scenarioOutputSchema} from './scenarioStpaFormat';
 import {scenarioPages} from './scenarioStpaPages';
 import {initialSubdivisions,scenarioPartitions,scenarioRowLimit,shiftLaterEntries} from './scenarioStpaPartitions';
 import {scenarioPressureGate,desktopStpaCapacity} from './scenarioStpaPressure';
@@ -75,12 +76,19 @@ function outputBudget() {
   return createGenerationBudget().maxTokens;
 }
 
-async function request(prompt, maxTokens, signal, progress, version, metrics, capacityChanged) {
+async function request(prompt, maxTokens, signal, progress, version, metrics, capacityChanged, format) {
   if (hazardPromptBytes(prompt)>hazardRequestInputBudget(maxTokens)) throw new Error('STPA exceeds the model input budget. The model preference or shared context changed. Replan before continuing.');
   guard(signal);
   const meter = createScenarioMeter();
   const provider = getStoredActiveAIProvider();
   const model = getStoredAIProviderModelPreference(provider, {includeDefault:true}) || provider;
+  let scenarioSchema;
+  if (format && ['anthropic','claude'].includes(provider) && /^claude-opus-5(?:[.-]|$)/.test(model)) {
+    const schema=scenarioOutputSchema(format.governed);
+    if (hazardPromptBytes(prompt)+hazardPromptBytes(JSON.stringify(schema))<=hazardRequestInputBudget(maxTokens)) {
+      scenarioSchema=schema;
+    }
+  }
   const started = Date.now();
   let capacity = '';
   const update = () => {
@@ -96,6 +104,7 @@ async function request(prompt, maxTokens, signal, progress, version, metrics, ca
     response = await fetchLLMResponse(prompt, {}, [], '', {
       codeArchitectureWorkflow:true, workflow:'hazard-scenario-stpa-v'+version, signal, maxTokens,
       timeoutMs:maxTokens>=48000 ? 590000 : 290000, requireCompleteOutput:true, throwOnError:true,
+      ...(scenarioSchema ? {scenarioSchema} : {}),
       scenarioConcurrency:metrics?.concurrency,
       onCapacityStatus:message => { capacity = message; capacityChanged?.(message); update(); },
       onStreamText:delta => {
@@ -698,7 +707,7 @@ async function analyze(options,openResume) {
       if (semantic || useResponsibilities) metadata.promptBytes=bytes;
       metadata.maxTokens=Math.min(maxTokens,planningTokens+Math.max(0,budget-bytes));
       metadata.promptHash=sha256().update(body).digest('hex');
-      return {body,base,candidates,metadata};
+      return {body,base,candidates,metadata,format:semantic && compactDecisions && numberedHazards && currentWire && !offer ? {governed} : null};
     };
     // Prefer explicit object shapes, but do not displace evidence or
     // invalidate earlier replies when the extra instructions do not fit.
@@ -727,6 +736,8 @@ async function analyze(options,openResume) {
       if (!hash) return null;
       if (semantic) {
         if (!offered && compactDecisions && numberedHazards) {
+          const priorStrict=assemble(offered,true,'priorStrict');
+          if (priorStrict.metadata.promptHash===hash) return priorStrict;
           const priorReview=assemble(offered);
           if (priorReview.metadata.promptHash===hash) return priorReview;
           const priorLiteral=assemble(offered,true,true);
@@ -782,14 +793,14 @@ async function analyze(options,openResume) {
         return;
       }
     }
-    const sendOnce=async (body,tokens)=>{
+    const sendOnce=async (body,tokens,format)=>{
       const release=await ready.acquire(concurrency);
       let success=false;
       selection.startedAt=new Date().toISOString();
       activeScenarios.add(i+1);
       try {
         const reply=await request(body,tokens,signal,progressFor(i),version,
-          semantic || useResponsibilities || parallel ? selection : null,capacityChanged);
+          semantic || useResponsibilities || parallel ? selection : null,capacityChanged,format);
         success=true;
         return reply;
       } finally {
@@ -798,7 +809,7 @@ async function analyze(options,openResume) {
         selection.finishedAt=new Date().toISOString();
       }
     };
-    const send=(body,tokens)=>withTransportRecovery(()=>sendOnce(body,tokens),selection,progressFor(i));
+    const send=(body,tokens,format)=>withTransportRecovery(()=>sendOnce(body,tokens,format),selection,progressFor(i));
     if (job.sections) {
       await savePart(job.slot,{sectionMode:selection.promptHash});
       const source=job.sectionSource(proposedScenarios.get(contextIndex));
@@ -842,7 +853,7 @@ async function analyze(options,openResume) {
     const rejected=queuedFailures.get(i) || (automatic && retryLast && i===keep ?
       {text:recovery.responses[i],selection:recovery.selections[i]} : null);
     const replacing=!!rejected;
-    let text=replacing ? rejected.text : await send(prompt,selection.maxTokens);
+    let text=replacing ? rejected.text : await send(prompt,selection.maxTokens,current.format);
     selection.responseCharacters=text.length;
     pending.set(i,{index:i,text,selection});
     if (!automatic && !capacityChanged) return;
@@ -885,7 +896,7 @@ async function analyze(options,openResume) {
         promptHash:sha256().update(retryPrompt).digest('hex'),maxTokens:tokens};
       progressFor(i)('Automatically correcting '+lastRejection,'xHandle · Recovery',retriesLeft+' automatic retries left');
       pending.delete(i);
-      const reply=await send(retryPrompt,tokens);
+      const reply=await send(retryPrompt,tokens,retry?.format);
       queuedFailures.delete(i);
       pending.set(i,{index:i,text,selection});
       try {

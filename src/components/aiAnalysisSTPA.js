@@ -206,6 +206,7 @@ for (let attempt = 1; attempt <= 5; attempt++) {
           ],
           temperature: 0.3,
           ...(requestOptions.onStreamText ? {stream:true} : {}),
+          ...(requestOptions.scenarioSchema ? {xhandleScenarioSchema:requestOptions.scenarioSchema} : {}),
           xhandleWorkflow: requestOptions.workflow || "hazard-analysis",
           ...(requestOptions.codeArchitectureWorkflow ? { xhandleCapacityWorkflow: 'code-architecture-hazard-analysis' } : {}),
           ...(Number(requestOptions.maxTokens) > 0

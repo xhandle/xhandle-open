@@ -134,6 +134,10 @@ function buildClaudeRequestPayload({ body = {}, model, system = "", conversation
   } else if (typeof body.top_p === "number") {
     payload.top_p = body.top_p;
   }
+  if (body.xhandleWorkflow === "hazard-scenario-stpa-v6" && /^claude-opus-5(?:[.-]|$)/.test(model) &&
+      body.xhandleScenarioSchema?.type === "object") {
+    payload.output_config = { ...payload.output_config, format: { type: "json_schema", schema: body.xhandleScenarioSchema } };
+  }
   if (!supportsClaudeEffort(model) && typeof body.top_k === "number") payload.top_k = body.top_k;
   if (Array.isArray(body.stop_sequences)) payload.stop_sequences = body.stop_sequences;
   return payload;

@@ -50,18 +50,20 @@ export async function scenarioRequests({data,yieldTask,groups,records,selection,
       finding.oneOf=[{required:literal},reference];
     }
     let guidance=instructions, decisions=rules, checks=checklist;
+    const strict=current==='strict' || current==='priorStrict';
     if (literalText) {
       guidance=literalGuidance;
-      if ((current==='clarified' || current==='strict') && compactDecisions && numberedHazards) {
+      if ((current==='clarified' || strict) && compactDecisions && numberedHazards) {
         decisions+='Decision a is a boolean. In each finding a is allocation text, h lists local hazard numbers and s lists only supplied relationship IDs. Never duplicate JSON keys.\n';
       }
 
-      if (current==='strict') {
+      if (strict) {
         wire.properties.links.items={type:'array',minItems:4,maxItems:4,prefixItems:[
           {type:'integer',minimum:1},{type:'integer',minimum:1},
           {enum:['input','decision','execution','feedback']},{type:'string',minLength:1},
         ]};
         for (const key of ['losses','hazards','controlActions']) wire.properties[key].minItems=1;
+        if (current==='strict') decisions+='Use exactly three scenario fields, all nonempty strings: title, context, boundary. Put all other analysis outside scenario. Link distinct one-based positions in controlActions only. Do not use plan group numbers.\n';
         decisions+='Write exactly one object with scenario, losses, hazards, controlActions and links. Put boundary in scenario.boundary. Write object catalogs, never candidate-plan tuples. Each action needs nonempty evidenceStatus, a noEvidenceStatus string (empty when traced), and anchorRowIds as an array. allowAnchorFallback and boundaryReviewNote must be boolean. Use no trailing commas.\n';
       }
       if (checks) checks=Object.fromEntries(Object.entries(checks).map(([key,value])=>[key,typeof value==='string'?compactFindingInstructions(value):value]));
@@ -76,7 +78,7 @@ export async function scenarioRequests({data,yieldTask,groups,records,selection,
       ...(part.parts>1 || part.branch ? {partition:partInstruction,part:part.part,parts:part.parts,sharedScenario:scenario} : {}),
       ...(part.details ? {samples} : {sampleRelationshipIds:samples}),format,
       evidence:directory(part.groups,records,new Set(part.ids),part.details),
-      ...(checks || feedback ? {checklist:feedback ? {...checks,responseStyle:current==='strict' ? [checks?.responseStyle,feedback].filter(Boolean).join(' ') : feedback} : checks} : {})});
+      ...(checks || feedback ? {checklist:feedback ? {...checks,responseStyle:strict ? [checks?.responseStyle,feedback].filter(Boolean).join(' ') : feedback} : checks} : {})});
   };
 
   const makePart = (slice,details=false) => {

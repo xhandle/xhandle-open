@@ -199,3 +199,13 @@ test("Haiku 5.5 sends selected effort and no incompatible sampling parameters on
   assert.equal(payload.temperature,undefined);assert.equal(payload.top_p,undefined);assert.equal(payload.top_k,undefined);
   assert.equal(payload.max_tokens,24000);
 });
+
+test("Claude enforces the assessment schema alongside effort only for eligible STPA calls", () => {
+  const schema = {type:"object",properties:{},additionalProperties:false};
+  const body = {effort:"high",xhandleWorkflow:"hazard-scenario-stpa-v6",xhandleScenarioSchema:schema};
+  const build = (input,model="claude-opus-5") => buildClaudeRequestPayload({body:input,model}).output_config;
+  assert.deepEqual(build(body),{effort:"high",format:{type:"json_schema",schema}});
+  assert.equal(build({...body,xhandleWorkflow:"other"}).format,undefined);
+  assert.equal(build({...body,xhandleScenarioSchema:undefined}).format,undefined);
+  assert.equal(build(body,"claude-sonnet-5").format,undefined);
+});

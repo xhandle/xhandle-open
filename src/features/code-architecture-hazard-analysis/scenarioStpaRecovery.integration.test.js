@@ -2059,6 +2059,27 @@ describe('safe recovery diagnostics',()=>{
     expect(()=>parse(text.replace('"links":[','"links":[,') )).toThrow();
     expect(()=>parse(text.replace('"u":','"u":"ambiguous","u":').slice(0,-1)+',}')).toThrow();
   });
+  test('keeps the scenario shape through alternating header and JSON failures',async()=>{
+    const id='synthetic-alternating-format';
+    const input={...automaticInput(id),...largeInventory(48,id),operationalContexts:[],
+      confirmScenarioContinuation:jest.fn(()=>false)};
+    let attempt=0;
+    fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan()))
+      .mockImplementation(prompt=>{
+        if (++attempt%2===0) return '{';
+        const draft=JSON.parse(completePart(prompt));
+        draft.scenario.extra='Synthetic detail';
+        return JSON.stringify(draft);
+      });
+    await expect(run(input)).rejects.toThrow('additional requests');
+    expect(fetchLLMResponse).toHaveBeenCalledTimes(7);
+    for(const [prompt] of fetchLLMResponse.mock.calls.slice(1)) {
+      expect(prompt).toContain('exactly three scenario fields');
+      const header=JSON.parse(prompt.split('\n').at(-2)).properties.scenario;
+      expect(header.required).toEqual(['title','context','boundary']);
+      expect(header.additionalProperties).toBe(false);
+    }
+  });
   test('a syntax retry retains compact guidance and identifies a later action failure before spending more',async()=>{
     const id='synthetic-contract-recovery';
     const input={...automaticInput(id),...largeInventory(48,id),operationalContexts:[],
@@ -2106,4 +2127,30 @@ test('an exhausted split tree with no usable replies can restart at the full sco
   const audit=JSON.parse(result.generatedSheets['Scenario Audit'][1][1]);
   expect(audit.selection.ids).toHaveLength(48);
   expect(audit.selection.subpart).toBeUndefined();
+});
+
+test('Opus constrains full assessments without imposing a scenario on planning or endpoint repair',async()=>{
+  const settings={'xhandle.aiProvider.active':'anthropic','xhandle.aiProviderModel.anthropic':'claude-opus-5'};
+  const previous=Object.keys(settings).map(k=>[k,localStorage.getItem(k)]);
+  try {
+    for(const [k,v] of Object.entries(settings)) localStorage.setItem(k,v);
+    const input=automaticInput('synthetic-structured');
+    const draft=compactDraft();
+    draft.links[0][0]=9;
+    fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan()))
+      .mockResolvedValueOnce(JSON.stringify(draft)).mockResolvedValueOnce('{"positions":[2]}')
+      .mockResolvedValue(JSON.stringify(compactDraft()));
+    await run(input);
+    const [plan,full,repair]=fetchLLMResponse.mock.calls.map(call=>call[4].scenarioSchema);
+    expect(plan).toBeUndefined();
+    expect(repair).toBeUndefined();
+    expect(full.properties.scenario.additionalProperties).toBe(false);
+    expect(full.properties.scenario.required).toEqual(['title','context','boundary']);
+    expect(full.$defs.decision.required).toEqual(['a','r','f']);
+    expect(full.$defs.finding.properties.s.items).toEqual({type:'integer'});
+    expect(JSON.stringify(full)).not.toMatch(/"minimum"|"prefixItems"|"oneOf"|"maxItems"/);
+    expect(fetchLLMResponse.mock.calls[2][0]).toMatch(/^Repair dangling/);
+  } finally {
+    for(const [k,v] of previous) if(v===null) localStorage.removeItem(k); else localStorage.setItem(k,v);
+  }
 });
