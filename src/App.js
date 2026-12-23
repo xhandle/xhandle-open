@@ -15713,7 +15713,6 @@ useEffect(() => {
   return () => { cancelled = true; };
 }, [codeArchitectureProjects, activeCodeArchitectureProjectId, cbaOwnedSnapshot]);
 
-const [showContinuousAssurance,setShowContinuousAssurance]=useState(false);
 const [continuousAssuranceTarget, setContinuousAssuranceTarget] = useState(null);
 const [architectureDashboardSort, setArchitectureDashboardSort] = useState({ key: 'updatedAt', direction: 'desc' });
 const codeArchitectureDashboardRows = useMemo(() => {
@@ -16619,11 +16618,8 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
       <ActivitiesButton onOpenProject={target => {
         if (target.workspace === 'design') { setScenarioArtifactTarget(target.artifactId || target.id); setSection('requirements'); }
         else if (target.workspace === 'continuous-assurance') {
-          setSection('code-architecture');
-          setActiveCodeArchitectureProjectId(null);
-          setActiveCodeArchitectureFolderId(null);
+          setSection('continuous-assurance');
           setContinuousAssuranceTarget({projectId:target.id,repoId:target.repoId,branch:target.branch});
-          setShowContinuousAssurance(true);
         }
         else if (target.workspace === 'code-architecture') { setSection('code-architecture'); setActiveCodeArchitectureProjectId(target.folder ? null : target.id); setActiveCodeArchitectureFolderId(target.folder ? target.id : null); }
         else if (target.workspace === 'projects') { setSection('projects'); setActiveProjectId(target.id); setActiveProjectFolderId(null); }
@@ -16827,6 +16823,15 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
         </div>
 
         <div className="px-3 py-2 flex flex-col gap-1">
+<div hidden={sidebarVisibility["continuous-assurance"] === false}>
+  <NavItem
+    icon={RefreshCw}
+    label="Continuous Assurance"
+    active={section === 'continuous-assurance'}
+    onClick={() => setSection('continuous-assurance')}
+  />
+</div>
+
 {resultsReview.legacyReviewEnabled && <div className="order-3" hidden={sidebarVisibility["review-center"] === false}>
   <NavItem
     icon={ClipboardCheck}
@@ -17761,7 +17766,7 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
 )}
 
     {/* CODE BASED ANALYSIS */}
-  <div style={section === 'code-architecture' ? undefined : {display:'none'}} className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-white px-3 py-1 md:px-5 lg:px-7">
+  <div style={['code-architecture','continuous-assurance'].includes(section) ? undefined : {display:'none'}} className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-white px-3 py-1 md:px-5 lg:px-7">
     {section === 'code-architecture' && <>
     <h1 className="sr-only">Code-Based Architecture</h1>
     {codeArchitectureImportStatus && <div role={codeArchitectureImportStatus.error ? 'alert' : 'status'} className="m-2 flex items-center gap-3 rounded border p-3 text-sm">
@@ -17777,20 +17782,26 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
       className="hidden"
       onChange={importCodeArchitectureProjectFromFile}
     />
-    {!activeCodeArchitectureProject && !activeCodeArchitectureFolder && <nav aria-label="Code architecture dashboard views" className="as-workspace-tabs">
-      {['Architecture','Continuous Assurance'].map((label,index)=><button key={label} aria-pressed={showContinuousAssurance===Boolean(index)} onClick={()=>setShowContinuousAssurance(Boolean(index))}>{label}</button>)}
-    </nav>}
     </>}
     <AssuranceDashboard
-      visible={section === 'code-architecture' && !activeCodeArchitectureProject && !activeCodeArchitectureFolder && showContinuousAssurance}
+      visible={section === 'continuous-assurance'}
       onSelectSource={setContinuousAssuranceTarget} initialBranch={continuousAssuranceTarget?.branch}
-      projects={codeArchitectureProjects} initialProjectId={continuousAssuranceTarget?.projectId} initialRepoId={continuousAssuranceTarget?.repoId} onOpenProject={({projectId,repoId,view}) => {
+      projects={codeArchitectureProjects} initialProjectId={continuousAssuranceTarget?.projectId} initialRepoId={continuousAssuranceTarget?.repoId} onOpenProject={({projectId,repoId,view,item}) => {
+      if(view==='design'){
+        setScenarioArtifactTarget(item?.id || null);
+        setSection('requirements');
+        return;
+      }
       updateCodeArchitectureProject(projectId, {activeRepoId:repoId});
       setActiveCodeArchitectureFolderId(null);
       setActiveCodeArchitectureProjectId(projectId);
       setCodeArchitectureWorkspaceTab("architecture");
+      setSection('code-architecture');
+      if(view==='safety'){
+        openScenarioUsage({kind:'hazard-run',projectId,repoId,analysisScope:item?.analysisScope});
+        return;
+      }
       setCodeArchitectureFunctionalViewMode(view);
-      setShowContinuousAssurance(false);
     }} onSourceUpdated={({projectId,repo,revision}) => {
       updateCodeArchitectureProject(projectId,project => ({repos:project.repos.map(source =>
         matchesAssuranceSource(source,repo) ?
@@ -17798,7 +17809,7 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
             ...codeSourceProvenance({...source,sourceType:'github',evidenceVersion:1,snapshotId:revision.commitSha})} : source)}));
     }}/>
     {section === 'code-architecture' && <>
-    {!activeCodeArchitectureProject && !activeCodeArchitectureFolder && !showContinuousAssurance && (
+    {!activeCodeArchitectureProject && !activeCodeArchitectureFolder && (
       <section className="flex min-h-0 flex-1 flex-col overflow-hidden pb-3">
         <div className="mb-4 flex shrink-0 flex-wrap items-center justify-between gap-3">
           <div>
@@ -18168,9 +18179,7 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
                 <div ref={setCodeArchitectureViewControlsTarget} />
                 <button type="button" className="w-full px-3 py-2 text-left text-sm hover:bg-gray-50" onClick={() => {
                   setContinuousAssuranceTarget({projectId:activeCodeArchitectureProject.id,repoId:activeCodeArchitectureProject.activeRepoId});
-                  setShowContinuousAssurance(true);
-                  setActiveCodeArchitectureProjectId(null);
-                  setActiveCodeArchitectureFolderId(null);
+                  setSection('continuous-assurance');
                 }}>Continuous assurance</button>
                 <button type="button" className="w-full px-3 py-2 text-left text-sm hover:bg-gray-50" onClick={() => {setCodeArchitectureProjectExportSelection(activeCodeArchitectureProject.id);setCodeArchitectureProjectExportMsg('');setCodeArchitectureArchiveDownload(null);setShowCodeArchitectureProjectExport(true);}}>Export project analyses</button>
                 <button type="button" className="w-full px-3 py-2 text-left text-sm hover:bg-gray-50" onClick={() => codeArchitectureProjectImportInputRef.current?.click()}>Import project file</button>

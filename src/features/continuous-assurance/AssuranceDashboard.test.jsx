@@ -119,10 +119,10 @@ test('automatic mode is opt-in, applies detected no-impact changes, and persists
     expect(mode.checked).toBe(false);
     act(() => mode.click());
     act(() => button('Check for changes').click());
-    for (let index = 0; index < 100 && !host.textContent.includes('Architecture baseline updated'); index++) await settle();
-    expect(host.textContent).toContain('Architecture baseline updated');
+    for (let index = 0; index < 100 && !host.textContent.includes('Only excluded files changed · baseline updated'); index++) await settle();
+    expect(host.textContent).toContain('Only excluded files changed · baseline updated');
     await settle();await settle();
-    expect(host.textContent).toContain('Architecture baseline updated');
+    expect(host.textContent).toContain('Only excluded files changed · baseline updated');
     expect(host.textContent).toContain('Unchanged files');
     expect((await readRecord(db,store,scope + ':metadata')).assuranceBaselineSha).toBe('b'.repeat(40));
     act(() => root.render(null));act(() => root.render(<AssuranceDashboard projects={[project]}/>));await settle();
@@ -153,7 +153,7 @@ test('a partially applied automatic update can continue in manual review against
   jest.spyOn(acquisition,'readGitHubSnapshotFile').mockImplementation(async({ref})=>({content:ref==='a'.repeat(40)?'enabled: false\n':'enabled: true\n'}));
   require('../../components/generateFunctionalDecompositionFromGitHub').requestFunctionalFileImpact.mockResolvedValue(JSON.stringify({classification:'configuration',impact:'possible',reason:'Runtime settings changed'}));
   assessRepository.mockResolvedValue({targetSha:'b'.repeat(40),baselineSha:'a'.repeat(40),outstanding:[
-    {kind:'modified',path:'README.md'},{kind:'modified',path:'settings.yaml'},
+    {kind:'modified',path:'README.rst'},{kind:'modified',path:'settings.yaml'},
   ]});
   const host = document.createElement('div'), root = createRoot(host);
   const button = text => [...host.querySelectorAll('button')].find(item => item.textContent === text);
@@ -397,4 +397,29 @@ test('repair continues while the dashboard is hidden and reports completion with
     expect(host.textContent).toContain('Architecture repaired at the saved baseline');
     expect(onSourceUpdated).toHaveBeenCalledTimes(1);
   }finally{act(()=>root.unmount());run.mockRestore();checkpoint.mockRestore();}
+});
+
+test('assurance areas retain source and software tab and open the scoped downstream workspaces',async()=>{
+  const settle=()=>act(async()=>{await new Promise(resolve=>setTimeout(resolve,45));});
+  const project={id:'area-project',name:'Sample',repos:[{id:'area-source',owner:'example',repo:'source',branch:'main'}]};
+  const host=document.createElement('div'),root=createRoot(host),onOpenProject=jest.fn();
+  const click=async label=>{
+    const button=[...host.querySelectorAll('button')].find(item=>item.textContent===label);
+    expect(button).toBeDefined();
+    await act(async()=>{button.click();});
+    await settle();
+  };
+  try{
+    act(()=>root.render(<AssuranceDashboard projects={[project]} onOpenProject={onOpenProject}/>));
+    await settle();
+    await click('History');
+    for(const [area,action,view] of [['Safety Analysis','Open STPA','safety'],['Design Artifacts','Open Design Management','design']]){
+      await click(area);
+      expect(host.textContent).not.toContain('Check for changes');
+      await click(action);
+      expect(onOpenProject).toHaveBeenLastCalledWith(expect.objectContaining({projectId:project.id,repoId:'area-source',view}));
+    }
+    await click('Software Architecture');
+    expect(host.querySelector('[aria-label="Continuous Assurance views"] [aria-pressed="true"]').textContent).toBe('History');
+  }finally{act(()=>root.unmount());}
 });

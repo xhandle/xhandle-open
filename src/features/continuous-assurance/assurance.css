@@ -443,3 +443,20 @@
 .as-contents > button { color: var(--text); font-weight: 600; margin-bottom: 6px; }
 .as-contents button:hover { background: var(--hover); }
 .as-contents button[aria-current] { background: var(--selected); color: var(--selected-text); }
+
+.assurance .as-workspace-tabs {
+  flex: none;
+  max-width: calc(100% - 32px);
+  margin: 0 clamp(16px, 2.5cqw, 36px) 6px;
+  overflow-x: auto;
+}
+.as-workspace-tabs button { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+.as-linked header { flex-wrap: wrap; justify-content: space-between; gap: 10px; }
+.as-linked h3 { font-size: 15px; font-weight: 600; }
+.as-linked p { font-size: 13px; color: var(--muted); margin-block: 6px; }
+.as-linked .as-link { min-width: 0; overflow-wrap: anywhere; text-align: left; }
+.as-linked .as-secondary { flex: none; }
+@container (max-width: 610px) {
+  .as-workspace-tabs button { font-size: 12px; padding: 6px 8px; }
+  .as-workspace-tabs svg { display: none; }
+}

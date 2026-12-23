@@ -45,3 +45,17 @@ test('paging waits for a review write and shows failures until retry',async()=>{
     expect(host.textContent).toContain('analysis · 25');
   }finally{act(()=>root.unmount());}
 });
+
+test('design approvals must match the current safety input revision',async()=>{
+  const rootHost=document.createElement('div'),root=createRoot(rootHost);
+  const row={key:'design',label:'Spec',inputRevision:'next'};
+  rawRecord.mockResolvedValueOnce({at:1,inputRevision:'previous'});
+  try{
+    await act(async()=>root.render(<ApprovalPage rows={[row]} page={0} prefix="scope/v3/"/>));
+    const mark=rootHost.querySelector('button');
+    expect(mark.disabled).toBe(false);
+    await act(async()=>{mark.click();});
+    expect(putRawRecord.mock.calls.at(-1).slice(2)).toEqual(['scope/v3/design',expect.objectContaining({inputRevision:'next'})]);
+    expect(mark.textContent).toBe('Reviewed');
+  }finally{act(()=>root.unmount());}
+});

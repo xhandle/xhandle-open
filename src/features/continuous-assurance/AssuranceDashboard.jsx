@@ -7,7 +7,7 @@ import {captureRepositoryHistory} from './repositoryChangeHistory';
 import './assurance.css';
 import {runAutomaticArchitectureUpdate} from './automaticArchitectureUpdate';
 import AssuranceSourcePicker, {assuranceSources} from './AssuranceSourcePicker';
-import {ShieldCheck, GitBranch, RefreshCw, LayoutDashboard, Files, ScanLine, History, Radio, FolderGit2} from 'lucide-react';
+import {Network, DraftingCompass, ShieldCheck, GitBranch, RefreshCw, LayoutDashboard, Files, ScanLine, History, Radio, FolderGit2} from 'lucide-react';
 import React, {useEffect, useRef, useState} from 'react';
 import {openDB} from 'idb';
 import {codeArchitectureRowsKey} from '../code-architecture-assurance/codeArchitectureStorage';
@@ -79,6 +79,8 @@ function SourceMonitor({visible,project, repo, sourcePicker, onSourceUpdated, on
     finally{setBusy(false);}
   }
   const [fileReview,setFileReview]=useState(null);
+  const [area,setArea]=useState('architecture');
+  const architecture=area==='architecture';
   const [tab,setTab] = useState('Overview');
   const [repositoryMode,setRepositoryMode]=useState(false);
   const [sha,setSha] = useState(repo.commitSha || '');
@@ -328,8 +330,8 @@ function SourceMonitor({visible,project, repo, sourcePicker, onSourceUpdated, on
     <header className="as-heading">
       <div className="as-mark"><ShieldCheck size={26}/></div>
       <div className="as-title"><h2>Continuous Assurance</h2><div className="as-source"><FolderGit2 size={15}/>{sourcePicker}<span className="as-branch"><GitBranch size={13}/>{repo.branch}</span></div></div>
-      <button className="as-primary" disabled={busy || (!!sha && !/^[a-f0-9]{40}$/i.test(sha.trim()))} onClick={()=>check()}><RefreshCw size={15}/>{busy?'Loading…':'Check for changes'}</button>
-      {onOpenProject && <ActionsMenu label="Continuous assurance project actions">
+      {architecture && <button className="as-primary" disabled={busy || (!!sha && !/^[a-f0-9]{40}$/i.test(sha.trim()))} onClick={()=>check()}><RefreshCw size={15}/>{busy?'Loading…':'Check for changes'}</button>}
+      {architecture && onOpenProject && <ActionsMenu label="Continuous assurance project actions">
         <div className="absolute right-0 top-9 z-50 w-52 rounded-lg border border-gray-200 bg-white py-1 text-left shadow-lg">
           {[['architecture', 'Architecture'], ['table', 'Table']].map(([view, label]) => <button
             key={view} type="button" className="w-full px-3 py-2 text-left text-sm hover:bg-gray-50"
@@ -343,8 +345,23 @@ function SourceMonitor({visible,project, repo, sourcePicker, onSourceUpdated, on
         </div>
       </ActionsMenu>}
     </header>
-    <nav aria-label="Continuous Assurance views" className="as-tabs">{tabs.map(([name,Icon])=><button key={name} aria-pressed={tab===name} onClick={()=>setTab(name)}><Icon size={15}/>{name}</button>)}</nav>
+    <nav aria-label="Assurance areas" className="as-workspace-tabs">
+      {[
+        ['architecture','Software Architecture',Network],
+        ['safety','Safety Analysis',ShieldCheck],
+        ['design','Design Artifacts',DraftingCompass]
+      ].map(([id,label,Icon])=><button type="button" key={id} aria-pressed={area===id} onClick={()=>setArea(id)}>
+        <Icon size={15} aria-hidden="true"/>{label}
+      </button>)}
+    </nav>
     {error&&<p className="as-alert" role="alert">{error}</p>}
+    {!architecture ? <div className="as-body as-detail">
+      {busy ? <p role="status">Waiting for the architecture check to finish…</p> :
+        <DownstreamReview key={area+generation} area={area} projectId={project.id} repoId={repo.id}
+          scope={storageScope} generation={generation}
+          onOpen={onOpenProject && (item=>onOpenProject({projectId:project.id,repoId:repo.id,view:area,item}))}/>}
+    </div> : <>
+    <nav aria-label="Continuous Assurance views" className="as-tabs">{tabs.map(([name,Icon])=><button key={name} aria-pressed={tab===name} onClick={()=>setTab(name)}><Icon size={15}/>{name}</button>)}</nav>
     <div className={'as-body '+(tab==='Overview'?'as-overview':tab==='History'?'as-detail as-history':'as-detail')}>
     {tab==='Overview'&&<>
       {updateMode==='automatic'&&<label className="as-update-policy"><input type="checkbox" checked={repositoryMode} disabled={busy} onChange={e=>setRepositoryMode(e.target.checked)}/> Analyze changes together · Preview
@@ -424,7 +441,7 @@ function SourceMonitor({visible,project, repo, sourcePicker, onSourceUpdated, on
         <ObservationHistory source={source} reports={history}/>
       </details>
     </section>}
-    </div></section>;
+    </div></>} </section>;
 }
 function monitorKey({key,repo}) {
   return JSON.stringify([key,repo.owner,repo.repo,repo.branch]);

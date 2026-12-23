@@ -1,4 +1,5 @@
 export const SIDEBAR_AREAS = [
+  ['continuous-assurance', 'Continuous Assurance'],
   ['code-architecture', 'Code-Based Architecture'],
   ['projects', 'Projects'],
   ['safety-case', 'Safety Case'],

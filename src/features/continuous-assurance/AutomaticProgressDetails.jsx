@@ -49,7 +49,7 @@ export function UpdateRevisionDetails({progress}){
   return <div className="as-update-revisions">
     <strong>Baseline {plan.baselineSha.slice(0,8)} → target {plan.targetSha.slice(0,8)}</strong>
     {plan.previousTarget && <span> · Superseded {plan.previousTarget.slice(0,8)} retained in History</span>}
-    <dl>{[['added','New in Git'],['modified','Modified in Git'],['deleted','Deleted in Git'],['renamed','Renamed in Git'],['excludedTests','Tests excluded'],['excludedNonProduction','Development / generated files excluded'],['additional','Additional callers'],
+    <dl>{[['added','New in Git'],['modified','Modified in Git'],['deleted','Deleted in Git'],['renamed','Renamed in Git'],['excludedTests','Tests excluded'],['excludedNonProduction','Other files excluded'],['additional','Additional callers'],
       ['resumed','Previously reviewed'],['reused','Reused analyses']].map(([key,label])=>
       <div key={key}><dt>{label}</dt><dd>{plan[key] ?? 0}</dd></div>)}</dl>
     {plan.lookahead && <span>Lookahead · {plan.lookahead.pending} pending · {plan.lookahead.reused} reused · {plan.lookahead.discarded} discarded</span>}
