@@ -19,7 +19,7 @@ export async function updateArchitectureSources(id, selections, {scenarioSources
   const isProgram = initial.recordType === ENGINEERING_PROJECT_TYPE;
   const mode = requirementDerivationMode({ architectureSources: selections, ownerProjects: initial.ownerProjects || initial.config.ownerProjects, workspaceType: initial.config.workspaceType });
   const records = isProgram ? await readArtifactStorage(db => Promise.all(initial.members.map(member => db.get('metadata', member.id)))) : [initial];
-  const scopedArtifacts = csciSoftwareArtifacts(selections);
+  const scopedArtifacts = csciSoftwareArtifacts(selections,initial.config.system);
   const scopeId = source => source && JSON.stringify([architectureSourceKey(source),source.csciKeys?.[0]]);
   for (const meta of records.filter(meta => meta.config.csciScope)) {
     if (!scopedArtifacts.some(item => scopeId(item.csciScope) === scopeId(meta.config.csciScope))) throw new Error('Remove the deselected CSCI’s Software Requirements artifact from the project before removing its source scope. Its accepted revisions will not be overwritten.');
@@ -27,7 +27,8 @@ export async function updateArchitectureSources(id, selections, {scenarioSources
   const assigned = new Map(records.filter(meta => meta.config.csciScope).map(meta => [meta.id,scopedArtifacts.find(item => scopeId(item.csciScope) === scopeId(meta.config.csciScope))]));
   const pending = scopedArtifacts.filter(item => ![...assigned.values()].includes(item));
   if (isProgram) for (const meta of records.filter(meta => meta.templateId === 'software-spec' && !meta.config.csciScope)) {
-    if (pending.length) assigned.set(meta.id,pending.shift());
+    const index = pending.findIndex(item => item.templateId === meta.templateId);
+    if (index >= 0) assigned.set(meta.id,pending.splice(index,1)[0]);
   }
   const additions = isProgram ? pending.map(item => {
     const config = {...initial.config,...item,programId:id,architectureSources:[item.csciScope],requirementDerivation:'code-first'};
@@ -35,7 +36,8 @@ export async function updateArchitectureSources(id, selections, {scenarioSources
   }) : [];
   if (records.length + additions.length > 24) throw new Error('Select fewer CSCIs: this project supports up to 24 artifacts. No sources were changed.');
   const updates = await Promise.all([...records,...additions].map(async meta => {
-    const item = assigned.get(meta.id);
+    const assignedScope = assigned.get(meta.id);
+    const item = assignedScope?.templateId === meta.templateId ? assignedScope : null;
     const scope = item?.csciScope || meta.config.csciScope;
     const selectedScenarios = scenarioSourcesByArtifact?.[meta.id] ?? scenarioSources;
     const config = { ...meta.config, ...(item || {}), ...(selectedScenarios !== undefined && meta.templateId === 'conops' ? {scenarioSources: selectedScenarios} : {}), requirementDerivation: mode, architectureSources: isSafetyArtifact(meta.templateId) ? [] : (scope ? [scope] : selections).filter(source => meta.templateId !== 'architecture' || (source.workspaceType === 'code-architecture') === (meta.config.architectureKind === 'code-based')) };

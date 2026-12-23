@@ -1,3 +1,4 @@
+import { hasVerificationCriterion } from './verificationCriteria';
 import { artifactObjectText, getTemplate, mergeProposal, semanticHash } from './artifactModel';
 import { upstreamRequirementTemplate } from './requirementDerivation';
 
@@ -10,19 +11,28 @@ export function matchesRequirementSource(meta, config) {
     && (!config.programId || meta.programId === config.programId);
 }
 
+// A system specification can draw on several software components. Some
+// contribute only gaps. Require a statement across the actual parents,
+// never counting ConOps context or deleted requirements as support.
+export function assertRequirementStatements(templateId, objectSets) {
+  if (!objectSets.some(objects => objects.some(object => !object.deleted && object.kind === 'requirement' && artifactObjectText(object).trim()))) {
+    throw new Error(`Generate the ${getTemplate(templateId).name} with requirement statements before deriving this specification.`);
+  }
+}
+
 // Cite the exact requirement object and revision. Its source artifact retains
 // the full decomposition and original evidence; do not copy those graphs into
 // every software/hardware drafting request.
 export function requirementSourceEntries(meta, objects, revision, evidenceHash = semanticHash, contentHashAlgorithm = null) {
   const selected = objects.filter(object => !object.deleted && (object.kind === 'requirement' || object.kind === 'gap'));
-  if (!selected.some(object => object.kind === 'requirement' && artifactObjectText(object).trim())) {
-    throw new Error(`Generate the ${getTemplate(meta.templateId).name} with requirement statements before deriving this specification.`);
-  }
   return selected.map(object => ({
     id: `artifact-object:${meta.id}:${object.id}`, sourceType: 'artifact-object', templateId: meta.templateId,
     artifactId: meta.id, artifactTitle: meta.title, objectId: object.id, revision,
     contentHash: evidenceHash(object), ...(contentHashAlgorithm ? { contentHashAlgorithm } : {}), title: object.title || '', text: artifactObjectText(object),
     kind: object.kind, status: object.status || null, evidenceIssue: object.evidenceIssue || null,
+    ...(object.kind === 'requirement' && !object.evidenceIssue && !object.manual &&
+      hasVerificationCriterion(object.verification)
+      ? { verificationContext: object.verification } : {}),
     attributes: object.attributes || {}, upstreamSourceIds: object.sourceIds || [],
     ownerProjects: meta.config.ownerProjects || [{ id: meta.config.projectId, workspaceType: meta.config.workspaceType }],
   }));
@@ -42,12 +52,16 @@ function chooseSource(candidates, config) {
 async function readSource(tx, meta) {
   const revision = meta.revision ? await tx.objectStore('revisions').get(`${meta.id}:${meta.revision}`) : null;
   // An accepted source remains usable while an update is being drafted.
-  if (revision) return requirementSourceEntries(meta, revision.objects, revision.number);
+  const entries = (objects, number) => {
+    assertRequirementStatements(meta.templateId, [objects]);
+    return requirementSourceEntries(meta, objects, number);
+  };
+  if (revision) return entries(revision.objects, revision.number);
   const job = await tx.objectStore('jobs').get(meta.id);
   if (!job || job.state !== 'ready' || job.baseRevision !== meta.revision || getTemplate(meta.templateId).sections.some(section => !job.sections[section.id])) {
     throw new Error(`Finish generating the ${getTemplate(meta.templateId).name} before deriving this specification.`);
   }
-  return requirementSourceEntries(meta, mergeProposal([], Object.values(job.sections).flat()), meta.revision + 1);
+  return entries(mergeProposal([], Object.values(job.sections).flat()), meta.revision + 1);
 }
 export async function captureRequirementSources(config) {
   const { readArtifactStorage } = await import('./artifactRepository');

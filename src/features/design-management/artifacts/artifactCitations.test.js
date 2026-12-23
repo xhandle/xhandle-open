@@ -1,3 +1,4 @@
+import { requirementSourceEntries } from './requirementDerivationSources';
 import { citationContext, unresolvedCitationGaps } from './artifactCitations';
 import { validateSection, artifactObjectText } from './artifactModel';
 const entry = { id: 'module:folder/module:long-id', title: 'Operational need', attributes: { Description: 'Retain commands' } };
@@ -31,4 +32,15 @@ test('citation recovery never repairs malformed source lists or invalid content'
     const recovery = unresolvedCitationGaps({ objects: [{ key: 'x', kind: 'requirement', title: 'Claim', text: 'Text', sourceIds }] }, allowed);
     expect(() => validateSection(recovery.response, { id: 's1' }, 'a', allowed)).toThrow('invalid supporting-reference list');
   }
+});
+
+test('a supported parent check reaches drafting as context without becoming an independent source', () => {
+  const meta = {id:'software',templateId:'software-spec',config:{}};
+  const base = {kind:'requirement', text:'The relay shall reject invalid frames.',verification:'Trigger: an invalid frame arrives. Pass condition: the relay rejects the frame.'};
+  const entries = requirementSourceEntries(meta, [
+    {...base,id:'1'}, {...base,id:'2',verification:'TBD frame length'}, {...base,id:'3',kind:'gap'},
+    {...base,id:'4',evidenceIssue:'unknown-citation'}, {...base,id:'5',manual:true},
+  ],1);
+  const {sources} = citationContext({entries});
+  expect(sources.map(s => s.verificationContext)).toEqual([base.verification,undefined,undefined,undefined,undefined]);
 });

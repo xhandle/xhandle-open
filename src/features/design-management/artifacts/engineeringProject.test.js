@@ -746,3 +746,32 @@ test('background preparation rejects concurrent upstream checkpoint edits withou
   })).rejects.toThrow(/upstream document changed/);
   expect((await loadArtifact(member.id)).job).toEqual(before.records.find(record => record.meta.id === member.id).job);
 });
+
+test('ordinary generation plans checks inside selected specifications without extra members or calls', async () => {
+  const id = await createEngineeringProject(input());
+  const generate = jest.fn(async args => {
+    const result = response(args);
+    if (args.meta.templateId === 'system-spec') result.objects[0].verification = 'Submit a command. Pass if the stored command matches the submitted command.';
+    return result;
+  });
+  await generateEngineeringProject(id, {request: generate});
+  const { records } = await loadEngineeringProject(id);
+  expect(records.map(record => record.meta.templateId)).toEqual(['conops', 'system-spec']);
+  expect(generate).toHaveBeenCalledTimes(12);
+  const sections = records[1].job.sections;
+  expect(sections.s6.find(row => row.verifies === sections.s2[1].id)).toMatchObject({
+    text: 'Submit a command. Pass if the stored command matches the submitted command.', sourceIds: sections.s2[1].sourceIds,
+  });
+  await accept(id);
+});
+
+test('gap-only specifications retain reviewable drafts and explicitly warn at project completion', async () => {
+  const id = await createEngineeringProject(input());
+  const result = await generateEngineeringProject(id, {request: async () => ({
+    objects:[{key:'missing',kind:'gap',title:'No allocation',text:'Determine the responsible component.',sourceIds:[]}],
+  })});
+  const {records} = await loadEngineeringProject(id);
+  expect(result.reviewWarning).toMatch(/No supported requirements/);
+  expect(records[1].meta.draftSummary.reviewWarning).toMatch(/No supported requirements/);
+  expect(records[1].job.sections.s6).toBeDefined();
+});

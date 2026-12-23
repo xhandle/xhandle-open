@@ -174,7 +174,7 @@ test('unresolved requirement writing becomes a review gap after one correction r
   const { job } = await loadArtifact(id);
   expect(job.state).toBe('ready');
   expect(job.sections.s2.find(object => object.proposedKind === 'requirement')).toMatchObject({ kind: 'gap', evidenceIssue: 'requirement-writing', text: 'The controller shall reject commands after that limit.', sourceIds: [job.sources.entries[0].id] });
-  expect(job.sections.s6.some(object => object.title === 'Safety requirement coverage needs review')).toBe(true);
+  expect(job.sections.s6.some(object => object.title === 'Unlinked safety constraints')).toBe(true);
 });
 
 test('reopening an older saved draft organizes requirements once without regeneration or changing its checkpoint identity', async () => {

@@ -53,11 +53,20 @@ export function filterCsciRows(rows, source) {
   if (found.size !== selected.size) throw new Error('A selected CSCI is no longer available. Review the source selection before generating.');
   return filtered;
 }
-export function csciSoftwareArtifacts(sources = []) {
-  return sources.filter(source => source.workspaceType === 'code-architecture').flatMap(source => (source.csciKeys || []).map(key => ({
-    templateId: 'software-spec', title: `${JSON.parse(key)[1]} — Software Requirements`.slice(0, 200),
-    csciScope: { ...source, csciKeys: [key], abstraction: 'csci', focus: '' },
-  })));
+export function scopedArtifact(scope, system) {
+  const [subsystem, name] = JSON.parse(scope.csciKeys[0]);
+  // Use the explicit architecture allocation. An internal adapter can also
+  // contain "interface" in its name without being an external endpoint.
+  if (subsystem.trim().toLowerCase() === 'external') {
+    return { templateId:'interface-spec', title:(name + ' — Interface Requirements').slice(0,200),
+      endpointA:system?.trim() || 'Product', endpointB:name, csciScope:scope };
+  }
+  return { templateId:'software-spec', title:(name + ' — Software Requirements').slice(0,200), csciScope:scope };
+}
+
+export function csciSoftwareArtifacts(sources = [], system) {
+  return sources.filter(source => source.workspaceType === 'code-architecture').flatMap(source =>
+    (source.csciKeys || []).map(key => scopedArtifact({...source,csciKeys:[key],abstraction:'csci',focus:''},system)));
 }
 
 export function csciSourceRows(rows) {

@@ -41,7 +41,7 @@ export function prepareSafetyRequirements(objects) {
     const verification = object.kind === 'requirement' ? verificationDetails(evidence) : null;
     const unsupported = object.kind === 'requirement' && !evidence.some(source => recordedValues(source, 'Safety Constraint').length);
     const next = { ...object, ...(unsupported ? { kind: 'gap', proposedKind: 'requirement', evidenceIssue: 'missing-safety-constraint',
-      text: `Unresolved: the cited HTRs contain no recorded safety constraint supporting a requirement. Define the protective action and acceptance criteria before adopting this proposal.\n\nProposed wording for review:\n${object.text}` } : {}),
+      text: `The cited HTRs contain no recorded safety constraint supporting a requirement for this issue. The available evidence establishes no mitigation.` } : {}),
       attributes: { ...object.attributes, HTR: [...new Set(evidence.map(source => source.recordId))].join(', '),
         'Source Hazard Tracking List': [...new Set(evidence.map(source => source.artifactTitle))].join(', '),
         ...(verification ? { Verification: verification.value } : {}),
@@ -69,9 +69,9 @@ export function safetyRequirementCoverage(meta, sources, sections) {
   const requirements = Object.values(sections).flat().filter(object => object.kind === 'requirement');
   const covered = new Set(requirements.flatMap(object => object.sourceIds));
   const gaps = [
-    ['constraint', 'Safety constraint missing', records.filter(source => !recordedValues(source, 'Safety Constraint').length), 'Define the protective action and testable acceptance criteria for these consolidated safety issues. No requirement has been inferred from the issue title alone.'],
-    ['coverage', 'Safety requirement coverage needs review', records.filter(source => recordedValues(source, 'Safety Constraint').length && !covered.has(source.id)), 'These HTRs have recorded constraints but no linked safety requirement in this proposal. Review their coverage before accepting the document.'],
-    ['verification', 'Verification method missing', records.filter(source => !recordedValues(source, 'Verification').length), 'Define verification methods and acceptance criteria for these HTRs. Verification completion cannot be inferred.'],
+    ['constraint', 'Safety constraint missing', records.filter(source => !recordedValues(source, 'Safety Constraint').length), 'The cited records lack a protective constraint. No requirement has been inferred from the issue title alone.'],
+    ['coverage', 'Unlinked safety constraints', records.filter(source => recordedValues(source, 'Safety Constraint').length && !covered.has(source.id)), 'These HTRs have recorded constraints but no linked safety requirement in this specification. The draft therefore claims no coverage for them.'],
+    ['verification', 'Verification method missing', records.filter(source => !recordedValues(source, 'Verification').length), 'The cited HTRs document no verification method. Verification completion cannot be inferred.'],
   ];
   return gaps.flatMap(([key, title, evidence, text]) => {
     const objects = [];

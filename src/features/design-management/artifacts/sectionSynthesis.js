@@ -5,9 +5,9 @@ import { splitGenerationPart } from './generationSourceBatches';
 import { pauseError } from './generationRecovery';
 import { candidateConsolidationPlan, mergeIdenticalCandidates, reviewedCandidates } from './consolidationCandidates';
 
-const facts = objects => objects.filter(object => object.kind !== 'section').map(({ key, kind, title, text, sourceIds, evidenceIssue, proposedKind }) => ({ key, kind, title, text, sourceIds, ...(evidenceIssue ? { evidenceIssue, proposedKind } : {}) }));
+const facts = objects => objects.filter(object => object.kind !== 'section').map(({ key, kind, title, text, sourceIds, evidenceIssue, proposedKind, verification }) => ({ key, kind, title, text, sourceIds, ...(verification ? { verification } : {}), ...(evidenceIssue ? { evidenceIssue, proposedKind } : {}) }));
 function materialize(meta, section, candidates, reviewRequired = false) {
-  if (reviewRequired) candidates = [...candidates, { key: 'consolidation-review', kind: 'gap', title: 'Review remaining statement overlap', text: `Automatic consolidation retained ${candidates.length} proposed statements to preserve their recorded criteria and source links. Review remaining overlap before approval. Statements were not discarded to meet a fixed item count.`, sourceIds: [...new Set(candidates.flatMap(candidate => candidate.sourceIds))] }];
+  if (reviewRequired) candidates = [...candidates, { key: 'consolidation-review', kind: 'gap', title: 'Statement overlap', text: `Automatic consolidation retained ${candidates.length} proposed statements to preserve their recorded criteria and source links. Some statements may overlap. Statements were not discarded to meet a fixed item count.`, sourceIds: [...new Set(candidates.flatMap(candidate => candidate.sourceIds))] }];
   const keys = new Set();
   return [{ id: `${meta.id}:${section.id}`, sectionId: section.id, parentId: null, title: section.title, text: '', kind: 'section', sourceIds: [], manual: false }, ...candidates.map(fact => {
     let key = fact.key;

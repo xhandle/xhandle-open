@@ -1,3 +1,4 @@
+import { scopedArtifact } from './codeCsciSources';
 import { reconcileArtifactJob, priorArtifactJob } from './incrementalArtifactJob';
 import { createProjectEvidenceHash } from './projectEvidenceHash';
 import { defaultArchitectureKind, ARCHITECTURE_KINDS } from './architectureSources';
@@ -78,7 +79,15 @@ export async function addProjectArchitecture(id, expectedVersion) {
 export async function beginEngineeringGeneration(id, expectedVersion, reset = false) {
   const before = await readArtifactStorage(db => db.get('metadata', id));
   if (!before || before.deleted || before.version !== expectedVersion) throw new Error('The project changed in another window. Reload before generating.');
-  const planned = systemRequirementDerivation(before);
+  // Preserve accepted document identities and resume existing checkpoints as-is.
+  const members = reset ? await readArtifactStorage(async db => Promise.all(before.members.map(async member => {
+    const {config} = member;
+    if (config.templateId !== 'software-spec' || !config.csciScope) return member;
+    const item = scopedArtifact(config.csciScope,config.system);
+    if (item.templateId === config.templateId || (await db.get('metadata',member.id))?.revision) return member;
+    return {...member,config:{...config,...item}};
+  }))) : before.members;
+  const planned = systemRequirementDerivation({...before,members});
   const changed = semanticHash(planned.members) !== semanticHash(before.members);
   if (changed && !reset && !before.sourceUpdatesPending) throw new Error('Choose Generate fresh update to apply the requirement derivation order for the selected source diagrams. Existing revisions and saved drafts are retained.');
   const existingIds = new Set(before.members.map(member => member.id));
@@ -91,7 +100,13 @@ export async function beginEngineeringGeneration(id, expectedVersion, reset = fa
     const next = { ...planned, incrementalUpdate: !reset && !!(before.sourceUpdatesPending || before.incrementalUpdate), sourceUpdatesPending: false, version: program.version + 1, runToken: newId(), state: 'generating', error: null, updatedAt: new Date().toISOString() };
     if (changed) for (const member of planned.members) {
       const meta = await tx.objectStore('metadata').get(member.id);
-      if (meta) await tx.objectStore('metadata').put({ ...meta, config: member.config, dependsOn: member.dependsOn });
+      if (meta) {
+        const reclassify = meta.templateId !== member.config.templateId;
+        if (reclassify && meta.revision) throw new Error('An accepted document changed during preparation. Reload the project.');
+        await tx.objectStore('metadata').put({ ...meta, ...(reclassify ? {templateId:member.config.templateId,
+          templateVersion:getTemplate(member.config.templateId).version,title:member.config.title} : {}),
+          config: member.config, dependsOn: member.dependsOn });
+      }
       else {
         const sources = checkedCapturedSources(member.config, snapshots.get(member.id));
         await tx.objectStore('metadata').add({ id: member.id, programId: id, projectId: id, workspaceType: 'systems-engineering',
@@ -114,7 +129,7 @@ export async function prepareEngineeringDocument(program, artifactId, upstream) 
     let job = await tx.objectStore('jobs').get(artifactId);
     const sources = projectInputSources(meta.config, upstream, checkedCapturedSources(meta.config, live), { evidenceVersion: job ? job.sources.projectEvidenceVersion || 1 : 2, savedSources: program.incrementalUpdate ? undefined : job?.sources });
     if (!program.incrementalUpdate && job && (job.baseRevision !== meta.revision || !sameProjectInputs(job.sources, sources))) throw new Error('Project sources or documents changed. Choose Generate fresh update to rebuild proposals; accepted edits are preserved.');
-    if (program.incrementalUpdate) job = reconcileArtifactJob(makeArtifactJob(meta, sources), priorArtifactJob({ ...initial, job }), { force: meta.sourceUpdateConfigChanged || meta.templateId === 'architecture' && (job?.sources || initial.revision?.sources)?.hash !== sources.hash });
+    if (program.incrementalUpdate) job = reconcileArtifactJob(makeArtifactJob(meta, sources), priorArtifactJob({ ...initial, job }), { force: meta.sourceUpdateConfigChanged || (meta.templateId === 'architecture' && (job?.sources || initial.revision?.sources)?.hash !== sources.hash) });
     else if (!job) job = makeArtifactJob(meta, sources);
     job = { ...job, version: job.version + 1, programRunToken: program.runToken };
     await tx.objectStore('metadata').put({ ...meta, sourceUpdatePending: false, sourceUpdateConfigChanged: false });
@@ -150,7 +165,7 @@ export async function prepareEngineeringDocumentWorker(program, artifactId, stor
     }
     const job = await tx.objectStore('jobs').get(artifactId);
     if (job?.token !== initial.job?.token || job?.version !== initial.job?.version) throw new Error('The document draft changed during preparation. Retry.');
-    const prepared = program.incrementalUpdate ? reconcileArtifactJob(makeArtifactJob(meta, sources), priorArtifactJob({ ...initial, job }), { force: meta.sourceUpdateConfigChanged || meta.templateId === 'architecture' && (job?.sources || initial.revision?.sources)?.hash !== sources.hash }) : job || makeArtifactJob(meta, sources);
+    const prepared = program.incrementalUpdate ? reconcileArtifactJob(makeArtifactJob(meta, sources), priorArtifactJob({ ...initial, job }), { force: meta.sourceUpdateConfigChanged || (meta.templateId === 'architecture' && (job?.sources || initial.revision?.sources)?.hash !== sources.hash) }) : job || makeArtifactJob(meta, sources);
     const next = { ...prepared, version: prepared.version + 1, programRunToken: program.runToken };
     await store.put({ ...meta, sourceUpdatePending: false, sourceUpdateConfigChanged: false });
     await putArtifactJob(tx, next);

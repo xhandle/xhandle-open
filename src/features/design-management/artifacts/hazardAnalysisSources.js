@@ -1,3 +1,4 @@
+import { analysisScopes, traceAllocation } from './hazardAllocation';
 import { readCodeCsciRows, filterCsciRows } from './codeCsciSources';
 import { loadProjectHazardAnalysisRecordState } from '../../project-hazard-analysis/projectHazardAnalysisStorage';
 import { createHazardRowNormalizer } from '../../project-hazard-analysis/classificationResolutionStatus';
@@ -98,21 +99,29 @@ export async function captureSavedSafetyRequirementSources(owners, storage = loc
     if (scoped.length && owner.workspaceType === 'code-architecture' && !ownerScopes.length) continue;
     const analyses=owner.workspaceType==='functional' ? await functionalSources(owner,storage) : await codeSources(owner,storage,{signal,skipIncomplete:true});
     for(const analysis of analyses) {
-      const scope = ownerScopes.find(item => item.aliases.includes(String(analysis.repoId)));
-      if (ownerScopes.length && !scope) continue;
-      let unresolved = 0;
-      const add=(headers,rows,records=false,offset=0)=>rows.forEach((raw,index)=>{
-        const cells=records?raw:Object.fromEntries(headers.map((header,column)=>[header,raw[column]]));
-        if (scope) {
-          const trace = clean(cells['Trace ID'] || cells['Functional Trace ID'] || cells['Functional Row ID'] || cells.functionalTraceId || cells.sourceTraceId);
-          if (!scope.selected.has(trace)) {
-            if (!scope.all.has(trace) && projectHazardRequirements(cells,{workspaceType:owner.workspaceType,projectId:String(owner.id)}).length) unresolved++;
-            return;
-          }
+      const scopes = analysisScopes(analysis.repoId, ownerScopes);
+      if (ownerScopes.length && !scopes.length) continue;
+      const projectWide = String(analysis.repoId).startsWith('project-hazard:');
+      const unresolved = [];
+      const add = (headers, rows, records = false, offset = 0) => rows.forEach((raw, index) => {
+        const cells = records ? raw : Object.fromEntries(headers.map((header, column) => [header, raw[column]]));
+        const allocation = scopes.length ? traceAllocation(cells, scopes, projectWide) : 'selected';
+        if (allocation === 'other') return;
+        const sourceRowId = clean(cells['Raw Analysis Row ID'] || cells['Analysis Row ID'] || cells['UCA / SD ID'] || cells.id)
+          || `legacy-${offset + index}-${semanticHash(cells)}`;
+        const provenance = { projectId: String(owner.id), workspaceType: owner.workspaceType, analysisId: analysis.analysisId,
+          analysisRevision: analysis.revision || null, repoId: analysis.repoId || null, method: analysis.method, sourceRowId };
+        const obligations = projectHazardRequirements(cells, provenance);
+        if (allocation === 'unresolved' || cells['Analysis Level'] === 'Boundary assumption' ||
+          (cells['UCA / SD ID'] && !cells['Trace ID'] && !cells['Source Trace IDs'])) {
+          if (cells['UCA / SD ID']) {
+            for (const entry of obligations) entries.push({ ...entry, kind: 'gap', status: 'Needs review',
+              title: 'Unconfirmed allocation — ' + cells['UCA / SD ID'],
+              text: 'The saved analysis does not confirm the integration boundary or allocation for this statement. ' + entry.text });
+          } else if (obligations.length) unresolved.push(provenance);
+          return;
         }
-        const sourceRowId=clean(cells['Raw Analysis Row ID']||cells['Analysis Row ID']||cells.id)||`legacy-${offset+index}-${semanticHash(cells)}`;
-        entries.push(...projectHazardRequirements(cells,{projectId:String(owner.id),workspaceType:owner.workspaceType,analysisId:analysis.analysisId,
-          analysisRevision:analysis.revision||null,repoId:analysis.repoId||null,method:analysis.method,sourceRowId}));
+        entries.push(...obligations);
       });
       if(analysis.run?.readSummaryBatches) {
         for await(const page of analysis.run.readSummaryBatches(signal,onProgress)) {
@@ -121,7 +130,12 @@ export async function captureSavedSafetyRequirementSources(owners, storage = loc
         }
       } else if(analysis.run?.summaryRows) add([],analysis.run.summaryRows,true);
       else {const summary=analysis.run?.generatedSheets?.Summary;if(summary?.length>1)add(summary[0],summary.slice(1));}
-      if (unresolved) entries.push({id:`safety-scope-gap:${semanticHash([owner.id,analysis.analysisId,scope.source.csciKeys])}`,sourceType:'hazard-derived-requirement',kind:'gap',title:'Safety allocation needs review',text:`${unresolved} saved safety rows could not be allocated to the selected CSCI using their recorded architecture trace. Review their allocation before treating this specification as complete.`,attributes:{'Safety Significant':'Needs review'},ownerProjects:[owner],hazardReferences:[{analysisId:analysis.analysisId,repoId:analysis.repoId}],status:'Needs review'});
+      if (unresolved.length) entries.push({
+        id: 'safety-scope-gap:' + semanticHash([owner.id, analysis.analysisId, scopes.map(scope => scope.source.csciKeys)]),
+        sourceType: 'hazard-derived-requirement', kind: 'gap', title: 'Unconfirmed safety allocation',
+        text: `${unresolved.length} saved safety rows lack a confirmed allocation or assume external integration.`,
+        attributes: { 'Safety Significant': 'Needs review' }, ownerProjects: [owner], hazardReferences: unresolved, status: 'Needs review',
+      });
     }
   }
   return mergeHazardRequirementSources(entries);

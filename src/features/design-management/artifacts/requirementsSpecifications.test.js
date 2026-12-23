@@ -32,12 +32,13 @@ beforeEach(async () => {
 
 test.each(ids)('%s reaches generation with domain guidance and complete standalone requirement instructions', async templateId => {
   const input = config(templateId), id = await createArtifact(input), saved = await loadArtifact(id);
-  let prompt;
+  let prompt, instructions;
   global.fetch = jest.fn(async (_url, options) => {
-    const payload = JSON.parse(options.body); prompt = JSON.parse(payload.messages[1].content);
+    const payload = JSON.parse(options.body); instructions = payload.messages[0].content; prompt = JSON.parse(payload.messages[1].content);
     return { ok: true, text: async () => JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ objects: [{ key: 'command', kind: 'requirement', title: 'Command validity', text: wording[templateId], sourceIds: [prompt.sources.find(source => source.sourceType !== 'project').id] }] }) } }] }) };
   });
   await requestSection({ meta: saved.meta, section: getTemplate(templateId).sections[1], sources: saved.job.sources });
+  expect(instructions).toContain("Do not recommend, advise, propose choices");
   expect(prompt.document.type).toBe(getTemplate(templateId).name);
   expect(prompt.synthesisGuidance).toContain('one complete standalone sentence');
   expect(prompt.contentGuidance).toContain('INCOSE');
@@ -83,4 +84,13 @@ test.each(ids)('%s keeps topic titles as parents when multiple manual shall stat
   expect(topic).toMatchObject({ kind: 'section', title: 'Command control' }); expect(children).toHaveLength(2);
   expect(children.map(object => object.text)).toEqual([wording[templateId], `${actor} shall report rejected commands.`]);
   expect(children.every(object => object.kind === 'requirement' && object.sourceIds.includes('artifact-object:parent-system:parent-' + templateId))).toBe(true);
+});
+
+test('code-derived specifications distinguish product exchanges from supplier responsibilities and internal mechanisms', () => {
+  const scoped = contentGuidance('software-spec', {requirementDerivation:'code-first',csciScope:{csciKeys:['["External","Services"]']}});
+  expect(scoped).toContain('product-side requirements');
+  expect(scoped).toContain('Do not impose duties on suppliers');
+  const system = contentGuidance('system-spec', {requirementDerivation:'code-first'});
+  expect(system).toContain('Make the product the actor');
+  expect(system).toContain('leave it in the software specification');
 });

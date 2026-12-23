@@ -1,3 +1,4 @@
+import { runProjectDocuments } from './generationWork';
 import { artifactStorageSnapshot } from './artifactSources';
 import { notifyArtifactChange } from './artifactRepository';
 import { requestArtifactWorker } from './requestArtifactWorker';
@@ -21,7 +22,7 @@ async function generateEngineeringProjectWork(id, { reset = false, signal, reque
   const background = typeof Worker !== 'undefined';
   const { program: before, records } = background ? await requestArtifactWorker('project-overview', { id }, { signal }) : await loadEngineeringProject(id);
   const program = await beginEngineeringGeneration(id, before.version, reset);
-  const generated = new Map();
+  const generated = new Map(), empty = [], repositoryCache = new Map();
   const documents = records.filter(record => record.meta.templateId !== 'traceability-matrix');
   const members = generationMembers(program);
   const counts = new Map(documents.map(record => [record.meta.id, reset ? 0 : background ? record.meta.draftSummary?.completedSections || 0 : Object.keys(record.job?.sections || {}).length]));
@@ -32,7 +33,7 @@ async function generateEngineeringProjectWork(id, { reset = false, signal, reque
     completedSections: [...counts.values()].reduce((sum, value) => sum + value, 0), totalSections, ...details });
   report('Preparing the project document set…', { stage: 'preparing' });
   try {
-    for (const member of members) {
+    await runProjectDocuments(members, async (member, width) => {
       if (signal?.aborted) throw new DOMException('Project generation paused.', 'AbortError');
       const document = { artifactId: member.id, documentTitle: member.config.title, documentIndex: members.indexOf(member) + 1, sectionTitle: null, partTitle: null, retryReason: null, savedParts: 0 };
       report(`Preparing ${member.config.title}…`, { ...document, stage: 'preparing' });
@@ -46,7 +47,7 @@ async function generateEngineeringProjectWork(id, { reset = false, signal, reque
         if (JSON.stringify(storage) !== JSON.stringify(artifactStorageSnapshot(member.config, localStorage))) throw new Error('Source inputs changed during preparation. Saved work is retained; retry.');
         notifyArtifactChange();
       } else job = await prepareEngineeringDocument(program, member.id, upstream);
-      if (job.state !== 'ready') await generateArtifact(member.id, { signal, request, hazardRequest, budget, programRunToken: program.runToken, onProgress: (message, details = {}) => {
+      if (job.state !== 'ready') job = await generateArtifact(member.id, { repositoryCache, width, signal, request, hazardRequest, budget, programRunToken: program.runToken, onProgress: (message, details = {}) => {
         counts.set(member.id, details.completedSections || 0);
         const { completedSections, totalSections: documentTotalSections, ...location } = details;
         report(`${member.config.title}: ${message}`, { ...document, ...location, stage: location.stage === 'complete' ? 'saving' : location.stage,
@@ -54,8 +55,9 @@ async function generateEngineeringProjectWork(id, { reset = false, signal, reque
       } });
       if (!background) generated.set(member.id, await loadArtifact(member.id));
       ready.add(member.id); counts.set(member.id, getTemplate(member.config.templateId).sections.length);
-      report(`${member.config.title} is saved and ready for review.`, { ...document, stage: 'saving' });
-    }
+      if (job.reviewWarning) empty.push(member.config.title);
+      report(job.reviewWarning || `${member.config.title} is saved and ready for review.`, { ...document, stage: 'saving' });
+    }, signal);
     report('Checking all documents and source references…', { stage: 'verifying', artifactId: null, documentTitle: null, sectionTitle: null, partTitle: null, savedParts: 0, retryReason: null });
     if (background) {
       const storage = Object.assign({}, ...members.map(member => artifactStorageSnapshot(member.config, localStorage)));
@@ -63,6 +65,11 @@ async function generateEngineeringProjectWork(id, { reset = false, signal, reque
       if (JSON.stringify(storage) !== JSON.stringify(Object.assign({}, ...members.map(member => artifactStorageSnapshot(member.config, localStorage))))) throw new Error('Source inputs changed during verification. Saved work is retained; retry.');
       notifyArtifactChange();
     } else await finishEngineeringGeneration(program, 'ready');
+    if (empty.length) {
+      const reviewWarning = 'No supported requirements in ' + empty.join(', ') + '. Drafts saved. Review the gaps before acceptance.';
+      report(reviewWarning, { stage: 'complete', reviewWarning });
+      return { reviewWarning };
+    }
     report('All selected documents are ready for review.', { stage: 'complete' });
   } catch (cause) {
     const error = budget.error() || cause;

@@ -27,7 +27,7 @@ export function citationContext(sources) {
       supportingRelationships: (entry.element.relationships || entry.element.internalRelationships)?.map(edge => ({ from: edge.row?.fromFunction, to: edge.row?.toFunction, label: edge.label, details: edge.details })),
       relationship: entry.element.row && Object.fromEntries(Object.entries(entry.element.row).filter(([key]) => !/(?:id|hash|lineage|sourceRefs)$/i.test(key))),
     });
-    return { title: architectureContextTitle(entry), text, sourceType, kind, status, evidenceIssue, attributes, content, artifactTitle, revision, diagramTitle, level, abstraction, focus, heading, order, element,
+    return { title: architectureContextTitle(entry), text, ...(entry.verificationContext ? { verificationContext: entry.verificationContext } : {}), sourceType, kind, status, evidenceIssue, attributes, content, artifactTitle, revision, diagramTitle, level, abstraction, focus, heading, order, element,
       ...(parent ? { parentHeading: parent.title } : {}),
       ...(entry.sourceRefs?.length ? { supportingReferences: entry.sourceRefs.map(reference => typeof reference === 'string' ? reference : { title: reference.title || reference.name, description: reference.description, url: reference.url || reference.href }) } : {}),
       ...(module ? { module: module.name, folder: module.folderName } : {}),

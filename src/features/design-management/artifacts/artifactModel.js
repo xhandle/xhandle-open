@@ -112,6 +112,8 @@ export function validateSection(response, section, artifactId, sourceIds, { maxS
     // A missing citation is a reviewable evidence gap, not a failed section.
     // Keep the original wording and type for review without inventing support.
     return { id: `${artifactId}:${section.id}:${o.key}`, key: o.key, parentId: `${artifactId}:${section.id}`, sectionId: section.id, title: o.title, text: o.text, kind: missingCitation ? 'gap' : o.kind, sourceIds: [...new Set(o.sourceIds)], manual: false,
+      ...(!missingCitation && o.kind === 'requirement' && typeof o.verification === 'string' && o.verification.trim() && o.verification.length <= 1200
+        ? { verification: o.verification.trim() } : {}),
       ...(missingCitation ? { evidenceIssue: 'missing-citation', proposedKind: o.kind } : {}),
     };
   });
@@ -137,13 +139,13 @@ export function validateEvidenceReview(response, section, artifactId, sourceIds,
   return objects;
 }
 export function artifactObjectText(object) {
-  if (['missing-parent-requirement', 'missing-system-requirement'].includes(object.evidenceIssue)) return `Requirement needs a parent requirement. Review the source link before accepting this statement.\n\nProposed wording:\n${object.text}`;
+  if (['missing-parent-requirement', 'missing-system-requirement'].includes(object.evidenceIssue)) return `No parent requirement supports this statement.\n\nUnverified generated text:\n${object.text}`;
   if (object.hazardTrackingRow && !object.text) return hazardTrackingText(object.attributes);
-  if (object.evidenceIssue === 'requirement-writing') return `Requirement wording needs review: ${(object.requirementWritingIssues || []).join(' ')}\n\nProposed wording:\n${object.text}`;
-  if (object.evidenceIssue === 'unknown-citation') return `Unresolved: a supporting reference in this generated item could not be matched to the selected sources. Review the claim and supply evidence before treating it as an established fact.\n\nUnverified generated text:\n${object.text}`;
+  if (object.evidenceIssue === 'requirement-writing') return `Requirement wording limitations: ${(object.requirementWritingIssues || []).join(' ')}\n\nUnverified generated text:\n${object.text}`;
+  if (object.evidenceIssue === 'unknown-citation') return `Unresolved: a supporting reference in this generated item could not be matched to the selected sources.\n\nUnverified generated text:\n${object.text}`;
   if (object.evidenceIssue === 'unresolved-upstream') return `Unresolved: this item depends on upstream content that still requires evidence.\n\nUnverified generated text:\n${object.text}`;
   if (object.evidenceIssue === 'missing-citation') {
-    return `Unresolved: this generated item has no supporting source citation. Verify it or supply evidence before treating it as an established fact.\n\nUnverified generated text:\n${object.text}`;
+    return `Unresolved: this generated item has no supporting source citation.\n\nUnverified generated text:\n${object.text}`;
   }
   return object.text;
 }

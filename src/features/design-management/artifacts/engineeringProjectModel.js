@@ -9,15 +9,15 @@ import { isSafetyArtifact } from './safetyArtifactTypes';
 import { consolidatedHazardSources } from './hazardTrackingSources';
 import { organizeAtomicSafetyRequirements } from './atomicSafetyRequirements';
 import { usesAtomicRequirements } from './requirementArtifactTypes';
-import { requirementSourceEntries } from './requirementDerivationSources';
-import { requirementDerivationMode, requirementPrerequisites, requirementDiagramSources, upstreamRequirementTemplate } from './requirementDerivation';
+import { assertRequirementStatements, requirementSourceEntries } from './requirementDerivationSources';
+import { isRequirementParent, scopedInterface, requirementDerivationMode, requirementPrerequisites, requirementDiagramSources, upstreamRequirementTemplate } from './requirementDerivation';
 
 export const ENGINEERING_PROJECT_TYPE = 'systems-engineering-project';
 const rank = ['architecture', 'conops', 'hazard-tracking-list', 'safety-requirements', 'system-spec', 'software-spec', 'hardware-spec', 'subsystem-spec', 'system-design', 'subsystem-design', 'interface-spec'];
 const derivedConfig = config => ({ ...config, architectureSources: requirementDiagramSources(config), sources: [], notes: '', projectNotes: {} });
-const usesConops = config => ['system-spec', 'software-spec'].includes(config.templateId);
+const usesConops = config => scopedInterface(config) || ['system-spec', 'software-spec'].includes(config.templateId);
 const conopsDependencies = (config, members) => usesConops(config) ? members.filter(member => member.config.templateId === 'conops').map(member => member.id) : [];
-const isSpecification = config => ['system-spec', 'software-spec', 'hardware-spec'].includes(config.templateId);
+const isSpecification = config => scopedInterface(config) || ['system-spec', 'software-spec', 'hardware-spec'].includes(config.templateId);
 const documentOrder = (templateId, mode) => {
   const ordered = mode === 'code-first' ? rank.map(id => id === 'system-spec' ? 'software-spec' : id === 'software-spec' ? 'system-spec' : id) : rank;
   return ordered.includes(templateId) ? ordered.indexOf(templateId) : ordered.length;
@@ -35,7 +35,7 @@ export function planEngineeringProject(input) {
   let selectedArtifacts = input.artifacts.some(item => item.templateId === 'safety-requirements') && !input.artifacts.some(item => item.templateId === 'hazard-tracking-list')
     ? [{ templateId: 'hazard-tracking-list' }, ...input.artifacts] : input.artifacts;
   const mode = requirementDerivationMode(input);
-  const csciArtifacts = csciSoftwareArtifacts(input.architectureSources);
+  const csciArtifacts = csciSoftwareArtifacts(input.architectureSources,input.system);
   if (csciArtifacts.length) selectedArtifacts = [...selectedArtifacts.filter(item => item.templateId !== 'software-spec'), ...csciArtifacts];
   selectedArtifacts = requirementPrerequisites(selectedArtifacts, { requirementDerivation: mode });
   if (selectedArtifacts.length > 24) throw new Error('Select up to 24 artifacts including required upstream specifications.');
@@ -58,7 +58,7 @@ export function planEngineeringProject(input) {
   const members = documents.map((doc, index) => {
     const parent = upstreamRequirementTemplate(doc.config);
     if (doc.config.csciScope) return {...doc, dependsOn: conopsDependencies(doc.config, documents)};
-    return { ...doc, dependsOn: parent ? [...documents.filter(previous => previous.config.templateId === parent).map(previous => previous.id), ...conopsDependencies(doc.config, documents)]
+    return { ...doc, dependsOn: parent ? [...documents.filter(previous => isRequirementParent(parent,previous.config)).map(previous => previous.id), ...conopsDependencies(doc.config, documents)]
       : doc.config.templateId === 'hazard-tracking-list' ? [] : documents.slice(0, index).filter(previous => doc.config.templateId === 'safety-requirements' ? previous.config.templateId === 'hazard-tracking-list' : previous.config.templateId !== 'hazard-tracking-list' && (!doc.config.csciScope || !['software-spec', 'safety-requirements'].includes(previous.config.templateId))).map(previous => previous.id) };
   });
   return { id, projectId: id, workspaceType: 'systems-engineering', recordType: ENGINEERING_PROJECT_TYPE,
@@ -90,7 +90,7 @@ export function systemRequirementDerivation(program) {
     const parent = upstreamRequirementTemplate(config);
     if (!parent && upstreamRequirementTemplate(member.config)) config = { ...config, sources: shared.sources || [], notes: shared.notes || '', projectNotes: shared.projectNotes || {} };
     return { ...member, config: parent ? derivedConfig(config) : { ...config, architectureSources: requirementDiagramSources(config) },
-      dependsOn: [...new Set([...(config.csciScope ? [] : parent ? members.filter(other => other.config.templateId === parent).map(other => other.id)
+      dependsOn: [...new Set([...(config.csciScope ? [] : parent ? members.filter(other => isRequirementParent(parent,other.config)).map(other => other.id)
         : (member.dependsOn || []).filter(id => !isSpecification(members.find(other => other.id === id)?.config || {}))), ...conopsDependencies(config, members)])] };
   });
   members.sort((a, b) => documentOrder(a.config.templateId, mode) - documentOrder(b.config.templateId, mode));
@@ -125,15 +125,22 @@ export function projectInputSources(config, upstream, base = captureSources(conf
     return projections.get(original);
   };
   const evidenceHash = evidenceVersion >= 2 ? createProjectEvidenceHash() : legacyHash;
+  // Legacy records store the template only on metadata. The scoped boundary
+  // is recorded separately in the configuration.
+  const isParent = meta => isRequirementParent(parentTemplate, {templateId:meta?.templateId, csciScope:meta?.config?.csciScope});
   const dependencies = (config.templateId === 'hazard-tracking-list' ? [] : upstream).filter(data => parentTemplate
-    ? data?.meta.templateId === parentTemplate || (usesConops(config) && data?.meta.templateId === 'conops') : config.templateId !== 'safety-requirements' || data?.meta.templateId === 'hazard-tracking-list').map(data => {
+    ? isParent(data?.meta) || (usesConops(config) && data?.meta.templateId === 'conops') : config.templateId !== 'safety-requirements' || data?.meta.templateId === 'hazard-tracking-list').map(data => {
     const revision = proposedRevision(data);
     return { artifactId: data.meta.id, title: data.meta.title, meta: data.meta, revision: revision.number,
       contentHash: evidenceHash(orderedObjects(revision.objects)), objects: revision.objects };
   });
   if (config.templateId === 'safety-requirements' && !dependencies.some(dependency => dependency.meta.templateId === 'hazard-tracking-list')) throw new Error('Include and consolidate a Hazard Tracking List before generating Safety Requirements.');
-  if (parentTemplate && !dependencies.some(dependency => dependency.meta.templateId === parentTemplate)) throw new Error(`Generate the project’s ${getTemplate(parentTemplate).name} before deriving this specification.`);
-  const entries = [...(parentTemplate ? base.entries.filter(entry => entry.sourceType === 'project' || entry.sourceType === 'hazard-derived-requirement' || (config.templateId === 'system-spec' && entry.workspaceType === 'functional' && entry.sourceType.startsWith('architecture-'))) : base.entries), ...dependencies.flatMap(dependency => parentTemplate && dependency.meta.templateId === parentTemplate
+  if (parentTemplate) {
+    const parents = dependencies.filter(dependency => isParent(dependency.meta));
+    if (!parents.length) throw new Error(`Generate the project’s ${getTemplate(parentTemplate).name} before deriving this specification.`);
+    assertRequirementStatements(parentTemplate, parents.map(parent => parent.objects));
+  }
+  const entries = [...(parentTemplate ? base.entries.filter(entry => entry.sourceType === 'project' || entry.sourceType === 'hazard-derived-requirement' || (config.templateId === 'system-spec' && entry.workspaceType === 'functional' && entry.sourceType.startsWith('architecture-'))) : base.entries), ...dependencies.flatMap(dependency => parentTemplate && isParent(dependency.meta)
     ? requirementSourceEntries(dependency.meta, dependency.objects, dependency.revision, evidenceHash, evidenceVersion >= 2 ? 'tree-v2' : null)
     : config.templateId === 'safety-requirements'
     ? consolidatedHazardSources(dependency.meta, dependency.objects, dependency.revision)
@@ -146,6 +153,15 @@ export function projectInputSources(config, upstream, base = captureSources(conf
     upstreamSourceIds: object.sourceIds || [],
     architectureEvidence: evidenceVersion >= 2 && usesConops(config) && dependency.meta.templateId === 'conops' ? [] : [...new Map((object.sourceEvidence || []).flatMap(source => source.sourceType?.startsWith('architecture-') ? [source] : source.architectureEvidence || []).map(projection)).values()],
   })))];
+  // An immutable excerpt belongs to the draft's pinned diagram, not the current branch.
+  for (const entry of savedSources?.entries || []) {
+    if (entry.sourceType !== 'repository-excerpt') continue;
+    const {id,...body} = entry;
+    if (id !== 'repository:' + semanticHash(body) || !base.entries.some(e => e.sourceType === 'architecture-diagram' && e.id === entry.diagramId)) {
+      throw new Error('Repository evidence changed. Generate a fresh update.');
+    }
+    entries.push(entry);
+  }
   const manifest = { ...base, ...(evidenceVersion >= 2 ? { projectEvidenceVersion: evidenceVersion } : {}), baseHash: base.hash, entries, dependencies: dependencies.map(({ objects, meta, ...reference }) => reference) };
   delete manifest.hash;
   const size = ['architecture', 'hazard-tracking-list'].includes(config.templateId) ? 0 : sourceManifestSize(manifest);

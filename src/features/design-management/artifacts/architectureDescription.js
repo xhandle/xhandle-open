@@ -52,7 +52,7 @@ export function architectureDescription(meta, manifest) {
     if (!edges.length) interactions.push({ text: 'No relationships are recorded in this snapshot. Interfaces and interactions cannot be described from this diagram alone.', references: [diagramRef] });
     add(`diagram-${index}-interfaces`, 'Interfaces and interactions', interactions);
   });
-  add('review', 'Interpretation and open questions', [{ text: 'This description summarizes saved architecture evidence. Relationship labels alone do not define interface contracts, timing budgets, deployment arrangements or verification results. Review the linked element descriptions and supporting documents for those details; information absent from the sources remains unresolved.', references: [] }]);
+  add('review', 'Scope of evidence', [{ text: 'This description summarizes saved architecture evidence. Relationship labels alone do not define interface contracts, timing budgets, deployment arrangements or verification results.', references: [] }]);
   return sections;
 }
 

@@ -58,7 +58,7 @@ test('a title alone cannot establish a safety requirement or verification eviden
 test('an omitted HTR with a recorded constraint is explicitly flagged for coverage review', () => {
   const first = source('HTR-1'), omitted = source('HTR-2');
   const gaps = safetyRequirementCoverage({ id: 'sr' }, { hash: 'h', entries: [first, omitted] }, { s2: [object('one', [first])] });
-  expect(gaps).toHaveLength(1); expect(gaps[0]).toMatchObject({ title: 'Safety requirement coverage needs review', sourceIds: ['HTR-2'] });
+  expect(gaps).toHaveLength(1); expect(gaps[0]).toMatchObject({ title: 'Unlinked safety constraints', sourceIds: ['HTR-2'] });
 });
 
 test('thousands of original assessments become one concise HTR source and retain exact recorded constraints', () => {

@@ -58,3 +58,12 @@ test('uncertain significance stays uncertain and string lineage does not split i
   expect(inheritRequirementSafety([{ kind: 'requirement', sourceIds: [] }], [])[0].attributes).toBeUndefined();
   expect(requirementSafetyCoverage({ entries: [] }, { s2: [] }, 'spec')).toEqual([]);
 });
+
+test('allocation limits group related scenarios with all citations and separate safety flags', () => {
+  const entries = Array.from({length:28}, (_,i) => ({id:String(i),sourceType:'hazard-derived-requirement',
+    attributes:{'UCA / SD ID':'S-'+i,'Safety Significant':i === 27 ? 'Yes' : 'No'}}));
+  const groups = requirementSafetyCoverage({entries},{s2:[]},'test');
+  expect(groups.map(row => row.sourceIds.length)).toEqual([25,2,1]);
+  expect(groups.flatMap(row => row.sourceIds)).toEqual(entries.map(row => row.id));
+  expect(groups[2].attributes['Safety Significant']).toBe('Yes');
+});

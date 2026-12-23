@@ -25,10 +25,16 @@ export function requirementPrerequisites(artifacts, config) {
   const result = [...artifacts];
   for (let index = 0; index < result.length; index++) {
     const parent = upstreamRequirementTemplate({ ...config, templateId: result[index].templateId });
-    if (parent && !result.some(item => item.templateId === parent)) result.push({ templateId: parent });
+    if (parent && !result.some(item => isRequirementParent(parent,item))) result.push({ templateId: parent });
   }
   return result;
 }
 export const requirementDerivationFlow = config => requirementDerivationMode(config) === 'code-first'
   ? 'Code-Based Architecture → Software Requirements → System Requirements → Hardware Requirements'
   : 'Projects decomposition → System Requirements → Software and Hardware Requirements';
+
+// A scoped external boundary supplies product-side obligations to the same
+// downstream system specification as its internal software peers.
+export const scopedInterface = config => config?.templateId === 'interface-spec' && Boolean(config.csciScope);
+export const isRequirementParent = (parent, config) => Boolean(parent) &&
+  (config?.templateId === parent || (parent === 'software-spec' && scopedInterface(config)));

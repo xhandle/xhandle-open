@@ -349,3 +349,103 @@ test('expanding CSCIs and scenarios refreshes operational inputs across specific
   expect(new Set(system.job.sources.entries.filter(source => source.templateId === 'software-spec').map(source => source.artifactId))).toEqual(new Set(software.map(record => record.meta.id)));
   for (const old of before.records.filter(record => record.meta.templateId !== 'conops')) expect(after.records.find(record => record.meta.id === old.meta.id).job.sources.hash).not.toBe(initialHashes.get(old.meta.id));
 });
+
+test.each([true, false])('system derivation retains component gaps and requires a software statement across the set (supported=%s)', async supported => {
+  await seedDiagrams();
+  const csciKeys = ['Alpha', 'Beta'].map(name => JSON.stringify(['Synthetic', name]));
+  await writeCbaRowsToIndexedDB('cba:c:repo', csciKeys.map((key, index) => ({
+    traceId: `exchange-${index}`, fromFunction: `Input ${index}`, toFunction: `Output ${index}`,
+    architecture: { subsystem: 'Synthetic', csci: JSON.parse(key)[1] },
+  })));
+  const id = await createEngineeringProject({ name: 'Component coverage', system: 'Controller', folderId: 'f',
+    owners: [{ id: 'c', workspaceType: 'code-architecture' }], architectureSources: [{ ...codeDiagram, csciKeys }], artifacts: [{ templateId: 'system-spec' }] });
+  const request = async args => {
+    if (args.meta.templateId === 'software-spec' && (!supported || args.meta.config.csciScope.csciKeys[0] === csciKeys[0])) {
+      return { objects: [{ key: 'missing', kind: 'gap', title: 'Missing allocation', text: 'Component behavior is unresolved.', sourceIds: [] }] };
+    }
+    return draftRequirement(args);
+  };
+  const run = generateEngineeringProject(id, { request });
+  if (!supported) {
+    await expect(run).rejects.toThrow(/Software Requirements Specification with requirement statements/);
+    return;
+  }
+  await run;
+  const { program, records } = await loadEngineeringProject(id);
+  const [first, second, system] = records;
+  expect(system.job.sources.entries).toEqual(expect.arrayContaining([
+    expect.objectContaining({ artifactId: first.meta.id, kind: 'gap', revision: 1 }),
+    expect.objectContaining({ artifactId: second.meta.id, kind: 'requirement', revision: 1 }),
+  ]));
+  await acceptEngineeringProject(id, program.version, program.runToken);
+});
+
+test('project STPA uses repository-qualified multi-traces and keeps boundary assumptions out of automatic allocation', async () => {
+  await seedDiagrams();
+  const csciKeys = ['Alpha','Beta'].map(name => JSON.stringify(['Synthetic',name]));
+  await writeCbaRowsToIndexedDB('cba:c:repo', ['Alpha','Beta'].map((csci,i) => ({
+    traceId:'link-'+i, fromFunction:'Sender '+i, toFunction:'Receiver '+i, architecture:{subsystem:'Synthetic',csci},
+  })));
+  const trace = (repo, i) => JSON.stringify([repo,'link-'+i]);
+  await saveCodeArchitectureHazardRun({id:'scope',projectId:'c',repoId:'project-hazard:all',runState:'complete',hazardMethod:'STPA',generatedSheets:{Summary:[
+    ['UCA / SD ID','Source Trace IDs','Software Safety Requirement','Safety Significance','Proposed Allocation','Verification','Analysis Level'],
+    ['SD-1',[trace('other',0),trace('repo',1)].join('; '),'Beta shall report missing data.','Mission/Reliability','Beta','Test reporting.','Software deviation'],
+    ['SD-2',trace('other',1),'Other shall report missing data.','Safety — Related','Other','','Software deviation'],
+    ['UCA-1','','External control shall inhibit operation.','Safety — Related','External','','Boundary assumption'],
+  ]}});
+  const capture = key => captureSavedSafetyRequirementSources([{id:'c',workspaceType:'code-architecture'}],localStorage,
+    {architectureSources:[{...codeDiagram,csciKeys:[key]}]});
+  const [a,b] = await Promise.all(csciKeys.map(capture));
+  expect(a.map(e=>e.kind)).toEqual(['gap']);
+  expect(b).toHaveLength(2);
+  expect(b.find(e=>e.kind==='constraint')).toMatchObject({text:'Beta shall report missing data.', attributes:{
+    'Safety Significant':'No','Verification Method':'Test reporting.','UCA / SD ID':'SD-1',
+  }});
+  expect(b.find(e=>e.kind==='gap').hazardReferences.map(e=>e.sourceRowId)).toEqual(['UCA-1']);
+});
+
+test('external-only code selection feeds product interface obligations into the system with no artificial software member', async () => {
+  await seedDiagrams();
+  const key = JSON.stringify(['External','Data Services']);
+  await writeCbaRowsToIndexedDB('cba:c:repo',[{traceId:'edge-1',fromFunction:'Send',toFunction:'Receive',
+    fromArchitecture:{subsystem:'Application',csci:'Interface Adapter'},toArchitecture:{subsystem:'External',csci:'Data Services'}}]);
+  const input = {name:'Boundary',system:'Controller',folderId:'f',owners:[{id:'c',workspaceType:'code-architecture'}],
+    architectureSources:[{...codeDiagram,csciKeys:[key]}],artifacts:[{templateId:'system-spec'}]};
+  const id = await createEngineeringProject(input);
+  await generateEngineeringProject(id,{request:draftRequirement});
+  const {records,program} = await loadEngineeringProject(id);
+  expect(records).toHaveLength(2);
+  const boundary = records.find(r=>r.meta.templateId==='interface-spec');
+  expect(boundary.meta.config).toMatchObject({endpointA:'Controller',endpointB:'Data Services'});
+  expect(contentGuidance('interface-spec',boundary.meta.config)).toContain('product side');
+  const system = records.find(r=>r.meta.templateId==='system-spec');
+  expect(system.meta.dependsOn).toContain(boundary.meta.id);
+  expect(system.job.sections.s2[1].sourceEvidence[0].templateId).toBe('interface-spec');
+  await acceptEngineeringProject(id,program.version,program.runToken);
+  const mixed = planEngineeringProject({...input,architectureSources:[{...codeDiagram,csciKeys:[key,JSON.stringify(['Application','Interface Adapter'])]}]});
+  expect(mixed.members.find(m=>m.config.templateId==='software-spec').config.title).toContain('Interface Adapter');
+  expect(mixed.members.find(m=>m.config.templateId==='system-spec').dependsOn).toHaveLength(2);
+});
+
+test.each([0,1])('fresh generation classifies legacy external drafts without rewriting accepted revision %i', async revision => {
+  await seedDiagrams();
+  const key = JSON.stringify(['External','Data Services']);
+  await writeCbaRowsToIndexedDB('cba:c:repo',[{traceId:'edge-1',fromFunction:'Send',toFunction:'Receive',
+    fromArchitecture:{subsystem:'Application',csci:'Adapter'},toArchitecture:{subsystem:'External',csci:'Data Services'}}]);
+  const id = await createEngineeringProject({name:'Boundary',system:'Controller',folderId:'f',owners:[{id:'c',workspaceType:'code-architecture'}],
+    architectureSources:[{...codeDiagram,csciKeys:[key]}],artifacts:[]});
+  const {records,program} = await loadEngineeringProject(id);
+  const meta = records[0].meta;
+  const config = {...meta.config,templateId:'software-spec',title:'Data Services — Software Requirements'};
+  const db = await openArtifactDatabase();
+  await db.put('metadata',{...meta,revision,templateId:'software-spec',config,title:config.title});
+  await db.put('metadata',{...program,members:[{...program.members[0],config}]});
+  if (revision) await db.put('revisions',{id:meta.id+':1',artifactId:meta.id,number:1,objects:[object]});
+  db.close();
+  await beginEngineeringGeneration(id,program.version,true);
+  const after = await loadEngineeringProject(id);
+  const expected = revision ? 'software-spec' : 'interface-spec';
+  expect(after.records[0].meta.templateId).toBe(expected);
+  expect(after.program.members[0].config.templateId).toBe(expected);
+  if (revision) expect(after.records[0].revision.objects).toEqual([object]);
+});

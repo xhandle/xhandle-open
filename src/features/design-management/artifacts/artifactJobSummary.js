@@ -2,7 +2,8 @@
 export function artifactJobSummary(job) {
   if (!job) return null;
   const sections = job.sections || {};
-  return { state: job.state, completedSections: Object.keys(sections).length,
+  const gaps = job.state === 'ready' ? Object.values(sections).flat().filter(row => row && !row.deleted && row.kind === 'gap').length : 0;
+  return { ...(gaps ? {gaps} : {}), ...(job.repositoryScan ? {repositoryScan:job.repositoryScan} : {}), ...(job.state === 'ready' && job.reviewWarning ? { reviewWarning: job.reviewWarning } : {}), state: job.state, completedSections: Object.keys(sections).length,
     partialParts: Object.entries(job.sectionParts || {}).filter(([id]) => !sections[id])
       .reduce((total, [, parts]) => total + Object.keys(parts.completed || {}).length, 0) };
 }
