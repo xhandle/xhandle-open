@@ -18,6 +18,13 @@ test('failed filter requests offer retry rather than claiming there are no value
 });
 
 test('scalable filters show pending state and discard superseded source results', async () => {
+  async function waitUntilIdle(pending) {
+    const deadline = Date.now() + 3000;
+    while (pending() && Date.now() < deadline) {
+      await act(async () => {await new Promise(resolve => setTimeout(resolve, 10));});
+    }
+    expect(pending()).toBe(false);
+  }
   const {useColumnFilters} = require('./FilterableTableHeader');
   const data = Array.from({length: 6000}, (_, index) => [`Value ${index}`, index % 2 ? 'Odd' : 'Even']);
   let api;
@@ -26,14 +33,14 @@ test('scalable filters show pending state and discard superseded source results'
   act(() => api.setFilterValues(0, ['Value 5999']));
   expect(api.filtering).toBe(true);
   act(() => api.setFilterValues(0, ['Value 5998']));
-  await act(async () => {await new Promise(resolve => setTimeout(resolve, 40));});
+  await waitUntilIdle(() => api.filtering);
   expect(api.filteredRows).toEqual([data[5998]]);
   act(() => api.setOpenIndex(0));
   expect(api.optionsLoading).toBe(true);
-  await act(async () => {await new Promise(resolve => setTimeout(resolve, 180));});
+  await waitUntilIdle(() => api.optionsLoading);
   expect(api.getOptions(0)).toHaveLength(500);expect(api.optionsTruncated).toBe(true);
   act(() => root.render(<Probe rows={data.slice(0, 2000)} />));
   expect(api.filtering).toBe(true);
-  await act(async () => {await new Promise(resolve => setTimeout(resolve, 40));});
+  await waitUntilIdle(() => api.filtering);
   expect(api.filteredRows).toEqual([]);
 });
