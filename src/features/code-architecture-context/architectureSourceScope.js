@@ -1,9 +1,11 @@
+import {isMarkdown} from './sourceLanguages';
 import {filterFunctionalModelRows} from './functionalModel';
 // Git history and recovery snapshots retain the original source paths.
 // Exclude test sources on both ends of a relationship, including legacy rows.
 export function isTestSourcePath(path) {
   const normalized=String(path || '').replace(/\\/g,'/');
-  return /(^|\/)(tests?|__tests__|specs?)\//i.test(normalized) ||
+  return /(?:^|\/)(?:setupTests|jest\.setup|vitest\.setup|jest\.config|vitest\.config)\.[cm]?[jt]sx?$/i.test(normalized) ||
+    /(^|\/)(tests?|__tests__|specs?)\//i.test(normalized) ||
     /(?:^|\/)(?:test_[^/]+|[^/]+_test)\.[a-z0-9]+$/i.test(normalized) ||
     /\.(?:test|spec)\.[a-z0-9]+$/i.test(normalized) ||
     /(?:^|\/)(?:conftest\.py|(?:test|spec)\.[cm]?[jt]sx?|[^/]*(?:Tests?|Specs?)\.(?:java|kt|scala|cs|swift))$/.test(normalized);
@@ -11,9 +13,12 @@ export function isTestSourcePath(path) {
 
 // Deliberately narrow conventions: production code named diagnostics, build,
 // output, or fixtures under src/ remains eligible. Do not exclude all scripts,
-// configuration, assets, or generated runtime source by extension.
+// configuration or assets by extension.
 export function architectureExclusionReason(path) {
   const value=String(path || '').replace(/\\/g,'/').replace(/^\.\//,'');
+  if(isMarkdown(value))return 'markdown';
+  if(/(?:^|\/)(?:examples?|__examples__|samples?|demos?)(?:\/|$)/i.test(value))return 'example';
+  if(/(?:^|\/)(?:generated|__generated__|\.venv|venv|vendor|third_party|thirdparty)\/|\.(?:generated|min)\.[cm]?[jt]sx?$|_pb2(?:_grpc)?\.py$|\.pb\.(?:h|cc)$/i.test(value))return 'generated-or-vendored';
   if(isTestSourcePath(value))return 'test-source';
   if(/^(?:scripts|tools)\/(?:diagnostics|validation|benchmarks?|fixtures)(?:\/|$)/i.test(value) ||
     /^(?:benchmarks?|__fixtures__|fixtures)(?:\/|$)/i.test(value) ||

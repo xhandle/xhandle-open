@@ -4,12 +4,14 @@ import {parser as javascript} from '@lezer/javascript';
 import {digest} from './catalogFirst';
 import {resolveMessaging} from './sourceMessaging';
 
-const languages = [
-  [/\.py$/i,python], [/\.tsx$/i,javascript.configure({dialect:'ts jsx'})],
-  [/\.[cm]?ts$/i,javascript.configure({dialect:'ts'})],
-  [/\.[cm]?jsx?$/i,javascript.configure({dialect:'jsx'})],
-  [/\.(?:c|cc|cp|cpp|cxx|c\+\+|h|hh|hpp|hxx|h\+\+|ipp|inl|tpp)$/i,cpp],
-];
+import {sourceLanguage} from '../code-architecture-context/sourceLanguages';
+
+const parsers = {
+  python, cpp,
+  tsx: javascript.configure({dialect:'ts jsx'}),
+  typescript: javascript.configure({dialect:'ts'}),
+  javascript: javascript.configure({dialect:'jsx'}),
+};
 const short = s => s.split('<')[0].split(/::|->|\./).pop();
 const external = /^(?:create_\w+|publish|subscribe|advertise|async_send_request|sendTransform|lookupTransform|registerCallback|CreateReader|CreateWriter|Write|fetch|send|request|connect|emit|receive|dispatch)$/;
 const trivial = /^(?:size|begin|end|empty|push_back|emplace_back|len|str|int|float|bool|range|move|append|log|print|reserve|resize|clear|reset)$/;
@@ -30,7 +32,8 @@ function lineLookup(text) {
 
 // Keep compact source facts only. Never retain a repository of syntax trees.
 export function inspectUnit(path,text,sha) {
-  const parser=languages.find(([pattern])=>pattern.test(path))?.[1];
+  const language=sourceLanguage(path);
+  const parser=parsers[language];
   const unit={path,sha,definitions:[],calls:[],flags:[],classes:[],params:[],errors:[],supported:!!parser};
   const line=lineLookup(text);
   if(!parser){
@@ -39,7 +42,7 @@ export function inspectUnit(path,text,sha) {
         unit.params.push([m[1],m[2],line(m.index+m[0].indexOf(m[1]))]);
       return unit;
     }
-    if(/\.(?:go|java|kt|kts|rs|rb|php|sh|bash|zsh)$/i.test(path)){
+    if(language==='lexical'){
       inspectLexical(unit,text);
       return unit;
     }

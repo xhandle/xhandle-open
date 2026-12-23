@@ -62,8 +62,9 @@ test('an approved note remains automatic after other files update and the model 
   const approvedKey=options.scope+':assurance:approved-impact:'+JSON.stringify('UntypedNote');
   expect((await readRecord(db,STORE,approvedKey)).classification).toBe('plain_text');
   const readme={...options,observation:{...options.observation,id:2,generation:4,baselineSha:targetSha,targetSha:'c'.repeat(40)},openObservations:async()=>({get:async()=>[{kind:'modified',path:'README.md'}],close(){}})};
-  await runAutomaticArchitectureUpdate(readme);
-  const notes={...options,observation:{...options.observation,id:3,generation:8,baselineSha:'c'.repeat(40),targetSha:'d'.repeat(40)},openObservations:async()=>({get:async()=>[{kind:'modified',path:'UntypedNote',beforeMode:'100644',afterMode:'100644',beforeEntryKind:'file',afterEntryKind:'file'}],close(){}})};
+  const skipped=await runAutomaticArchitectureUpdate(readme);
+  expect(skipped.plan.exclusions).toContainEqual({path:'README.md',reason:'markdown'});
+  const notes={...options,observation:{...options.observation,id:3,generation:skipped.revision.sequence,baselineSha:'c'.repeat(40),targetSha:'d'.repeat(40)},openObservations:async()=>({get:async()=>[{kind:'modified',path:'UntypedNote',beforeMode:'100644',afterMode:'100644',beforeEntryKind:'file',afterEntryKind:'file'}],close(){}})};
   readGitHubSnapshotFile.mockImplementation(async({ref})=>({content:ref==='c'.repeat(40)?'Example note\n':'Example\nExample 2\nExample 3\n'}));
   requestFunctionalFileImpact.mockResolvedValue(JSON.stringify({classification:'unknown',impact:'possible',reason:'Unspecified possible runtime use'}));
   const result=await runAutomaticArchitectureUpdate(notes);

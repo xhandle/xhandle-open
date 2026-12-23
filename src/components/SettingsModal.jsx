@@ -1,3 +1,4 @@
+import {isMarkdown,sourceExtensions} from '../features/code-architecture-context/sourceLanguages';
 import ClaudeCodeConnectionSettings from './ClaudeCodeConnectionSettings';
 import { inventoryLogicalStorage, deleteLogicalStorageItem, logicalItemConfirmation } from './logicalStorageItems';
 import { reconcileStorageCleanup } from './storageCleanupWorkspace';
@@ -1061,6 +1062,7 @@ export default function SettingsModal({
   function clearBackupMsgSoon() { setTimeout(() => setBackupMsg(""), 3000); }
 
   // ===== File-type chooser (adds to baseline; does not change Repo Sync) =====
+  const [advancedFileSelection,setAdvancedFileSelection]=useState(false);
   const [extModalOpen, setExtModalOpen] = useState(false);
   const [filesForModal, setFilesForModal] = useState([]);
   const resolverRef = useRef(null);
@@ -1082,7 +1084,7 @@ export default function SettingsModal({
   };
 
   const handleAnalysisContextFiles = async (event) => {
-    const selected = Array.from(event.target.files || []);
+    const selected = Array.from(event.target.files || []).filter(file=>!isMarkdown(file.name));
     if (!selected.length) return;
     try {
       const loaded = await Promise.all(
@@ -1131,11 +1133,10 @@ export default function SettingsModal({
         await listRepoFilesViaGitHub(owner.trim(), repo.trim(), token.trim() || undefined, defaultBranch)
       );
       if (!Array.isArray(repoFiles) || repoFiles.length === 0) {
-        throw new Error("No files found in this repo.");
+        throw new Error("No supported architecture source files found in this repo.");
       }
 
-      // Ask user which extensions to include
-      const selectedExtensions = await awaitExtSelection(repoFiles);
+      const selectedExtensions = advancedFileSelection ? await awaitExtSelection(repoFiles) : sourceExtensions(repoFiles);
       if (!selectedExtensions.length) {
         setMsg("ℹ️ Baseline cancelled (no file types selected).");
         clearMsgSoon();
@@ -1458,7 +1459,7 @@ export default function SettingsModal({
                   onChange={(event) => setAnalysisContextText(event.target.value)}
                 />
                 <p className="mt-1 text-xs text-gray-500">
-                  Used with the repo README to build a concise system understanding before GitHub baseline analysis.
+                  Used with repository structure and non-Markdown README text to build a concise system understanding before GitHub baseline analysis.
                 </p>
               </div>
 
@@ -1469,7 +1470,7 @@ export default function SettingsModal({
                     type="file"
                     className="hidden"
                     multiple
-                    accept=".txt,.md,.markdown,.rst,.json,.yaml,.yml,.csv,.xml,.html,.log,.ini,.cfg,.toml"
+                    accept=".txt,.rst,.json,.yaml,.yml,.csv,.xml,.html,.log,.ini,.cfg,.toml"
                     onChange={handleAnalysisContextFiles}
                   />
                 </label>
@@ -1515,6 +1516,10 @@ export default function SettingsModal({
                 Save
               </button>
 
+              {githubConnected && <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={advancedFileSelection} disabled={isSyncing}
+                  onChange={event=>setAdvancedFileSelection(event.target.checked)}/> Advanced file selection
+              </label>}
               {githubConnected ? (
                 <button
                   className="bg-blue-600 hover:bg-blue-700 text-white rounded px-3 py-2"

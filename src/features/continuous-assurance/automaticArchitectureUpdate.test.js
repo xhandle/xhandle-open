@@ -41,11 +41,12 @@ test('automatic scoped analysis merges new, modified, deleted and unchanged file
   const original = [...syntaxRows('logic.py',code(1)),...syntaxRows('deleted.py',code(1))];
   const sample = await fixture({
     rows:original,changes:[{kind:'modified',path:'logic.py'},{kind:'added',path:'new.py'},
-      {kind:'deleted',path:'deleted.py'},{kind:'modified',path:'README.md'}],
+      {kind:'deleted',path:'deleted.py'},{kind:'modified',path:'README.md'},{kind:'modified',path:'notes.rst'}],
     files:{[sha('a')]:{'logic.py':code(1),'deleted.py':code(1)},[sha('b')]:{'logic.py':code(2),'new.py':code(1)}},
   });
   try {
     const result = await runAutomaticArchitectureUpdate(sample.options);
+    expect(result.plan.exclusions).toContainEqual({path:'README.md',reason:'markdown'});
     expect(result.counts).toEqual({new:1,modified:1,removed:1,impacted:0,unchangedFiles:1});
     expect(sample.analyze).toHaveBeenCalledTimes(2);
     expect(sample.analyze.mock.calls.every(([args]) => args.observation.targetSha === sha('b'))).toBe(true);
@@ -460,7 +461,7 @@ test('a moved target restores the latest completed baseline and skips superseded
 
 test('resumed automatic analysis records paired npm promotion evidence and continues to source',async()=>{
  const paths=['package-lock.json','package.json','next.py'];
- const changes=[{kind:'added',path:'intro.md'},...paths.slice(0,2).map(path=>({path,kind:'modified',beforeMode:'100644',afterMode:'100644',beforeEntryKind:'file',afterEntryKind:'file'})),{path:paths[2],kind:'added'}];
+ const changes=[{kind:'added',path:'intro.rst'},...paths.slice(0,2).map(path=>({path,kind:'modified',beforeMode:'100644',afterMode:'100644',beforeEntryKind:'file',afterEntryKind:'file'})),{path:paths[2],kind:'added'}];
  const sample=await fixture({rows:[],changes,files:{[sha('b')]:{'next.py':code(1)}}});
  const acquisition=require('../code-architecture-context/codeSourceAcquisition');
  const read=jest.spyOn(acquisition,'readGitHubSnapshotFile').mockImplementation(async({ref,path})=>{
@@ -575,7 +576,7 @@ test.each(['ARCHITECTURE_IMPACT_REVIEW_REQUIRED','ARCHITECTURE_GROUNDING_REVIEW_
 });
 
 async function unchangedFixture(){
-  const changes=[{kind:'added',path:'guide.md'},{kind:'modified',path:'notes.txt'},{kind:'added',path:'other.rb'}];
+  const changes=[{kind:'added',path:'guide.rst'},{kind:'modified',path:'notes.txt'},{kind:'added',path:'other.rb'}];
   const rows=syntaxRows('logic.py',code(1));
   const sample=await fixture({files:{},changes,rows});
   const storage=require('../code-architecture-storage/chunkedRecord');

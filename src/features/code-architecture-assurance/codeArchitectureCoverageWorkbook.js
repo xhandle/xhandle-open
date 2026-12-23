@@ -57,7 +57,7 @@ export function architectureCoverageSheets(records = []) {
     for (const file of selection.values()) {
       const input = inputs.get(file.path) || {}, ledger = run.relationshipLedger?.[file.path];
       files.push({
-        'Run Fingerprint': run.fingerprint || '', Path: file.path, Disposition: file.disposition || '',
+        'Run Fingerprint': run.fingerprint || '', Path: file.path, Disposition: file.disposition || '', 'Exclusion Reason': file.reason || '',
         'Byte SHA-256': input.contentDigest || '', 'Text SHA-256': input.textDigest || '',
         Decoding: typeof input.decoding === 'object' ? JSON.stringify(input.decoding) : input.decoding || '',
         'Inventory Version': ledger?.version || '', 'Syntax Inventory Available': ledger?.supported ? 'Yes' : 'No',

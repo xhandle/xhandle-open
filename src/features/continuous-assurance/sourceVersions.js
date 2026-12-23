@@ -313,7 +313,7 @@ export async function completeUnchangedSource(scope,{sequence,baselineSha,target
       if(fresh.sequence!==sequence || active.sequence!==sequence || active.commitSha!==baselineSha ||
         (metadata.assuranceUpdate&&!metadata.assuranceUpdate.synchronized))throw Error('The architecture changed. Check the current baseline again.');
       const report={id:crypto.randomUUID(),files:0,detectedFiles:(plan?.excludedTests || 0)+(plan?.excludedNonProduction || 0),plan,impactedFiles:0,counts:{new:0,modified:0,removed:0,impacted:0,unchangedFiles:0},
-        targetSha,baselineSha,completedAt:new Date().toISOString(),reason:(plan?.excludedTests || plan?.excludedNonProduction)?'Only excluded development or generated files changed.':'No file differences between pinned revisions.'};
+        targetSha,baselineSha,completedAt:new Date().toISOString(),reason:(plan?.excludedTests || plan?.excludedNonProduction)?'Only files outside the architecture scope changed.':'No file differences between pinned revisions.'};
       const target={...fresh.current,metadata:{...metadata,commitSha:targetSha,assuranceBaselineSha:targetSha,
         ...(metadata.sourceType==='github'?{snapshotId:targetSha}:{}),assuranceUpdate:null,automaticAssurance:report}};
       const key=scope+':assurance:automatic-completion:'+report.id;

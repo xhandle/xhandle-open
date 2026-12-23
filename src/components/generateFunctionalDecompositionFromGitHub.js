@@ -1,5 +1,6 @@
+import {isMarkdown,sourceLanguage} from '../features/code-architecture-context/sourceLanguages';
 import { ORGANIZATION_CONTEXT_HEADER } from '../lib/organizationPromptPolicy';
-import {isExcludedArchitecturePath,architectureRows as applicationRows} from '../features/code-architecture-context/architectureSourceScope';
+import {architectureExclusionReason,isExcludedArchitecturePath,architectureRows as applicationRows} from '../features/code-architecture-context/architectureSourceScope';
 import {preserveExplicitAllocations} from '../features/continuous-assurance/scopedArchitectureAllocations';
 import { sharedRepositoryUnderstanding } from '../features/continuous-assurance/sharedRepositoryUnderstanding';
 import { javascriptCallEvidence } from '../features/code-architecture-context/javascriptCallEvidence';
@@ -393,20 +394,10 @@ const LANGUAGE_GROUPS = [
   { label: "Ruby", exts: [".rb"] },
   { label: "PHP", exts: [".php"] },
   { label: "Shell", exts: [".sh", ".bash", ".zsh"] },
-  { label: "Config / Infra", exts: [".yml", ".yaml", ".json", ".toml", ".ini", ".env", ".tf", ".tfvars", ".dockerfile", "Dockerfile"] },
-  { label: "Web Assets", exts: [".html", ".css", ".scss", ".sass", ".vue", ".svelte"] },
-  { label: "Docs", exts: [".md", ".rst"] },
 ];
 
 const SPECIAL_FILENAMES = new Set(["Dockerfile", "Makefile", "CMakeLists.txt", "Jenkinsfile"]);
 const NO_EXTENSION_TOKEN = "(no extension)";
-const DEFAULT_CODE_ARCHITECTURE_SOURCE_EXTENSIONS = new Set([
-  ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".py",
-  ".go", ".java", ".kt", ".kts", ".c", ".cc", ".cp", ".cpp", ".cxx", ".c++",
-  ".h", ".hh", ".hpp", ".hxx", ".h++", ".ipp", ".inl", ".tpp", ".rs", ".rb", ".php",
-  ".sh", ".bash", ".zsh",
-]);
-
 function extOf(path) {
   const base = path.split("/").pop() || path;
   if (SPECIAL_FILENAMES.has(base)) return base;
@@ -482,7 +473,7 @@ function tallyExtensions(files) {
 
 function isDefaultCodeArchitectureSourceSelection(extToken) {
   if (!extToken) return false;
-  return DEFAULT_CODE_ARCHITECTURE_SOURCE_EXTENSIONS.has(String(extToken || "").toLowerCase());
+  return Boolean(sourceLanguage(extToken));
 }
 
 function buildFileTypeGroups(counts) {
@@ -528,7 +519,7 @@ function buildFileTypeGroups(counts) {
 }
 
 export function FileTypeSelectorModal({ open, files, onCancel, onConfirm }) {
-  const counts = React.useMemo(() => tallyExtensions(files || []), [files]);
+  const counts = React.useMemo(() => tallyExtensions(filterSelectableRepoFiles(files)), [files]);
   const groups = React.useMemo(() => buildFileTypeGroups(counts), [counts]);
   const defaultSelected = React.useMemo(
     () =>
@@ -578,7 +569,7 @@ export function FileTypeSelectorModal({ open, files, onCancel, onConfirm }) {
 
         <div className="p-5 space-y-4 overflow-auto max-h-[60vh]">
           <p className="text-sm text-slate-600">
-            xHandle scanned the repo and found these file types. Source-code files are preselected by default; notebooks, docs, config, media, archives, CAD, and other support files are left unchecked unless you choose them.
+            All supported source types are selected. Clear types to narrow the analysis. Markdown, tests, examples, generated output and unsupported files are excluded.
           </p>
           <div className="flex gap-2">
             <button
@@ -657,19 +648,23 @@ export async function listRepoFilesViaGitHub(owner, repo, token, ref, signal, on
   return listGitHubSnapshot(owner, repo, token, revision, signal, onProgress);
 }
 
-export function filterSelectableRepoFiles(allFiles) {
+function repositoryFiles(allFiles) {
   return (allFiles || []).filter((f) => f?.path && (!f.entryKind || f.entryKind === "file") && !isExcludedArchitecturePath(f.path) && !isVendorFunctionalAnalysisPath(f.path));
 }
 
+export function filterSelectableRepoFiles(allFiles) {
+  return repositoryFiles(allFiles).filter(file => sourceLanguage(file.path));
+}
+
 export function findReadmeFile(allFiles = []) {
-  const priority = ["README.md", "README", "README.rst", "README.txt"];
-  const files = (allFiles || []).filter((file) => file?.path && (!file.entryKind || file.entryKind === "file"));
+  const priority = ["README", "README.rst", "README.txt"];
+  const files = repositoryFiles(allFiles);
   for (const name of priority) {
     const exact = files.find((file) => file.path === name);
     if (exact) return exact;
   }
   return files
-    .filter((file) => /^readme(\.|$)/i.test(file.path.split("/").pop() || ""))
+    .filter((file) => /^readme(?:\.(?:rst|txt))?$/i.test(file.path.split("/").pop() || ""))
     .sort((a, b) => a.path.split("/").length - b.path.split("/").length || a.path.localeCompare(b.path))[0] || null;
 }
 
@@ -686,7 +681,8 @@ function humanizePathSegment(value, fallback = "Application") {
 }
 
 export function buildRepoStructureSummary(allFiles = []) {
-  const candidates = filterSelectableRepoFiles(allFiles);
+  const candidates = repositoryFiles(allFiles).filter(({path})=>sourceLanguage(path) ||
+    /(?:^|\/)(?:package\.json|pyproject\.toml|go\.mod|Cargo\.toml|pom\.xml|CMakeLists\.txt|Dockerfile|compose\.ya?ml|docker-compose\.ya?ml|README(?:\.rst|\.txt)?)$/i.test(path));
   const tree = new Map();
   const rootFiles = [];
 
@@ -2197,6 +2193,7 @@ export function loadGitHubAnalysisContextFromStorage() {
     const parsed = JSON.parse(localStorage.getItem(GITHUB_ANALYSIS_CONTEXT_FILES_KEY) || "[]");
     files = Array.isArray(parsed)
       ? parsed
+          .filter(file=>!isMarkdown(file?.name))
           .map((file) => ({
             name: String(file?.name || "context.txt").slice(0, 160),
             content: String(file?.content || "").slice(0, MAX_CONTEXT_SOURCE_CHARS),
@@ -2216,6 +2213,7 @@ function formatUserAnalysisContext(context = {}) {
   const text = String(context.text || "").trim();
   if (text) parts.push(`User-provided context:\n${text.slice(0, 18000)}`);
   (context.files || []).forEach((file, index) => {
+    if(isMarkdown(file?.name))return;
     const name = String(file?.name || `context-${index + 1}.txt`).trim();
     const content = String(file?.content || "").trim();
     if (content) parts.push(`Uploaded context file: ${name}\n${content.slice(0, 18000)}`);
@@ -2245,7 +2243,7 @@ async function deriveSystemUnderstanding({ repoContext, userContext, bearer, met
   throwIfAborted(signal);
   const hasReadme = !!String(repoContext?.readmeText || "").trim();
   const userContextText = formatUserAnalysisContext(userContext);
-  if (!hasReadme && !userContextText) return "";
+  if (!hasReadme && !userContextText) return repoContext?.folderSummary || "";
 
   const prompt = `
 You are preparing concise repository context for a code-based functional decomposition.
@@ -3151,11 +3149,17 @@ export const generateFunctionalDecompositionFromGitHub = async (
       currentFile: "",
       message: `Found ${allFiles.length} repository files; filtering selectable source files...`,
     });
+    if (resume && (isMarkdown(resume.repoContext?.readmePath) || resume.analysisContext?.files?.some(file=>isMarkdown(file.name)))) {
+      throw Error('This checkpoint used Markdown context. Start a new analysis to exclude Markdown.');
+    }
     const repoContext = resume?.repoContext || await fetchRepositoryContext({ owner, repo: local ? source.folderName : repo, token, ref, allFiles, sourceProvider, signal:opts.signal, onProgress:opts.onProgress });
-    const userAnalysisContext = resume?.analysisContext || opts?.analysisContext || (local ? { text: "", files: [] } : loadGitHubAnalysisContextFromStorage());
+    const suppliedContext = resume?.analysisContext || opts?.analysisContext || (local ? { text: "", files: [] } : loadGitHubAnalysisContextFromStorage());
 
-    // Exclude heavy/vendor dirs; allow all extensions for modal selection
-    const candidates = filterSelectableRepoFiles(allFiles);
+    const userAnalysisContext = {...suppliedContext, files:(suppliedContext.files || []).filter(file=>!isMarkdown(file.name))};
+    const semantic = semanticGenerationEnabled(opts, filterFiles);
+    const eligible = repositoryFiles(allFiles);
+    // Scoped legacy assessments can inspect explicitly requested configuration.
+    const candidates = !semantic && opts.preselectedPaths?.length ? eligible : eligible.filter(file=>sourceLanguage(file.path));
 
     // Determine which files to include
     let selectedFiles;
@@ -3174,10 +3178,7 @@ export const generateFunctionalDecompositionFromGitHub = async (
       selectedFileTypes = [...chosen];
       selectedFiles = candidates.filter((f) => chosen.has(extOf(f.path)));
     } else {
-      // Back-compat fallback: include common code files when no modal is provided
-      selectedFiles = candidates.filter((f) =>
-        /\.(mjs|cjs|js|jsx|ts|tsx|py|c|cc|cp|cpp|cxx|c\+\+|h|hh|hpp|hxx|h\+\+|ipp|inl|tpp)$/i.test(f.path)
-      );
+      selectedFiles = candidates;
     }
 
     // Back-compat direct path filtering (old callers)
@@ -3185,8 +3186,10 @@ export const generateFunctionalDecompositionFromGitHub = async (
       ? selectedFiles.filter((f) => filterFiles.includes(f.path))
       : selectedFiles;
 
-    if (!finalList.length) throw new Error("No matching files after filters. Test files are excluded from code-based architecture.");
-    const sourceFileTypes = [...new Set([...(selectedFileTypes || finalList.map(file => architectureFileType(file.path))), ...(append ? base.run?.sourceFileTypes || (base.run?.inputManifest || []).map(file => architectureFileType(file.path)) : [])])].sort();
+    if (!finalList.length) throw new Error("No supported architecture source files matched this selection. Test files are excluded, along with Markdown, examples and generated output.");
+    const previousTypes = append ? base.run?.sourceFileTypes || (base.run?.inputManifest || []).map(file=>architectureFileType(file.path)) : [];
+    const sourceFileTypes = [...new Set([...(selectedFileTypes || finalList.map(file=>architectureFileType(file.path))), ...previousTypes]
+      .filter(type=>!isMarkdown(type) && ((!semantic && opts.preselectedPaths?.length) || sourceLanguage(type))))].sort();
     if (append) {
       const planned = planArchitectureAppend(base, finalList, outputStorageKey, repoConfig);
       await verifyArchitectureAppendSource(base, planned.previousPaths, {
@@ -3232,8 +3235,6 @@ export const generateFunctionalDecompositionFromGitHub = async (
     });
 
     const bearer = getLocalAccessToken();
-    // Resolve the engine once, before any checkpoint or cached work is reused.
-    const semantic = semanticGenerationEnabled(opts, filterFiles);
     const engine = semantic ? await import('../features/semantic-experiment/production') : null;
     const profile = engine?.profileExperiment('project',opts.projectId);
     const engineIdentity = semantic ? {generation:'indexed-semantic-v1',profileRevision:profile.revision} : {};
@@ -3261,7 +3262,7 @@ export const generateFunctionalDecompositionFromGitHub = async (
     }, { concurrency: 4, signal: opts.signal });
     // Read only matching text-protobuf metadata for referenced channel fields.
     // Keep these citations separate from the user-selected source manifest.
-    const configs = semantic ? await mapAnalysisWork(engine.supportingConfigs(units,candidates),async (file,index,signal)=>{
+    const configs = semantic ? await mapAnalysisWork(engine.supportingConfigs(units,eligible),async (file,index,signal)=>{
       const read=await readSourceFile(file,signal);
       if(!read.ok || typeof read.content!=='string')throw Error('Cannot verify channel configuration '+file.path);
       return engine.inspectUnit(file.path,read.content,read.textDigest||await digestText(read.content));
@@ -3794,7 +3795,19 @@ Rules:
     const selectedPaths = new Set([...validFiles.map(file => file.path), ...(append ? analyzedArchitecturePaths(base) : [])]);
     const requestedPaths = new Set(finalList.map(file => file.path));
     const selectablePaths = new Set(candidates.map(file => file.path));
-    const selectionManifest = inventory.map(file => ({ path: file.path, entryKind: file.entryKind || "file", size: file.size, disposition: selectedPaths.has(file.path) ? "analyzed" : requestedPaths.has(file.path) ? "skipped-limit" : selectablePaths.has(file.path) ? "not-selected" : "excluded-by-policy-or-entry-kind" })).sort((a,b)=>compareSourcePaths(a.path,b.path));
+    const supportingPaths = new Set(configs.map(file=>file.path));
+    if(repoContext.readmePath)supportingPaths.add(repoContext.readmePath);
+    const selectionManifest = inventory.map(file => {
+      const {path,size,entryKind='file'}=file;
+      const disposition = selectedPaths.has(path) ? 'analyzed' : requestedPaths.has(path) ? 'skipped-limit'
+        : supportingPaths.has(path) ? 'supporting-context' : selectablePaths.has(path) ? 'not-selected'
+        : 'excluded-by-policy-or-entry-kind';
+      const reason = disposition==='excluded-by-policy-or-entry-kind'
+        ? architectureExclusionReason(path) || (entryKind!=='file' ? 'non-file-entry'
+          : isVendorFunctionalAnalysisPath(path) ? 'vendor-or-build-output' : 'unsupported-source-type')
+        : null;
+      return {path,entryKind,size,disposition,...(reason && {reason})};
+    }).sort((a,b)=>compareSourcePaths(a.path,b.path));
     const coverage = { ...summarizeCodeAnalysisCoverage(publishedLedger, publishedManifest), ...(combined.legacyCoverageUnknown ? { legacyCoverageUnknown: true } : {}) };
     const runRecord = { ...engineIdentity, historySessionId:historyObserver?.id, historyStartedAt:historyObserver?.startedAt, coverage, version: 1, analysisVersion: ANALYSIS_VERSION, recoveryPolicy: FUNCTIONAL_RECOVERY_POLICY, generationSettings: runGuard.settings, publishedAt: new Date().toISOString(), sourceFileTypes, selectionManifest, adapterExclusions: sourceProvider?.skipped || [], fingerprint: publicationFingerprint, comparisonFingerprint, inputManifest: publishedManifest, relationshipLedger: publishedLedger,
       integration: integrationResult ? { ...integrationResult.coverage,

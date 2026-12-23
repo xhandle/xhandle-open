@@ -1,3 +1,4 @@
+import {isMarkdown,sourceExtensions} from './features/code-architecture-context/sourceLanguages';
 import {prepareFirstFindings} from './features/code-architecture-hazard-analysis/hazardFirstPage';
 import CodeArchitectureHazardPanel from './features/code-architecture-hazard-analysis/ScopeAwareHazardPanel';
 import useSavedScopeHazards from './features/code-architecture-hazard-analysis/useSavedScopeHazards';
@@ -4082,6 +4083,7 @@ const [isCodeArchitectureRepoVerifying, setIsCodeArchitectureRepoVerifying] = us
 const [isCodeArchitectureRepoAnalyzing, setIsCodeArchitectureRepoAnalyzing] = useState(false);
 const [isCodeArchitectureContextGenerating, setIsCodeArchitectureContextGenerating] = useState(false);
 const [codeArchitectureRepoFilesForModal, setCodeArchitectureRepoFilesForModal] = useState([]);
+const [advancedFileSelection,setAdvancedFileSelection]=useState(false);
 const [codeArchitectureFileSelectorOpen, setCodeArchitectureFileSelectorOpen] = useState(false);
 const codeArchitectureFileSelectorResolver = useRef(null);
 const [codeArchitectureAnalysisModeSelection, setCodeArchitectureAnalysisModeSelection] = useState(null);
@@ -4475,6 +4477,7 @@ function openCodeArchitectureRepoConfig(projectId = activeCodeArchitectureProjec
   const repoConfig = repoId
     ? (project?.repos || []).find((entry) => entry.id === repoId)
     : null;
+  setAdvancedFileSelection(false);
   setCodeArchitectureRepoConfigProjectId(projectId);
   setCodeArchitectureRepoConfigRepoId(repoConfig?.id || null);
   setCodeArchitectureRepoDraft({
@@ -4486,7 +4489,7 @@ function openCodeArchitectureRepoConfig(projectId = activeCodeArchitectureProjec
     repo: repoConfig?.repo || "",
     token: repoConfig?.token || "",
     analysisContextText: repoConfig?.analysisContext?.text || "",
-    analysisContextFiles: repoConfig?.analysisContext?.files || [],
+    analysisContextFiles: (repoConfig?.analysisContext?.files || []).filter(file=>!isMarkdown(file.name)),
   });
   setCodeArchitectureRepoConfigMessage("");
   setShowCodeArchitectureRepoConfig(true);
@@ -4602,7 +4605,7 @@ async function generateCodeArchitectureRepoContext() {
   }
 
   setIsCodeArchitectureContextGenerating(true);
-  setCodeArchitectureRepoConfigMessage("Reading repository README and structure...");
+  setCodeArchitectureRepoConfigMessage("Reading repository structure and supported context...");
   repoSourceRequestRef.current?.abort();
   const controller = new AbortController();
   repoSourceRequestRef.current = controller;
@@ -4610,9 +4613,7 @@ async function generateCodeArchitectureRepoContext() {
   try {
     const branch = await getDefaultBranch(owner, repo, token || undefined, controller.signal, onProgress);
     const revision = await getCommitShaForRef(owner, repo, token || undefined, branch, controller.signal, onProgress);
-    const repoFiles = filterSelectableRepoFiles(
-      await listRepoFilesViaGitHub(owner, repo, token || undefined, revision, controller.signal, onProgress),
-    );
+    const repoFiles = await listRepoFilesViaGitHub(owner, repo, token || undefined, revision, controller.signal, onProgress);
     if (!repoFiles.length) throw new Error("No readable repository files were found.");
     if (!current()) return;
     setCodeArchitectureRepoFilesForModal(repoFiles);
@@ -4681,7 +4682,12 @@ async function saveCodeArchitectureRepoConfig({ analyze = false } = {}) {
     if (!verified?.repoConfig || !current()) return;
     let selectedExtensions = verified.repoConfig.selectedExtensions || [];
     if (analyze) {
-      selectedExtensions = await awaitCodeArchitectureFileTypes(verified.repoFiles);
+      const supported = filterSelectableRepoFiles(verified.repoFiles);
+      if (!supported.length) {
+        setCodeArchitectureRepoConfigMessage("No supported source files found. Markdown, tests, examples and generated output are excluded.");
+        return;
+      }
+      selectedExtensions = advancedFileSelection ? await awaitCodeArchitectureFileTypes(supported) : sourceExtensions(supported);
       if (!current()) return;
       if (!selectedExtensions?.length) {
         setCodeArchitectureRepoConfigMessage("Analysis cancelled. No file types selected.");
@@ -22684,7 +22690,7 @@ const updateRiskInProject = async (projectId, predicate) => {
                     </button>
                   </div>
                   <textarea className="min-h-24 w-full border rounded px-3 py-2 text-sm" value={codeArchitectureRepoDraft.analysisContextText} onChange={(e) => setCodeArchitectureRepoDraft((draft) => ({ ...draft, analysisContextText: e.target.value }))} placeholder="Optional context about the product, repo boundaries, terminology, or safety focus." />
-                  <p className="mt-1 text-xs text-slate-500">Uses the repository README and file structure. The generated text remains editable and is not saved until you verify or analyze.</p>
+                  <p className="mt-1 text-xs text-slate-500">Uses repository structure and available non-Markdown README text. The generated text remains editable and is not saved until you verify or analyze.</p>
                 </div>
                 <div>
                   <label className="block text-sm font-medium mb-1">Context files</label>
@@ -22693,7 +22699,8 @@ const updateRiskInProject = async (projectId, predicate) => {
                     multiple
                     className="w-full rounded border px-3 py-2 text-sm"
                     onChange={async (event) => {
-                      const files = Array.from(event.target.files || []);
+                      const files = Array.from(event.target.files || []).filter(file=>!isMarkdown(file.name));
+                      if(files.length !== event.target.files.length)setCodeArchitectureRepoConfigMessage("Markdown context files were excluded.");
                       const loaded = await Promise.all(files.map((file) => new Promise((resolve) => {
                         const reader = new FileReader();
                         reader.onload = () => resolve({
@@ -22714,6 +22721,17 @@ const updateRiskInProject = async (projectId, predicate) => {
                       {codeArchitectureRepoDraft.analysisContextFiles.length} context file{codeArchitectureRepoDraft.analysisContextFiles.length === 1 ? "" : "s"} attached.
                     </div>
                   )}
+                </div>
+                <div className="rounded-lg border px-3 py-2 text-sm">
+                  <label className="flex items-center gap-2 font-medium">
+                    <input type="checkbox" checked={advancedFileSelection}
+                      disabled={isCodeArchitectureRepoAnalyzing || isCodeArchitectureRepoVerifying}
+                      onChange={event=>setAdvancedFileSelection(event.target.checked)}/>
+                    Advanced file selection
+                  </label>
+                  <p className="mt-1 text-xs text-slate-500">{advancedFileSelection
+                    ? 'Choose supported source types when you click Analyze.'
+                    : 'Analyze automatically selects supported source files. Markdown, tests, examples and generated output are excluded.'}</p>
                 </div>
                 {codeArchitectureRepoConfigMessage && (
                   <div className="rounded-md border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-700">{codeArchitectureRepoConfigMessage}</div>

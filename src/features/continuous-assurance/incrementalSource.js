@@ -1,3 +1,4 @@
+import {isMarkdown} from '../code-architecture-context/sourceLanguages';
 import {relationshipIndex,reviewDescriptors} from './repositoryReviewPlan';
 import {functionIncrementalPlan} from './functionIncrementalPlan';
 import {isExcludedArchitecturePath,isExcludedArchitectureRelationship} from '../code-architecture-context/architectureSourceScope';
@@ -91,15 +92,15 @@ export async function scopedProviderContext({scope,repo,change,signal,baseRows,e
       if(metadata?.assuranceUpdate?.file===(change.previousPath || change.path))approvedAssessment=metadata.assuranceUpdate.impactAssessment;
     }
   } finally { db.close(); }
-  const context=repo.analysisContext || {text:'',files:[]};
+  const context={text:'',...repo.analysisContext,files:(repo.analysisContext?.files||[]).filter(file=>!isMarkdown(file.name))};
   const analysisContext={...context,text:[context.text,neighbors.size && 'Saved boundary relationships (verify against the pinned source):',
     ...neighbors].filter(Boolean).join('\n')};
   return {analysisContext,explicitAllocations:[...explicitAllocations],approvedAssessment,ownedRows};
 }
 
 export async function analyzeWithProvider({scope,repo,change,observation,signal,onProgress,baseRows,preparedContext,endpoints,relationships,readFile=readGitHubSnapshotFile}) {
-  if(isExcludedArchitecturePath(change.path))throw Error('Development-only and generated files are excluded from code-based architecture.');
-  const context=repo.analysisContext || {text:'',files:[]};
+  if(isExcludedArchitecturePath(change.path))throw Error('This file is excluded from code-based architecture.');
+  const context={text:'',...repo.analysisContext,files:(repo.analysisContext?.files||[]).filter(file=>!isMarkdown(file.name))};
   const {analysisContext,explicitAllocations,approvedAssessment,ownedRows}=preparedContext || await scopedProviderContext({scope,repo,change,signal,baseRows,endpoints,relationships});
   let functionScope=null;
   const existingContextKey=await digestText(JSON.stringify({analysisContext,explicitAllocations,approvedAssessment}));
