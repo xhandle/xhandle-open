@@ -17,3 +17,35 @@ export function scenarioOutputSchema(governed) {
   links.items={type:'array',items:{anyOf:[{type:'integer'},{type:'string'}]}};
   return schema;
 }
+
+const object=properties=>({type:'object',properties,required:Object.keys(properties),additionalProperties:false});
+const list=items=>({type:'array',items,minItems:1});
+const text={type:'string',minLength:1};
+const index={type:'integer'};
+
+export function planningSchema(allowed) {
+  return object({
+    groups:list(object({controller:text,process:text,outcome:text,state:text,feedback:text,limitation:text,
+      sampleIds:list({type:'integer',enum:[...allowed]})})),
+    losses:list(text),
+    hazards:list(object({state:text,oneBasedLossIndex:index,constraint:text})),
+    links:{type:'array',items:object({fromGroup:index,toGroup:index,
+      type:{type:'string',enum:['input','decision','execution','feedback']},hypothesis:text})},
+  });
+}
+
+// Convert only exact, named records. validatePlan still checks every reference
+// against the current evidence and catalog before the plan can be saved.
+export function planningTuples(data,schema) {
+  const exact=(row,rule)=>{
+    if (!row || typeof row!=='object' || Array.isArray(row) || Object.keys(row).length!==rule.required.length ||
+        !rule.required.every(key=>Object.hasOwn(row,key))) throw Error('Invalid STPA planning fields');
+    return rule.required.map(key=>row[key]);
+  };
+  exact(data,schema);
+  const rows=key=>{
+    if (!Array.isArray(data[key])) throw Error('Invalid STPA planning collection');
+    return data[key].map(row=>exact(row,schema.properties[key].items));
+  };
+  return {groups:rows('groups'),losses:data.losses,hazards:rows('hazards'),links:rows('links')};
+}

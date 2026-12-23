@@ -2129,7 +2129,7 @@ test('an exhausted split tree with no usable replies can restart at the full sco
   expect(audit.selection.subpart).toBeUndefined();
 });
 
-test('Opus constrains full assessments without imposing a scenario on planning or endpoint repair',async()=>{
+test('Opus constrains planning and assessment separately and leaves endpoint repair independent',async()=>{
   const settings={'xhandle.aiProvider.active':'anthropic','xhandle.aiProviderModel.anthropic':'claude-opus-5'};
   const previous=Object.keys(settings).map(k=>[k,localStorage.getItem(k)]);
   try {
@@ -2137,12 +2137,17 @@ test('Opus constrains full assessments without imposing a scenario on planning o
     const input=automaticInput('synthetic-structured');
     const draft=compactDraft();
     draft.links[0][0]=9;
-    fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify(candidatePlan()))
+    fetchLLMResponse.mockReset().mockResolvedValueOnce(JSON.stringify({
+      groups:[{controller:'Writer',process:'Display',outcome:'Publish',state:'Age',feedback:'Acknowledgement',limitation:'Binding unknown',sampleIds:[2]}],
+      losses:['Missing report'],hazards:[{state:'No reading',oneBasedLossIndex:1,constraint:'Report status'}],links:[],
+    }))
       .mockResolvedValueOnce(JSON.stringify(draft)).mockResolvedValueOnce('{"positions":[2]}')
       .mockResolvedValue(JSON.stringify(compactDraft()));
     await run(input);
     const [plan,full,repair]=fetchLLMResponse.mock.calls.map(call=>call[4].scenarioSchema);
-    expect(plan).toBeUndefined();
+    expect(plan.properties.groups.items.properties.sampleIds.items.enum).toContain(2);
+    expect(fetchLLMResponse.mock.calls[0][0]).toContain('specified named fields');
+    expect(plan.properties.scenario).toBeUndefined();
     expect(repair).toBeUndefined();
     expect(full.properties.scenario.additionalProperties).toBe(false);
     expect(full.properties.scenario.required).toEqual(['title','context','boundary']);
@@ -2153,4 +2158,20 @@ test('Opus constrains full assessments without imposing a scenario on planning o
   } finally {
     for(const [k,v] of previous) if(v===null) localStorage.removeItem(k); else localStorage.setItem(k,v);
   }
+});
+
+test('named planner preserves all references and rejects invented evidence or fields',()=>{
+  const {planningSchema,planningTuples}=require('./scenarioStpaFormat');
+  const {validatePlan}=require('./semanticStpa');
+  const allowed=new Set([2,4]),schema=planningSchema(allowed);
+  const group={controller:'Sender',process:'Reader',outcome:'Publish',state:'Age',feedback:'Ack',limitation:'Unknown',sampleIds:[4]};
+  const plan={groups:[group,{...group,controller:'Reader',sampleIds:[2]}],losses:['L'],
+    hazards:[{state:'Late',oneBasedLossIndex:1,constraint:'Report'}],
+    links:[{fromGroup:2,toGroup:1,type:'feedback',hypothesis:'Delayed acknowledgement'}]};
+  const read=()=>validatePlan(planningTuples(plan,schema),allowed);
+  expect(read().links).toEqual([[2,1,'feedback','Delayed acknowledgement']]);
+  group.sampleIds=[3];
+  expect(read).toThrow('group evidence');
+  group.extra='Unexpected';
+  expect(read).toThrow('planning fields');
 });

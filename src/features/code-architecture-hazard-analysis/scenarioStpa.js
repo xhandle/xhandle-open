@@ -1,5 +1,5 @@
 import {createHazardAutomaticRecovery} from './hazardAutomaticRecovery';
-import {scenarioOutputSchema} from './scenarioStpaFormat';
+import {scenarioOutputSchema,planningSchema,planningTuples} from './scenarioStpaFormat';
 import {scenarioPages} from './scenarioStpaPages';
 import {initialSubdivisions,scenarioPartitions,scenarioRowLimit,shiftLaterEntries} from './scenarioStpaPartitions';
 import {scenarioPressureGate,desktopStpaCapacity} from './scenarioStpaPressure';
@@ -84,7 +84,7 @@ async function request(prompt, maxTokens, signal, progress, version, metrics, ca
   const model = getStoredAIProviderModelPreference(provider, {includeDefault:true}) || provider;
   let scenarioSchema;
   if (format && ['anthropic','claude'].includes(provider) && /^claude-opus-5(?:[.-]|$)/.test(model)) {
-    const schema=scenarioOutputSchema(format.governed);
+    const schema=format.schema || scenarioOutputSchema(format.governed);
     if (hazardPromptBytes(prompt)+hazardPromptBytes(JSON.stringify(schema))<=hazardRequestInputBudget(maxTokens)) {
       scenarioSchema=schema;
     }
@@ -551,9 +551,29 @@ async function analyze(options,openResume) {
           stats.promptBytes=hazardPromptBytes(plan.prompt);
           stats.retryPromptHash=sha256().update(plan.prompt).digest('hex');
         }
-        let raw;
+        let raw,format;
+        let body=plan.prompt;
+        const room=hazardRequestInputBudget(maxTokens);
+        if (version===6 && ['anthropic','claude'].includes(stats.provider) &&
+            /^claude-opus-5(?:[.-]|$)/.test(stats.model) && plan.allowed.size<=512) {
+          const schema=planningSchema(plan.allowed);
+          const named=body.replace(/Return only minified JSON with nonempty arrays: [^\n]+/,
+            'Return minified JSON using the specified named fields. Every group needs six nonempty descriptions and at least one sampleIds entry copied from the first column of samples. Loss and group positions start at 1. Link only distinct groups. Use an empty links array when unsupported.');
+          if (hazardPromptBytes(named)+hazardPromptBytes(JSON.stringify(schema))<=room) {
+            body=named;
+            format={schema};
+          }
+        }
+        if (attempt) {
+          const reminder='Rebuild the plan. Use only listed sample IDs as integers, never row positions. Check group descriptions, loss references and distinct link endpoints.\n';
+          if (hazardPromptBytes(reminder+body)+hazardPromptBytes(JSON.stringify(format?.schema || {}))<=room) body=reminder+body;
+        }
+        if (body!==plan.prompt) {
+          stats.promptBytes=hazardPromptBytes(body);
+          stats.requestHash=sha256().update(body).digest('hex');
+        }
         try {
-          raw=await withTransportRecovery(()=>request(plan.prompt,maxTokens,signal,progress,version,stats),stats,progress);
+          raw=await withTransportRecovery(()=>request(body,maxTokens,signal,progress,version,stats,undefined,format),stats,progress);
         } catch (error) {
           guard(signal);
           if (error.name!=='TruncatedResponseError' || plan.allowed.size<2 || !automatic) throw error;
@@ -571,7 +591,8 @@ async function analyze(options,openResume) {
         stats.responseCharacters=raw.length;
         stats.responseHash=sha256().update(raw).digest('hex');
         try {
-          catalog=validatePlan(readJson(raw),plan.allowed);
+          const parsed=readJson(raw);
+          catalog=validatePlan(format ? planningTuples(parsed,format.schema) : parsed,plan.allowed);
           if (hazardPromptBytes('candidatePlan='+JSON.stringify(catalog)+'\n')>reserve) throw Error('Semantic STPA plan exceeds the reserved input budget.');
           break;
         } catch(error) {
