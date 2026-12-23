@@ -854,7 +854,7 @@ const BidirectionalNode = React.memo(({ id, data, selected }) => {
         height: data.customSize?.height,
         minHeight: data.boundaryEndpoint ? 0 : THEME.node.h,
         padding: data.boundaryEndpoint ? 0 : THEME.node.pad,
-        border: data.boundaryEndpoint ? 'none' : data.safetyIssue ? safetyBorder : border,
+        border: data.boundaryEndpoint ? 'none' : data.safetyIssue ? safetyBorder(data.safetyLevel) : border,
         borderRadius: THEME.radius,
         backgroundColor: data.boundaryEndpoint ? 'transparent' : "var(--card)",
         backgroundImage: data.boundaryEndpoint ? 'none' : `linear-gradient(${tint}, ${tint})`,
@@ -864,7 +864,7 @@ const BidirectionalNode = React.memo(({ id, data, selected }) => {
         position: 'relative',
         transition: 'box-shadow 150ms ease, border-color 150ms ease, transform 120ms ease',
       }}
-      title={data.safetyIssue ? 'Linked to a safety issue' : undefined}
+      title={data.safetyIssue ? 'Linked issue · '+data.safetyLevel : undefined}
       className={data.boundaryEndpoint ? "x-boundary-endpoint" : "x-node"}
       onMouseEnter={() => setPortsActive(true)}
       onMouseLeave={() => setPortsActive(false)}
@@ -2443,7 +2443,7 @@ const DiagramBody = forwardRef(function DiagramBody(
   const safetyLabels=useMemo(()=>projectSafetyLabels(hazardSummary,hazardRowSourceIndexes,riskRegister),
     [hazardSummary,hazardRowSourceIndexes,riskRegister]);
   const renderNodes = useMemo(() => markSafetyNodes(withCsuVisibleHandles(viewNodes, viewEdges,
-    largeFunctionalCanvas),(_,label)=>safetyLabels.has(label),safetyNodeIds), [viewNodes, viewEdges, largeFunctionalCanvas,safetyLabels,safetyNodeIds]);
+    largeFunctionalCanvas),(_,label)=>safetyLabels.get(label),safetyNodeIds), [viewNodes, viewEdges, largeFunctionalCanvas,safetyLabels,safetyNodeIds]);
 
   const diagramHostRef = useRef(null);
   const viewportIdleTimer = useRef(null);

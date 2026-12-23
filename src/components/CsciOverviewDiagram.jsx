@@ -72,7 +72,7 @@ export default function CsciOverviewDiagram({groups, allGroups = groups, interfa
       {' Select a CSCI to see its functions.'}
       {safety.loading ? <span role="status"> Loading safety links…</span>
         : safety.error ? <span role="status"> Safety links could not be loaded.</span>
-        : safety.ids.size>0 && ' Red borders indicate linked safety issues.'}
+        : safety.ids.size>0 && ' Red · Safety Critical   Orange · Safety Related   Yellow · Mission/Reliability'}
     </span>}
     <div className="csci-overview-graph" aria-label="CSCI interface diagram">
       <ProjectDiagram key={JSON.stringify([...model.visible])}

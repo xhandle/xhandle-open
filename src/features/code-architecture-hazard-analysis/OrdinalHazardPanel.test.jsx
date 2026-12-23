@@ -77,7 +77,7 @@ test('diagram safety scan includes later result pages and returns only traced no
   Array.from({length:count},(_,i)=>({cells:{'Trace ID':'relationship','Safety Classification':start+i===299?'Safety — Related':'Mission/Reliability'}})))};
  openBoundedHazardStore.mockResolvedValue(store);
  const targets=[{traces:['relationship'],ref:'12',ends:[{id:'target',label:'receiver'}]}];
- expect(await request(ordinalRunDescriptor(data),{operation:'diagramSafety',targets})).toEqual(['target']);
+ expect(await request(ordinalRunDescriptor(data),{operation:'diagramSafety',targets})).toEqual([['target','Safety Related']]);
  expect(store.readPage.mock.calls.map(call=>call[2])).toEqual([1,256,44]);
  expect(store.close).toHaveBeenCalledTimes(1);
 });

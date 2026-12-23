@@ -1,7 +1,19 @@
-import {classifyAssociatedHazard} from './associatedHazardClassification';
+import {diagramClassification} from './associatedHazardClassification';
 import {functionalCatalogKey,functionalCatalogTraceId} from '../features/code-architecture-context/functionalModel';
 
-export const safetyBorder='3px solid #ef4444';
+const priority=['Mission/Reliability','Safety Related','Safety','Safety Critical'];
+export function safetyBorder(level){
+  const color=level==='Mission/Reliability'?'#facc15':level==='Safety Related'?'#f97316':'#ef4444';
+  return '3px solid '+color;
+}
+function record(map,id,level){
+  if(priority.indexOf(level)<=priority.indexOf(map.get(id)))return false;
+  map.set(id,level);
+  return true;
+}
+function levelFor(ids,id){
+  return ids instanceof Map?ids.get(id):ids?.has(id)&&'Safety';
+}
 const normalized=value=>String(value??'').trim().replace(/\s+/g,' ').toLowerCase();
 const from=/^(function\s*\(from\)|from function|source function|controller|function)$/;
 const to=/^(function\s*\(to\)|to function|target function|controlled process)$/;
@@ -18,13 +30,14 @@ export function issueIndexes(register){
 }
 
 export function projectSafetyLabels(summary,sourceIndexes,register){
-  const labels=new Set(),issues=issueIndexes(register);
+  const labels=new Map(),issues=issueIndexes(register);
   if(!issues.size || !summary?.length)return labels;
   const headers=summary[0],columns=headers.map((h,i)=>functionColumn(h)?i:-1).filter(i=>i>=0);
   for(let i=1;i<summary.length;i++){
     const cells=summary[i];
-    if(!issues.has(Number(sourceIndexes?.[i-1]??(i-1))+1) || !Array.isArray(cells) || classifyAssociatedHazard(headers,cells)!=='Safety')continue;
-    for(const column of columns)if(normalized(cells[column]))labels.add(normalized(cells[column]));
+    if(!issues.has(Number(sourceIndexes?.[i-1]??(i-1))+1) || !Array.isArray(cells))continue;
+    const level=diagramClassification(headers,cells);
+    for(const column of columns)if(normalized(cells[column]))record(labels,normalized(cells[column]),level);
   }
   return labels;
 }
@@ -48,7 +61,7 @@ export function diagramTargets(rows,sourceId,groupId){
 }
 
 export function safetyCollector(targets){
-  const traces=new Map(),refs=new Map(),names=new Map(),elements=new Map(),matched=new Set();
+  const traces=new Map(),refs=new Map(),names=new Map(),elements=new Map(),matched=new Map();
   const add=(map,key,id)=>{
     if(!key)return;
     if(!map.has(key))map.set(key,new Set());
@@ -64,7 +77,7 @@ export function safetyCollector(targets){
     add(elements,end.id,result);
     add(names,end.label,result);
   }
-  const mark=(map,key)=>map.get(key)?.forEach(id=>matched.add(id));
+
   function consume(headers){
     const fields=headers.map(normalized);
     const getter=name=>fields.indexOf(name);
@@ -72,7 +85,10 @@ export function safetyCollector(targets){
     const ref=getter('architecture row ref'),element=getter('architecture element id'),symbols=getter('source symbols');
     const endpoints=fields.map((h,i)=>functionColumn(h)?i:-1).filter(i=>i>=0);
     return cells=>{
-      if(!Array.isArray(cells)||classifyAssociatedHazard(fields,cells)!=='Safety')return;
+      if(!Array.isArray(cells))return;
+      const level=diagramClassification(fields,cells);
+      if(!priority.includes(level))return;
+      const mark=(map,key)=>map.get(key)?.forEach(id=>record(matched,id,level));
       const direct=String(cells[trace]||'').trim(),cited=String(cells[sources]||'').trim();
       if(direct)mark(traces,direct);
       if(cited)for(const id of cited.split(/;\s*/))mark(traces,id.trim());
@@ -91,17 +107,16 @@ export function safetyCollector(targets){
 }
 
 // Compact views omit function nodes, so follow the original layout tree.
-// Stop at an already marked ancestor, including cycles in saved layouts.
+// Stop at an equal or higher priority ancestor, including cycles in saved layouts.
 export function safetyAncestors(nodes,visibility,ids){
-  const groups=new Set();
+  const groups=new Map();
   if(!ids.size)return groups;
   const byId=new Map(nodes.map(node=>[node.id,node]));
-  for(const id of ids){
+  for(const id of ids.keys()){
     const node=byId.get(id);
     if(node?.type!=='bidirectional' || node.data?.boundaryEndpoint || !visibility.get(id))continue;
     let parent=byId.get(node.parentNode);
-    while(parent?.type==='groupBox' && !groups.has(parent.id)){
-      groups.add(parent.id);
+    while(parent?.type==='groupBox' && record(groups,parent.id,levelFor(ids,id))){
       parent=byId.get(parent.parentNode);
     }
   }
@@ -110,8 +125,8 @@ export function safetyAncestors(nodes,visibility,ids){
 
 export function markSafetyNodes(nodes,matches,groups){
   return nodes.map(node=>{
-    const linked=node.type==='groupBox' ? groups?.has(node.id) :
+    const linked=node.type==='groupBox' ? levelFor(groups,node.id) :
       node.type==='bidirectional' && !node.data?.boundaryEndpoint && matches(node,normalized(node.data?.label));
-    return linked ? {...node,data:{...node.data,safetyIssue:true}} : node;
+    return linked ? {...node,data:{...node.data,safetyIssue:true,safetyLevel:linked===true?'Safety':linked}} : node;
   });
 }

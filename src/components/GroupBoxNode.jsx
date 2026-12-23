@@ -59,11 +59,11 @@ export default function GroupBoxNode({ data, handles }) {
     : systemElementStyle?.background || 'rgba(122,55,255,0.10)';
   return (
     <div
-      title={data?.safetyIssue ? 'Contains a function linked to a safety issue' : undefined}
+      title={data?.safetyIssue ? 'Contains linked issue · '+data.safetyLevel : undefined}
       style={{
         width: '100%',
         height: '100%',
-        border: data?.safetyIssue ? safetyBorder : systemElementStyle?.border || arch?.border || (isFunctionGroup ? '1px solid #BFD6FF' : '1px solid #D5D9E0'),
+        border: data?.safetyIssue ? safetyBorder(data.safetyLevel) : systemElementStyle?.border || arch?.border || (isFunctionGroup ? '1px solid #BFD6FF' : '1px solid #D5D9E0'),
         borderRadius: arch?.radius || (isFunctionGroup ? 20 : 16),
         background: detailCanvas ? detailBackground : systemElementStyle?.background || arch?.background || (isFunctionGroup ? 'rgba(45, 125, 254, 0.05)' : 'rgba(122, 55, 255, 0.04)'),
         boxShadow: traceActive

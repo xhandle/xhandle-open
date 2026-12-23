@@ -926,9 +926,9 @@ test.each(['node','edge'])('links scenario findings by repository and trace in t
     hazardProps:{hazardSourceId:'source',hazardSummary,onOpenHazardRow,onRequestHazardDetails}});
   for(const id of ['paint-a','paint-b']){
     const element=host.querySelector(`[data-testid="rf__node-${id}"] .x-node`);
-    expect(element.title).toBe('Linked to a safety issue');
+    expect(element.title).toBe('Linked issue · Safety Related');
     expect(element.style.borderWidth).toBe('3px');
-    expect(element.style.borderColor).toMatch(/239, 68, 68|#ef4444/i);
+    expect(element.style.borderColor).toMatch(/249, 115, 22|#f97316/i);
   }
   const target=host.querySelector(type==='node'?'[data-testid="rf__node-paint-a"]':'[data-testid="rf__edge-paint-command"] .react-flow__edge-path');
   document.elementsFromPoint = () => [target];
@@ -988,7 +988,7 @@ test.each(['detailed','csu','csc','csci','subsystem'])('linked safety issues rea
   const boxes=[...host.querySelectorAll('.react-flow__node-groupBox')];
   expect(boxes.length).toBeGreaterThan(0);
   for(const box of boxes) {
-    const marked=box.querySelector('[title="Contains a function linked to a safety issue"]');
+    const marked=box.querySelector('[title^="Contains linked issue"]');
     expect(marked).toBeTruthy();
     expect(marked.style.borderColor).toMatch(/239, 68, 68|#ef4444/i);
   }
@@ -996,14 +996,14 @@ test.each(['detailed','csu','csc','csci','subsystem'])('linked safety issues rea
 
 test('subsystem view reads paged safety links without rendering the functions',async()=>{
   const request=jest.spyOn(require('../features/code-architecture-hazard-analysis/requestHazardRows'),'default')
-    .mockResolvedValue(['paint-a']);
+    .mockResolvedValue([['paint-a','Mission/Reliability']]);
   try {
     await mount('subsystem',undefined,{expectedEdges:0,hazardProps:{hazardRunDescriptor:{id:'synthetic'}}});
-    const selector='.react-flow__node-groupBox [title="Contains a function linked to a safety issue"]';
+    const selector='.react-flow__node-groupBox [title^="Contains linked issue"]';
     for(let i=0;i<30 && !host.querySelector(selector);i++) {
       await act(async()=>{await new Promise(resolve=>setTimeout(resolve,10));});
     }
-    expect(host.querySelector(selector)).toBeTruthy();
+    expect(host.querySelector(selector).style.borderColor).toMatch(/250, 204, 21|#facc15/i);
     expect(host.querySelector('.react-flow__node-bidirectional')).toBeNull();
     expect(request).toHaveBeenCalledWith({id:'synthetic'},expect.objectContaining({operation:'diagramSafety'}));
   } finally { request.mockRestore(); }
@@ -1019,11 +1019,11 @@ test('CSCI overview paints linked group boxes after the safety lookup resolves',
   }
   expect(host.querySelectorAll('.react-flow__node-groupBox')).toHaveLength(2);
   await render(new Set(['n:Sender']));
-  const marked=host.querySelectorAll('.react-flow__node-groupBox [title="Contains a function linked to a safety issue"]');
+  const marked=host.querySelectorAll('.react-flow__node-groupBox [title^="Contains linked issue"]');
   expect(marked).toHaveLength(1);
   expect(marked[0].style.borderColor).toMatch(/239, 68, 68|#ef4444/i);
   await render(new Set());
-  expect(host.querySelector('[title="Contains a function linked to a safety issue"]')).toBeNull();
+  expect(host.querySelector('[title^="Contains linked issue"]')).toBeNull();
 });
 
 test.each([false,true])('overview fits measured nodes on opening, complete saved layout %s',async complete=>{

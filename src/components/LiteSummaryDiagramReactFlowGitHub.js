@@ -1084,7 +1084,7 @@ const BidirectionalNode = React.memo(({ id, data, selected }) => {
         width: THEME.node.w,
         minHeight: THEME.node.h,
         padding: THEME.node.pad,
-        border: data.safetyIssue ? safetyBorder : border,
+        border: data.safetyIssue ? safetyBorder(data.safetyLevel) : border,
         borderRadius: THEME.radius,
         backgroundColor: "var(--card)",
         backgroundImage: `linear-gradient(${tint}, ${tint})`,
@@ -1095,7 +1095,7 @@ const BidirectionalNode = React.memo(({ id, data, selected }) => {
         transition: 'box-shadow 150ms ease, border-color 150ms ease, transform 120ms ease',
       }}
       className="x-node"
-      title={data.safetyIssue ? 'Linked to a safety issue' : undefined}
+      title={data.safetyIssue ? 'Linked issue · '+data.safetyLevel : undefined}
       onMouseEnter={() => { if (idleHandles) setPortsActive(true); }}
       onMouseLeave={() => setPortsActive(false)}
       onFocusCapture={() => { if (idleHandles) setPortsActive(true); }}
@@ -2277,7 +2277,7 @@ const DiagramBody = forwardRef(function DiagramBody(
   const safety=useDiagramSafety(rows,hazardSourceId,hasFunctions?hazardSummary:null,hasFunctions?hazardRunDescriptor:null);
   const safetyGroups=useMemo(()=>safetyAncestors(nodes,nodeVisibility,safety.ids),[nodes,nodeVisibility,safety.ids]);
   const renderNodes = useMemo(() => markSafetyNodes(withCsuVisibleHandles(viewNodes, viewEdges, largeCsuCanvas),
-    node=>safety.ids.has(node.id),safetyGroups), [viewNodes, viewEdges, largeCsuCanvas,safety.ids,safetyGroups]);
+    node=>safety.ids.get(node.id),safetyGroups), [viewNodes, viewEdges, largeCsuCanvas,safety.ids,safetyGroups]);
   useEffect(()=>{
     if(hasFunctions && !hazardSummary && !hazardRunDescriptor)onRequestHazardDetails?.();
   },[hasFunctions,hazardSummary,hazardRunDescriptor,onRequestHazardDetails]);

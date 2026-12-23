@@ -1,3 +1,4 @@
+/* global globalThis */
 import React, {act} from 'react';
 import {createRoot} from 'react-dom/client';
 import CsciOverviewDiagram from './CsciOverviewDiagram';
@@ -81,7 +82,7 @@ test('marks only the cited CSCI across pages even with internal calls and identi
     ['SD-02','["other","item1"]','Safety — Related'],
     ['SD-03','["source","item2"]','Mission/Reliability']];
   act(()=>root.render(<CsciOverviewDiagram {...overview} rows={rows} hazardSummary={hazardSummary} hazardSourceId="source"/>));
-  expect(captured.safetyNodeIds).toEqual(new Set(['n:'+key(a)]));
+  expect(captured.safetyNodeIds).toEqual(new Map([['n:'+key(a),'Safety Critical'],['n:'+key(other),'Mission/Reliability'],['n:'+key(b),'Mission/Reliability']]));
 });
 
 test('reads paged safety links for both sides of a cited interface',async()=>{
@@ -95,7 +96,7 @@ test('reads paged safety links for both sides of a cited interface',async()=>{
     });
   try {
     await act(async()=>root.render(<CsciOverviewDiagram {...overview} rows={rows} hazardRunDescriptor={{id:'synthetic'}}/>));
-    expect(captured.safetyNodeIds).toEqual(new Set(['n:'+key(a),'n:'+key(b)]));
+    expect(captured.safetyNodeIds).toEqual(new Map([['n:'+key(a),'Safety Related'],['n:'+key(b),'Safety Related']]));
     expect(request).toHaveBeenCalledTimes(1);
   } finally {request.mockRestore();}
 });

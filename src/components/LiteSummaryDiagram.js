@@ -204,11 +204,12 @@ const CustomNode = ({ data, id }) => {
 
   return (
     <div
+      title={data.safetyLevel}
       className="relative group px-4 py-2 text-sm max-w-xs whitespace-normal break-words rounded-xl shadow-md"
       style={{
         ...((data?.label?.style) || {}),
         color: data?.label?.style?.color || BRAND.text,
-        border: data.safetyIssue ? safetyBorder : `2px solid ${BRAND.blue}`,
+        border: data.safetyIssue ? safetyBorder(data.safetyLevel) : `2px solid ${BRAND.blue}`,
         boxShadow: "0 4px 16px rgba(13, 60, 180, 0.10)",
       }}
     >
@@ -302,8 +303,8 @@ export default function LiteSummaryDiagram({ summaryData, projectId, safetySumma
     const labels=projectSafetyLabels(safetySummary,safetySourceIndexes,riskRegister);
     return filteredNodes.map(node=>{
       const label=node.data?.label?.value??node.data?.label;
-      return functionColumn(summaryData?.Summary?.[0]?.[getColumnIndex(node.id)]) && labels.has(String(label).trim().toLowerCase().replace(/\s+/g,' '))
-        ? {...node,data:{...node.data,safetyIssue:true}} : node;
+      const safetyLevel=functionColumn(summaryData?.Summary?.[0]?.[getColumnIndex(node.id)]) && labels.get(String(label).trim().toLowerCase().replace(/\s+/g,' '));
+      return safetyLevel ? {...node,data:{...node.data,safetyIssue:true,safetyLevel}} : node;
     });
   },[filteredNodes,summaryData,safetySummary,safetySourceIndexes,riskRegister]);
   const [filteredEdges, setFilteredEdges] = useState([]);

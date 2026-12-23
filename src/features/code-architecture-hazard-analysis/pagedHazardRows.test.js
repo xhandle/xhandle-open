@@ -246,7 +246,7 @@ test('diagram trace scan returns just the matching endpoints across saved pages'
  sheet.slice(1).forEach((row,i)=>row.push(i===999?'linked':'other',i===999?'Safety — Direct':'Mission/Reliability'));
  await saveCodeArchitectureHazardRun(run);
  const targets=['linked','other'].map(id=>({traces:[id],ref:id,ends:[{id,label:id}]}));
- expect(await queryHazardRows(await read(),{operation:'diagramSafety',targets})).toEqual(['linked']);
+ expect(await queryHazardRows(await read(),{operation:'diagramSafety',targets})).toEqual([['other','Mission/Reliability'],['linked','Safety Critical']]);
 });
 
 test('hazard grouping keeps original finding ordinals across pages and excludes source evidence',async()=>{
