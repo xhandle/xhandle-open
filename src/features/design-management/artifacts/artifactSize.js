@@ -17,7 +17,7 @@ export function evidenceBudget() {
     // evidence. Budget their citation metadata here; storage and request batching
     // govern the complete snapshot separately. Never change the saved object.
     const architecture = value.sourceType === 'architecture-diagram' || value.sourceType === 'architecture-element';
-    const entries = Object.entries(value).filter(([key]) => !architecture || !['snapshot', 'element'].includes(key));
+    const entries = Object.entries(value).filter(([key]) => !architecture || !['snapshot', 'element', 'draftingElement'].includes(key));
     const node = Array.isArray(value)
       ? ['array', value.map(reference)]
       : ['object', entries.map(([key, child]) => [key, reference(child)])];
@@ -34,9 +34,14 @@ export function evidenceBudget() {
 }
 export function artifactDocumentSize(objects, { measureEvidence = true } = {}) {
   const evidence = evidenceBudget();
-  const content = objects.map(object => !Array.isArray(object.sourceEvidence) ? object
-    : { ...object, sourceEvidence: measureEvidence ? object.sourceEvidence.map(evidence.reference) : object.sourceIds || [] });
-  return { content: JSON.stringify(content).length, evidence: evidence.size() };
+  let content = 2;
+  for (const object of objects) {
+    const row = Array.isArray(object?.sourceEvidence)
+      ? { ...object, sourceEvidence: measureEvidence ? object.sourceEvidence.map(evidence.reference) : object.sourceIds || [] }
+      : object;
+    content += (JSON.stringify(row)?.length ?? 4) + 1;
+  }
+  return { content: content - Number(objects.length > 0), evidence: evidence.size() };
 }
 export function sourceManifestSize(manifest) {
   const evidence = evidenceBudget();

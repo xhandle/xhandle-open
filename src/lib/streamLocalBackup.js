@@ -27,6 +27,7 @@ export async function streamLocalBackup({configs, localEntries, write, createdAt
           await tx.done;
           if(!keys.length)break;
           for(let i=0;i<keys.length;i++) {
+            if(config.includeRecord?.(name,keys[i])===false)continue;
             await write((first?'':',')+JSON.stringify({key:keys[i],value:records[i]}));first=false;totalRecords++;
           }
           after=keys[keys.length-1];

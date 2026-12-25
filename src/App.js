@@ -59,7 +59,7 @@ import useScopedArchitectureRows from './features/code-architecture-assurance/us
 import { assignImportedHazardContext } from './features/code-architecture-hazard-analysis/codeHazardImportContext';
 import { isHazardCsvImportBusy } from './features/code-architecture-hazard-analysis/hazardCsvActivity';
 import { createCodeArchitectureImportOperation } from './features/code-architecture-context/codeArchitectureImportOperation';
-import { restoreFunctionalCsvSnapshot, functionalModelIsReady, buildFunctionalModelRows, immutableFunctionalRowsAsync } from './features/code-architecture-context/functionalModel';
+import { restoreFunctionalCsvSnapshot, functionalModelIsReady, buildFunctionalModelRows, immutableFunctionalRowsAsync, prepareSavedFunctionalModel } from './features/code-architecture-context/functionalModel';
 import { parseCodeArchitectureCsv } from "./features/code-architecture-context/codeArchitectureCsvImport";
 import { architectureEvidenceColumns, architectureCoverageSheets } from './features/code-architecture-assurance/codeArchitectureCoverageWorkbook';
 import ArchitectureRunRecovery from './features/code-architecture-assurance/ArchitectureRunRecovery';
@@ -4415,14 +4415,24 @@ useEffect(() => {
       if (isCancelled()) return;
       const normalizedRows = await ensureCodeArchitectureTraceIdsAsync(recoveredRows, {
         isCancelled,
-        onProgress: percent => { if (!isCancelled()) setCbaLoadingProgress(90 + Math.floor(percent * 0.04)); },
+        onProgress: percent => { if (!isCancelled()) setCbaLoadingProgress(90 + Math.floor(percent * 0.01)); },
       });
       if (isCancelled() || !normalizedRows) return;
       const rowsWithTraceIds = await immutableFunctionalRowsAsync(normalizedRows, {
         isCancelled,
-        onProgress: percent => { if (!isCancelled()) setCbaLoadingProgress(94 + Math.floor(percent * 0.05)); },
+        onProgress: percent => { if (!isCancelled()) setCbaLoadingProgress(91 + Math.floor(percent * 0.01)); },
       });
       if (isCancelled() || !rowsWithTraceIds) return;
+
+      let savedAbstraction;
+      try { savedAbstraction = localStorage.getItem(activeCodeArchitectureRowsKey + ':architecture-abstraction'); } catch {}
+      if (rowsWithTraceIds.length >= 512 && !['subsystem','csci','csc','detailed'].includes(savedAbstraction)) {
+        await prepareSavedFunctionalModel(rowsWithTraceIds, {
+          signal: readController.signal,
+          onProgress: percent => { if (!isCancelled()) setCbaLoadingProgress(92 + Math.floor(percent * 0.07)); },
+        });
+        if (isCancelled()) return;
+      }
 
       setSelectedCbaElement(null);
       setActiveCodeArchitectureSelection(null);
@@ -7727,6 +7737,7 @@ function handleCreateProjectFromSelection({ name, selectedNodes, filteredRows })
   const [hazardOperationalContexts, setHazardOperationalContexts] = useState([]);
   const [showScenarioCatalog, setShowScenarioCatalog] = useState(false);
   const [scenarioArtifactTarget, setScenarioArtifactTarget] = useState(null);
+  const [activeDesignArtifactId, setActiveDesignArtifactId] = useState(null);
   useEffect(() => {
     const open = () => setShowScenarioCatalog(true);
     const shortcut = event => { if (!event.defaultPrevented && isScenarioCatalogShortcut(event)) { event.preventDefault(); open(); } };
@@ -21578,6 +21589,8 @@ const updateRiskInProject = async (projectId, predicate) => {
     }
   >
     <DesignManagementView
+      activeArtifactId={activeDesignArtifactId}
+      onSelectArtifact={setActiveDesignArtifactId}
       scenarioArtifactTarget={scenarioArtifactTarget}
       onScenarioArtifactOpened={() => setScenarioArtifactTarget(null)}
       requirements={requirements}

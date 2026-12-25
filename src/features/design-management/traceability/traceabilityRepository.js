@@ -1,3 +1,4 @@
+import { readStoredArtifact } from '../artifacts/artifactRecordStorage';
 import { createProjectEvidenceHash } from '../artifacts/projectEvidenceHash';
 import { readArtifactStorage, writeArtifactStorage } from '../artifacts/artifactRepository';
 import { newId, semanticHash, mergeProposal } from '../artifacts/artifactModel';
@@ -123,6 +124,7 @@ export async function collectScope(config, profile, { signal, legacy, models } =
   const nodes = new Map(), availability = Object.fromEntries(profile.roles.map(role => [role.id, { ready: false, messages: [] }])), sourceManifest = [], provenance = [], native = [];
   const rolesByArtifact = new Map();
   const evidenceHash = createProjectEvidenceHash();
+  const referenceHash = createProjectEvidenceHash({ projectEvidenceVersion: 3 });
   for (const role of profile.roles) for (const id of config.bindings[role.id] || []) {
     if (!rolesByArtifact.has(id)) rolesByArtifact.set(id, []); rolesByArtifact.get(id).push(role);
   }
@@ -153,8 +155,8 @@ export async function collectScope(config, profile, { signal, legacy, models } =
     } else {
       const data = await readArtifactStorage(async db => {
         const tx = db.transaction(['metadata', 'revisions', 'jobs']), meta = await tx.objectStore('metadata').get(id);
-        const revision = meta?.revision ? await tx.objectStore('revisions').get(`${id}:${meta.revision}`) : null;
-        const job = meta && !revision ? await tx.objectStore('jobs').get(id) : null; await tx.done; return { meta, revision, job };
+        const revision = meta?.revision ? await readStoredArtifact(tx.objectStore('revisions'), `${id}:${meta.revision}`) : null;
+        const job = meta && !revision ? await readStoredArtifact(tx.objectStore('jobs'), id) : null; await tx.done; return { meta, revision, job };
       });
       const { meta, revision, job } = data;
       sourceManifest.push(meta ? sourceIdentity(meta) : { id, deleted: true });
@@ -174,7 +176,7 @@ export async function collectScope(config, profile, { signal, legacy, models } =
         for (const object of objects) {
           const original = object.kind === 'architecture-element' ? { ...object, kind: 'design' } : object;
           add(meta, { ...original, citations: (object.sourceEvidence?.length ? object.sourceEvidence : (object.sourceIds || []).map(id => sources.get(id))).filter(Boolean).map(lineageCitation) }, revision?.number || 0, draft, roles);
-          const captured = nodes.get(referenceKey(meta.id, object.id)); if (captured) { captured.sourceContentHash = semanticHash(object); captured.sourceContentHashV2 = evidenceHash(object); }
+          const captured = nodes.get(referenceKey(meta.id, object.id)); if (captured) { captured.sourceContentHash = semanticHash(object); captured.sourceContentHashV2 = evidenceHash(object); captured.sourceContentHashV3 = referenceHash(object); }
           // Citations remain inspectable provenance and never qualify as engineering relationships.
           if (object.sourceIds?.length) provenance.push({ artifactId: id, objectId: object.id, count: object.sourceIds.length });
         }
@@ -329,7 +331,7 @@ export async function baselineAssessment(id, expectedRevision, label, reviewed) 
   return writeArtifactStorage(['metadata', 'revisions', 'baselines'], async tx => {
     const meta = await tx.objectStore('metadata').get(id);
     if (!meta || meta.deleted || !meta.revision || meta.revision !== expectedRevision) throw Error('The saved assessment changed. Reload before creating a baseline.');
-    const saved = (await tx.objectStore('revisions').get(`${id}:${expectedRevision}`))?.assessment;
+    const saved = (await readStoredArtifact(tx.objectStore('revisions'), `${id}:${expectedRevision}`))?.assessment;
     if (!saved || saved.rows.some(row => row.severity === 'error' && !['Covered', 'Excluded'].includes(row.Status)) || saved.findings.length) throw Error('Resolve error-level findings and invalid relationships before creating a reviewed baseline.');
     const record = { id: newId(), artifactId: id, projectId: meta.projectId, workspaceType: meta.workspaceType, revision: expectedRevision, label: label.trim(), reviewed: true, createdAt: new Date().toISOString() };
     await tx.objectStore('baselines').add(record); return record;

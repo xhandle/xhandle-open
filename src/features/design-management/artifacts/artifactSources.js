@@ -4,6 +4,7 @@ import { PROJECT_DELETION_PREFIX } from '../../../lib/projectDeletionRegistry';
 import { requestArtifactWorker } from './requestArtifactWorker';
 import { requirementDiagramSources, upstreamRequirementTemplate } from './requirementDerivation';
 import { hazardRequirementOwners } from './requirementSafety';
+import { sameEvidence } from './sameEvidence';
 export * from './artifactSourceCapture';
 
 // Workers read code repositories directly from IndexedDB. Only the selected
@@ -38,30 +39,30 @@ export function artifactStorageSnapshot(config, storage) {
 const capturedInputs = new WeakMap();
 export function checkedCapturedSources(config, sources, storage = localStorage) {
   const saved = capturedInputs.get(sources);
-  if (!saved || JSON.stringify(config) !== saved.config || JSON.stringify(artifactStorageSnapshot(config,storage)) !== JSON.stringify(saved.inputs)) throw new Error('Source inputs changed while the snapshot was being prepared. Retry with the current sources.');
+  if (!saved || JSON.stringify(config) !== saved.config || !sameEvidence(artifactStorageSnapshot(config, storage), saved.inputs)) throw new Error('Source inputs changed while the snapshot was being prepared. Retry with the current sources.');
   return sources;
 }
 export async function captureLiveSources(config, storage = localStorage, options = {}) {
-  const { hashOnly = false, reportSaveStages = false, ...workerOptions } = options;
+  const { hashOnly = false, reportSaveStages = false, expectedHash, ...workerOptions } = options;
   const inputs = artifactStorageSnapshot(config, storage), configKey = JSON.stringify(config);
   // Project setup persists fingerprints. Keep the full evidence in the worker
   // when the caller only needs a validated identity.
   let result;
   if (typeof Worker === 'undefined') {
-    const sources = await captureLiveSourcesInline(config, storage, { ...workerOptions, reportSaveStages });
+    const sources = await captureLiveSourcesInline(config, storage, { ...workerOptions, reportSaveStages, expectedHash });
     result = hashOnly ? { hash: sources.hash } : sources;
   } else if (hashOnly) {
-    result = { hash: await requestArtifactWorker('source-hash', { config, storage: inputs, reportSaveStages }, workerOptions) };
+    result = { hash: await requestArtifactWorker('source-hash', { config, storage: inputs, reportSaveStages, expectedHash }, workerOptions) };
   } else {
-    result = await requestArtifactWorker('sources', { config, storage: inputs, reportSaveStages }, workerOptions);
+    result = await requestArtifactWorker('sources', { config, storage: inputs, reportSaveStages, expectedHash }, workerOptions);
   }
   capturedInputs.set(result, { inputs, config: configKey });
   return checkedCapturedSources(config, result, storage);
 }
-export async function captureLiveSourceHash(config, { storage = localStorage, ...options } = {}) {
-  if (typeof Worker === 'undefined') return (await captureLiveSourcesInline(config, storage, options)).hash;
+export async function captureLiveSourceHash(config, { storage = localStorage, expectedHash, ...options } = {}) {
+  if (typeof Worker === 'undefined') return (await captureLiveSourcesInline(config, storage, { ...options, expectedHash })).hash;
   const inputs = artifactStorageSnapshot(config, storage);
-  const hash = await requestArtifactWorker('source-hash', { config, storage: inputs }, options);
-  if (JSON.stringify(artifactStorageSnapshot(config, storage)) !== JSON.stringify(inputs)) throw new Error('Source inputs changed during the source check. Retry with the current sources.');
+  const hash = await requestArtifactWorker('source-hash', { config, storage: inputs, expectedHash, reuseEvidence: true }, options);
+  if (!sameEvidence(artifactStorageSnapshot(config, storage), inputs)) throw new Error('Source inputs changed during the source check. Retry with the current sources.');
   return hash;
 }

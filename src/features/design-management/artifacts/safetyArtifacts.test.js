@@ -254,9 +254,9 @@ test('Safety Requirements resumes an oversized HTR review without replacing sour
   });
   await expect(generateArtifact(id, { request })).rejects.toThrow('Interrupted test review');
   const paused = await loadArtifact(id);
-  expect(Object.keys(paused.job.evidenceBrief.rounds[0].completed)).toEqual(['0']);
+  expect(Object.keys(paused.job.evidenceBrief.rounds[0].completed)).toEqual(['0', '2']);
   expect(paused.job.evidenceBrief.rounds[0].completed[0][0].sourceIds).toEqual([before.job.sources.entries[0].id]);
-  const firstParts = request.mock.calls[0][0].sources.entries.map(source => source.id);
+  const firstParts = [0, 2].flatMap(index => request.mock.calls[index][0].sources.entries.map(source => source.id));
   pause = false; request.mockClear();
   const budget = createGenerationBudget(undefined, { requestLimit: 1 });
   try { await generateArtifact(id, { request, budget }); } finally { budget.close(); }

@@ -1,7 +1,7 @@
 import {validateScenarioSources} from '../../scenario-catalog/scenarioCatalog';
 import { DRAFT_ITEM_KINDS, normalizeSectionResponse, sectionResponseError } from './sectionResponse';
 import { validateArchitectureSelection } from './architectureSources';
-import { sha256 } from 'hash.js';
+import Sha256 from 'sha.js/sha256';
 import { isSafetyArtifact } from './safetyArtifactTypes';
 import { hazardTrackingText } from './hazardTrackingFields';
 import { upstreamRequirementTemplate } from './requirementDerivation';
@@ -37,12 +37,11 @@ export function stableJSON(value) {
   if (value && typeof value === 'object') return `{${Object.keys(value).filter(k => value[k] !== undefined).sort().map(k => `${JSON.stringify(k)}:${stableJSON(value[k])}`).join(',')}}`;
   return JSON.stringify(value);
 }
-// hash.js expands each update into a JavaScript byte array. A whole repository
-// snapshot can exceed the browser's allocation limit even though its individual
-// rows fit comfortably. Stream the SAME canonical JSON bytes in bounded updates;
+// A whole repository snapshot can exceed the browser's allocation limit even
+// though its individual rows fit comfortably. Stream the canonical JSON bytes;
 // existing source hashes and saved checkpoint identities must not change.
 export function semanticHash(value, { onProgress } = {}) {
-  const hash = sha256(), chunkSize = 16384;
+  const hash = new Sha256(), chunkSize = 16384;
   let pending = '', processed = 0, reported = 0;
   const write = text => {
     if (text === undefined) return;
@@ -51,7 +50,7 @@ export function semanticHash(value, { onProgress } = {}) {
       pending += text.slice(offset, offset + take); offset += take;
       if (pending.length === chunkSize) {
         // Keep UTF-16 surrogate pairs together so chunk boundaries do not change
-        // hash.js's UTF-8 encoding of supplementary Unicode characters.
+        // the UTF-8 encoding of supplementary Unicode characters.
         const last = pending.charCodeAt(pending.length - 1);
         const end = last >= 0xD800 && last <= 0xDBFF ? pending.length - 1 : pending.length;
         hash.update(pending.slice(0, end)); pending = pending.slice(end);
@@ -139,14 +138,7 @@ export function validateEvidenceReview(response, section, artifactId, sourceIds,
   return objects;
 }
 export function artifactObjectText(object) {
-  if (['missing-parent-requirement', 'missing-system-requirement'].includes(object.evidenceIssue)) return `No parent requirement supports this statement.\n\nUnverified generated text:\n${object.text}`;
   if (object.hazardTrackingRow && !object.text) return hazardTrackingText(object.attributes);
-  if (object.evidenceIssue === 'requirement-writing') return `Requirement wording limitations: ${(object.requirementWritingIssues || []).join(' ')}\n\nUnverified generated text:\n${object.text}`;
-  if (object.evidenceIssue === 'unknown-citation') return `Unresolved: a supporting reference in this generated item could not be matched to the selected sources.\n\nUnverified generated text:\n${object.text}`;
-  if (object.evidenceIssue === 'unresolved-upstream') return `Unresolved: this item depends on upstream content that still requires evidence.\n\nUnverified generated text:\n${object.text}`;
-  if (object.evidenceIssue === 'missing-citation') {
-    return `Unresolved: this generated item has no supporting source citation.\n\nUnverified generated text:\n${object.text}`;
-  }
   return object.text;
 }
 export function mergeProposal(current, proposed) {

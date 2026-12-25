@@ -1,4 +1,5 @@
 import createArtifactWorker from './createArtifactWorker';
+import createCsciCatalogWorker from './createCsciCatalogWorker';
 import { requestArtifactWorker } from './requestArtifactWorker';
 import { artifactStorageSnapshot, captureLiveSourceHash, captureLiveSources, checkedCapturedSources } from './artifactSources';
 import { requestArchitectureLayout } from './requestArchitectureLayout';
@@ -42,6 +43,32 @@ test('hung workers time out and release their slot', async () => {
   jest.advanceTimersByTime(100);
   await expect(promise).rejects.toThrow('timed out');
   expect(workers[0].terminate).toHaveBeenCalled();
+});
+
+test('catalog requests keep a bounded lane during generation and time only active work', async () => {
+  jest.useFakeTimers();
+  const catalogWorkers = [];
+  createCsciCatalogWorker.mockImplementation(() => {
+    const worker = { postMessage: jest.fn(), terminate: jest.fn() };
+    catalogWorkers.push(worker);
+    return worker;
+  });
+  const generation = [requestArtifactWorker('sources', {}), requestArtifactWorker('project-prepare-document', {})];
+  const first = requestArtifactWorker('csci-catalog', { keys: ['synthetic'] }, { timeoutMs: 100 });
+  const repeat = requestArtifactWorker('csci-catalog', { keys: ['synthetic'] }, { timeoutMs: 30 });
+  expect(workers).toHaveLength(2);
+  expect(catalogWorkers).toHaveLength(1);
+  jest.advanceTimersByTime(90);
+  catalogWorkers[0].onmessage({ data: { progress: { stage: 'Reading allocations' } } });
+  jest.advanceTimersByTime(90);
+  done(catalogWorkers[0], [{ key: 'category' }]);
+  await expect(first).resolves.toEqual([{ key: 'category' }]);
+  expect(catalogWorkers).toHaveLength(2);
+  jest.advanceTimersByTime(20);
+  done(catalogWorkers[1], []);
+  await expect(repeat).resolves.toEqual([]);
+  workers.forEach(worker => done(worker, 'saved'));
+  await expect(Promise.all(generation)).resolves.toEqual(['saved', 'saved']);
 });
 test('freshness asks for a checksum only and passes no unrelated workspace data', async () => {
   localStorage.setItem('unrelated-private-data', 'not an artifact input');

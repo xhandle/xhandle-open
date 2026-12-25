@@ -81,7 +81,6 @@ module.exports = async function verifyRequirementDirections(page, root, action) 
     assert(await types.getByRole('checkbox', { name: 'System Requirements Specification', exact: true }).isChecked());
     await dialog.getByRole('button', { name: 'Create systems engineering project', exact: true }).click(); await dialog.waitFor({ state: 'hidden' });
     await page.getByRole('heading', { name: title, exact: true }).waitFor();
-    await action('Generate / resume project', 'Project actions');
     const ready = await waitProject(title, 'ready'), [first, second, hardware] = ready.records;
     assert.deepEqual(ready.records.map(record => record.meta.templateId), mode === 'functional' ? ['system-spec', 'software-spec', 'hardware-spec'] : ['software-spec', 'system-spec', 'hardware-spec']);
     const diagrams = record => record.job.sources.entries.filter(entry => entry.sourceType === 'architecture-diagram').map(entry => entry.workspaceType);

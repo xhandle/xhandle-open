@@ -1,3 +1,6 @@
+import { hashProjectManifest } from './evidenceFingerprint';
+import { isSafetyArtifact } from './safetyArtifactTypes';
+import { readStoredArtifact, readStoredArtifactRegister, readStoredArtifactRevisions, readStoredArtifactSource, readStoredArtifactSourceIdentity, readStoredObjectEvidence, writeStoredArtifact } from './artifactRecordStorage';
 import { putArtifactJob, deleteArtifactJob } from './artifactJobSummary';
 import { assignHazardTrackingRecordNumbers } from './consolidateHazardRows';
 import { assertConsolidatedHazardInputs } from './hazardTrackingSources';
@@ -43,12 +46,15 @@ export function openArtifactDatabase() {
     } catch (error) { finish(error); }
   });
 }
-export function notifyArtifactChange() { window.dispatchEvent(new Event(ARTIFACT_CHANGED)); window.dispatchEvent(new Event(BACKUP_DATA_CHANGED_EVENT)); }
+export function notifyArtifactChange(detail) {
+  window.dispatchEvent(new CustomEvent(ARTIFACT_CHANGED, { detail }));
+  window.dispatchEvent(new Event(BACKUP_DATA_CHANGED_EVENT));
+}
 export async function readArtifactStorage(fn) { const db = await openArtifactDatabase(); try { return await fn(db); } finally { db.close(); } }
-export async function writeArtifactStorage(stores, fn, { notify = true } = {}) {
+export async function writeArtifactStorage(stores, fn, { notify = true, detail } = {}) {
   const db = await openArtifactDatabase();
   const tx = db.transaction(stores, 'readwrite');
-  try { const value = await fn(tx); await tx.done; if (notify) notifyArtifactChange(); else if (typeof window !== 'undefined') window.dispatchEvent(new Event(BACKUP_DATA_CHANGED_EVENT)); return value; }
+  try { const value = await fn(tx); await tx.done; if (notify) notifyArtifactChange(detail); else if (typeof window !== 'undefined') window.dispatchEvent(new Event(BACKUP_DATA_CHANGED_EVENT)); return value; }
   catch (error) { try { tx.abort(); } catch {} await tx.done.catch(() => {}); throw error; }
   finally { db.close(); }
 }
@@ -59,7 +65,7 @@ export async function requireArtifactMeta(tx, id) {
   return meta;
 }
 export const listArtifacts = () => readArtifactStorage(async db => (await db.getAll('metadata')).filter(m => !m.deleted && m.recordType !== 'systems-engineering-project'));
-export const listRevisions = id => readArtifactStorage(db => db.getAllFromIndex('revisions', 'artifactId', id));
+export const listRevisions = (id, current) => readArtifactStorage(db => readStoredArtifactRevisions(db.transaction('revisions').store, id, current));
 export const listBaselines = id => readArtifactStorage(db => db.getAllFromIndex('baselines', 'artifactId', id));
 // Display details are independent of engineering content and its revision history.
 export async function updateDocumentDetails(id, expectedVersion, input) {
@@ -85,7 +91,7 @@ export async function updateDocumentDetails(id, expectedVersion, input) {
     return next;
   });
 }
-async function readArtifactRecord(id, onProgress) {
+async function readArtifactRecord(id, onProgress, { generation = false, contentOnly = false, referenceEvidence = false, editor = false, previous } = {}) {
   onProgress?.({ percent: 0, stage: 'Opening artifact' });
   return readArtifactStorage(async db => {
     const tx = db.transaction(ARTIFACT_STORES);
@@ -93,26 +99,52 @@ async function readArtifactRecord(id, onProgress) {
     if (!meta || meta.deleted) throw new Error('This artifact no longer exists.');
     if (!meta.programId) assertOwner(meta.config);
     onProgress?.({ percent: 20, stage: 'Reading saved revision' });
-    const revision = meta.revision ? await tx.objectStore('revisions').get(`${id}:${meta.revision}`) : null;
+    const draft = generation && meta.templateId !== 'architecture' && !isSafetyArtifact(meta.templateId);
+    const revision = meta.revision ? await readStoredArtifact(tx.objectStore('revisions'), `${id}:${meta.revision}`, contentOnly ? ['objects'] : generation ? ['objects', 'sources'] : undefined, { draft, citedOnly: contentOnly, referenceEvidence, previousSources: previous?.revision?.sources, overview: editor }) : null;
     onProgress?.({ percent: 50, stage: 'Reading saved draft' });
-    const job = await tx.objectStore('jobs').get(id);
+    const job = await readStoredArtifact(tx.objectStore('jobs'), id, contentOnly ? ['sections'] : editor ? ['sources', 'sections', 'previousSections', ...(meta.draftSummary === undefined ? ['sectionParts'] : [])] : generation ? ['sources', 'sections', 'previousSections', 'sectionParts', 'sectionSynthesis', 'evidenceBrief', 'previousEvidenceBrief', 'architectureSummaries', 'hazardSafetyIssues'] : undefined,
+      { draft, citedOnly: contentOnly, referenceEvidence, previousSources: previous?.job?.sources, briefStatus: editor, overview: editor });
     onProgress?.({ percent: 75, stage: 'Reading revision history' });
-    const baselines = await tx.objectStore('baselines').index('artifactId').getAll(id);
+    const baselines = generation || contentOnly ? [] : await tx.objectStore('baselines').index('artifactId').getAll(id);
+    const program = editor && meta.programId ? await tx.objectStore('metadata').get(meta.programId) : null;
     await tx.done;
     onProgress?.({ percent: 100, stage: 'Artifact ready' });
-    return { meta, revision, job, baselines };
+    return { meta, revision, job, baselines, ...(program && { project: { program } }) };
   });
 }
-export async function loadArtifact(id, onProgress) {
-  const data = await readArtifactRecord(id, onProgress);
-  if (data.meta.templateId !== 'safety-requirements' || data.meta.programId || data.job?.state === 'generating') return data;
+export const loadArtifactForGeneration = id => readArtifactRecord(id, undefined, { generation: true });
+export const loadArtifactContent = (id, { referenceEvidence = false } = {}) => readArtifactRecord(id, undefined, { contentOnly: true, referenceEvidence });
+export const loadDraftSource = (id, position) => readArtifactStorage(db =>
+  readStoredArtifactSource(db.transaction('jobs').store, id, position));
+
+export const loadArtifactRegister = (id, revision) => readArtifactStorage(db => {
+  const store = db.transaction(revision ? 'revisions' : 'jobs').store;
+  return readStoredArtifactRegister(store, revision ? `${id}:${revision}` : id);
+});
+
+export const loadArtifactEvidence = (id, revision, { position, objectId, sourceId, expectedHash }) => readArtifactStorage(async db => {
+  const store = db.transaction(revision ? 'revisions' : 'jobs').store;
+  const key = revision ? `${id}:${revision}` : id;
+  if (expectedHash && (await readStoredArtifactSourceIdentity(store, key))?.hash !== expectedHash) {
+    throw new Error('Sources changed while you were viewing this document. Reopen the citation.');
+  }
+  const historical = objectId && await readStoredObjectEvidence(store, key, objectId, sourceId, position);
+  if (historical || position == null) return historical || undefined;
+  const source = await readStoredArtifactSource(store, key, position);
+  return source?.id === sourceId ? source : undefined;
+});
+
+export async function loadArtifact(id, onProgress, options) {
+  const data = await readArtifactRecord(id, onProgress, options);
+  if (data.meta.templateId !== 'safety-requirements' || data.meta.programId || data.job?.state === 'generating' ||
+      data.job?.sources?.deferred || data.revision?.sources?.deferred) return data;
   const organize = (objects, sources) => organizeAtomicSafetyRequirements(compactSafetyRequirementMetadata(objects, sources));
   const changed = (before, after) => before.length !== after.length || after.some((object, index) => object !== before[index]);
   const sections = data.job && Object.fromEntries(Object.entries(data.job.sections).map(([key, objects]) => [key, organize(objects, data.job.sources)]));
   const objects = !data.job && data.revision ? organize(data.revision.objects, data.revision.sources) : null;
   if (sections ? !Object.entries(sections).some(([key, objects]) => changed(data.job.sections[key], objects)) : !objects || !changed(data.revision.objects, objects)) return data;
   const updated = await writeArtifactStorage(['metadata', 'jobs', 'revisions'], async tx => {
-    const meta = await requireArtifactMeta(tx, id), job = await tx.objectStore('jobs').get(id);
+    const meta = await requireArtifactMeta(tx, id), job = await readStoredArtifact(tx.objectStore('jobs'), id);
     if (meta.revision !== data.meta.revision || meta.programId) return null;
     if (sections) {
       if (!job || job.token !== data.job.token || job.version !== data.job.version || job.state === 'generating') return null;
@@ -125,7 +157,7 @@ export async function loadArtifact(id, onProgress) {
     const revision = await publishArtifactRevision(tx, meta, objects, data.revision.sourceHash, data.revision.sources, 'Organized individual safety requirements under their topic titles', data.revision.objects);
     return { ...data, meta: await tx.objectStore('metadata').get(id), revision };
   });
-  return updated || readArtifactRecord(id, onProgress);
+  return updated || readArtifactRecord(id, onProgress, options);
 }
 export async function createArtifact(config, { onProgress } = {}) {
   const t = validateConfig(config);
@@ -162,7 +194,13 @@ export async function startProposal(id, expectedRevision) {
   });
 }
 // Compare-and-swap checkpoints stop two tabs or a late response from replacing newer work.
-export async function checkpointJob(id, job, patch) {
+function appendRepositorySources(sources, excerpts) {
+  const { hash, ...manifest } = sources;
+  const entries = [...manifest.entries, ...excerpts];
+  return { ...manifest, entries, hash: hashProjectManifest({ ...manifest, entries }) };
+}
+
+export async function checkpointJob(id, job, patch, { repositoryExcerpts } = {}) {
   return writeArtifactStorage(['metadata', 'jobs'], async tx => {
     const meta = await requireArtifactMeta(tx, id);
     if (meta.programId) { const program = await tx.objectStore('metadata').get(meta.programId); if (!program || program.deleted || program.runToken !== job.programRunToken) throw new Error('This project generation was replaced or stopped.'); }
@@ -173,9 +211,19 @@ export async function checkpointJob(id, job, patch) {
     const current = meta.draftCheckpoint || await tx.objectStore('jobs').get(id);
     if (!current || current.token !== job.token || current.version !== job.version) throw new Error('This generation has been replaced or updated in another tab. Reload the artifact.');
     const next = { ...job, ...patch, id: job.id, artifactId: job.artifactId, projectId: job.projectId, token: current.token, version: current.version + 1, updatedAt: new Date().toISOString() };
-    await putArtifactJob(tx, next);
+    const store = tx.objectStore('jobs');
+    const changedFields = Object.keys(patch);
+    if (repositoryExcerpts?.length) {
+      // The scan precedes evidence review. Append to the original manifest
+      // and keep its order, so existing positional links keep their meaning.
+      const saved = (await readStoredArtifact(store, id, ['sources'])).sources;
+      next.sources = appendRepositorySources(saved, repositoryExcerpts);
+    }
+    await putArtifactJob(tx, next, false, { changedFields, previousRecord: job });
+    if (repositoryExcerpts?.length) next.sources = (await readStoredArtifact(store, id, ['sources'], { draft: true })).sources;
     return next;
-  }, { notify: !Object.keys(patch).every(key => key === 'hazardSafetyIssues') });
+  }, { notify: Object.keys(patch).some(key => ['sections', 'state', 'sectionParts', 'repositoryScan'].includes(key)),
+    detail: { artifactId: id, checkpoint: true, state: patch.state || job.state, sections: !!patch.sections } });
 }
 export function validateArtifactObjects(meta, objects) {
   if (!Array.isArray(objects)) throw new Error('The document content is invalid. Saved draft work is retained.');
@@ -206,24 +254,24 @@ export async function publishArtifactRevision(tx, meta, objects, sourceHash, sou
   const number = meta.revision + 1;
   const revision = { id: `${meta.id}:${number}`, artifactId: meta.id, projectId: meta.projectId, workspaceType: meta.workspaceType, number, objects, sourceHash, sources, reason, createdAt: new Date().toISOString(), ...(collaboratorEdit ? { collaboratorEdit } : {}) };
   const next = { ...meta, revision: number, sourceHash, baseSourceHash: sources.baseHash || sourceHash, manualReviewRequired: objects.filter(o => o.manual && o.evidenceHash && o.evidenceHash !== sourceHash).length, updatedAt: revision.createdAt };
-  await tx.objectStore('revisions').add(revision);
+  await writeStoredArtifact(tx.objectStore('revisions'), revision, true);
   await tx.objectStore('metadata').put(next);
   return revision;
 }
 export async function acceptProposal(id, expectedRevision, token) {
   const initial = await loadArtifact(id);
-  const live = await captureLiveSources(initial.meta.config);
+  const live = await captureLiveSources(initial.meta.config, localStorage, { expectedHash: initial.job?.sources.hash });
   return writeArtifactStorage(['metadata', 'revisions', 'jobs'], async tx => {
     const meta = await requireArtifactMeta(tx, id);
     if (meta.programId) throw new Error('Accept this document with its systems engineering project so its trace links stay consistent.');
-    const job = await tx.objectStore('jobs').get(id);
+    const job = await readStoredArtifact(tx.objectStore('jobs'), id);
     if (!job || job.token !== token || job.state !== 'ready') throw new Error('There is no complete proposal to accept.');
     if (meta.revision !== expectedRevision || job.baseRevision !== meta.revision) throw new Error('The document changed since generation began. Regenerate the proposal; manual edits will be preserved.');
     const sources = checkedCapturedSources(meta.config, live);
     await assertConsolidatedHazardInputs(tx, meta.config, sources);
     await assertRequirementInputs(tx, meta.config, sources);
     if (sources.hash !== job.sources.hash) throw new Error('Sources changed since generation. Regenerate the proposal before accepting.');
-    const current = meta.revision ? await tx.objectStore('revisions').get(`${id}:${meta.revision}`) : null;
+    const current = meta.revision ? await readStoredArtifact(tx.objectStore('revisions'), `${id}:${meta.revision}`) : null;
     const sections = getTemplate(meta.templateId).sections;
     if (sections.some(s => !job.sections[s.id])) throw new Error('The proposal is incomplete.');
     const objects = mergeProposal(current?.objects || [], sections.flatMap(s => job.sections[s.id]));
@@ -237,11 +285,11 @@ export async function saveObjects(id, expectedRevision, objects, { collaboratorE
     const meta = await requireArtifactMeta(tx, id);
     if (!meta.revision || meta.revision !== expectedRevision) throw new Error('The document changed in another window. Reload before saving.');
     if (collaboratorEdit) {
-      const job = await tx.objectStore('jobs').get(id);
+      const job = await readStoredArtifact(tx.objectStore('jobs'), id);
       const program = meta.programId ? await tx.objectStore('metadata').get(meta.programId) : null;
       if (job?.state === 'generating' || program?.state === 'generating') throw new Error('Pause generation before applying Collaborator changes.');
     }
-    const previous = await tx.objectStore('revisions').get(`${id}:${meta.revision}`);
+    const previous = await readStoredArtifact(tx.objectStore('revisions'), `${id}:${meta.revision}`);
     return publishArtifactRevision(tx, meta, objects, previous.sourceHash, previous.sources, collaboratorEdit ? 'Collaborator edit' : 'Manual edit', previous.objects, collaboratorEdit);
   });
 }
@@ -249,7 +297,7 @@ export async function saveObjects(id, expectedRevision, objects, { collaboratorE
 export async function saveDraftObjects(id, expectedJob, objects, { collaboratorEdit = null } = {}) {
   return writeArtifactStorage(['metadata', 'jobs'], async tx => {
     const meta = await requireArtifactMeta(tx, id);
-    const job = await tx.objectStore('jobs').get(id);
+    const job = await readStoredArtifact(tx.objectStore('jobs'), id);
     const program = meta.programId && await tx.objectStore('metadata').get(meta.programId);
     if (!job || job.token !== expectedJob.token || job.version !== expectedJob.version || job.baseRevision !== meta.revision) throw new Error('The draft changed in another window. Reload before saving.');
     if (job.state === 'generating' || program?.state === 'generating') throw new Error('Pause generation before editing saved objects.');

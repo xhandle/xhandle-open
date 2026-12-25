@@ -1,5 +1,6 @@
 import { sameEvidence } from './sameEvidence';
-import { createProjectEvidenceHash } from './projectEvidenceHash';
+import { createProjectEvidenceHash, PROJECT_EVIDENCE_VERSION } from './projectEvidenceHash';
+import { architectureEvidenceIdentity, hashProjectManifest, usesCompactEvidence } from './evidenceFingerprint';
 import { requireCsciSelections, csciSoftwareArtifacts } from './codeCsciSources';
 import { sourceManifestSize, DOCUMENT_EVIDENCE_LIMIT, sizeDescription } from './artifactSize';
 import { artifactObjectText, getTemplate, mergeProposal, newId, semanticHash, validateConfig } from './artifactModel';
@@ -16,6 +17,8 @@ export const ENGINEERING_PROJECT_TYPE = 'systems-engineering-project';
 const rank = ['architecture', 'conops', 'hazard-tracking-list', 'safety-requirements', 'system-spec', 'software-spec', 'hardware-spec', 'subsystem-spec', 'system-design', 'subsystem-design', 'interface-spec'];
 const derivedConfig = config => ({ ...config, architectureSources: requirementDiagramSources(config), sources: [], notes: '', projectNotes: {} });
 const usesConops = config => scopedInterface(config) || ['system-spec', 'software-spec'].includes(config.templateId);
+export const projectUsesDependencyReferences = (config, upstream) => isRequirementParent(upstreamRequirementTemplate(config), upstream) ||
+  (usesConops(config) && upstream?.templateId === 'conops');
 const conopsDependencies = (config, members) => usesConops(config) ? members.filter(member => member.config.templateId === 'conops').map(member => member.id) : [];
 const isSpecification = config => scopedInterface(config) || ['system-spec', 'software-spec', 'hardware-spec'].includes(config.templateId);
 const documentOrder = (templateId, mode) => {
@@ -103,28 +106,19 @@ export function proposedRevision(data) {
   const objects = mergeProposal(data.revision?.objects || [], sections.flatMap(section => data.job.sections[section.id]));
   return { number: data.meta.revision + 1, objects: usesAtomicRequirements(data.meta.templateId) ? organizeAtomicSafetyRequirements(objects) : objects };
 }
-// Version 1 checkpoints retain their exact input representation when resumed.
-// Version 2 requirements cite ConOps objects/revisions without re-embedding their
-// implementation graphs. Those immutable graphs remain in the cited artifact.
-export function projectInputSources(config, upstream, base = captureSources(config), { evidenceVersion = 2, savedSources, onProgress = () => {} } = {}) {
+// An immutable excerpt belongs to the draft's pinned diagram.
+function verifiedRepositoryExcerpts(savedSources, baseEntries) {
+  const excerpts = (savedSources?.entries || []).filter(entry => entry.sourceType === 'repository-excerpt');
+  for (const { id, ...body } of excerpts) {
+    if (id !== 'repository:' + semanticHash(body) || !baseEntries.some(entry => entry.sourceType === 'architecture-diagram' && entry.id === body.diagramId)) {
+      throw new Error('Repository evidence changed. Generate a fresh update.');
+    }
+  }
+  return excerpts;
+}
+
+function projectDependencies(config, upstream, evidenceHash) {
   const parentTemplate = upstreamRequirementTemplate(config);
-  const hashed = new WeakMap(), projections = new WeakMap();
-  let checkedCharacters = 0;
-  const legacyHash = value => {
-    if (value && typeof value === 'object' && hashed.has(value)) return hashed.get(value);
-    let previous = 0;
-    const result = semanticHash(value, { onProgress: ({ characters }) => {
-      checkedCharacters += characters - previous; previous = characters;
-      onProgress({ percent: 40, stage: 'Verifying saved source content', checkedCharacters });
-    } });
-    if (value && typeof value === 'object') hashed.set(value, result);
-    return result;
-  };
-  const projection = original => {
-    if (!projections.has(original)) { const { snapshot, ...source } = original; projections.set(original, [legacyHash(source), source]); }
-    return projections.get(original);
-  };
-  const evidenceHash = evidenceVersion >= 2 ? createProjectEvidenceHash() : legacyHash;
   // Legacy records store the template only on metadata. The scoped boundary
   // is recorded separately in the configuration.
   const isParent = meta => isRequirementParent(parentTemplate, {templateId:meta?.templateId, csciScope:meta?.config?.csciScope});
@@ -140,39 +134,77 @@ export function projectInputSources(config, upstream, base = captureSources(conf
     if (!parents.length) throw new Error(`Generate the project’s ${getTemplate(parentTemplate).name} before deriving this specification.`);
     assertRequirementStatements(parentTemplate, parents.map(parent => parent.objects));
   }
+  return { dependencies, isParent };
+}
+
+const dependencyReferences = dependencies => dependencies.map(({ objects, meta, ...reference }) => reference);
+
+export function verifyProjectDraftInputs(config, upstream, liveHash, savedSources, onProgress) {
+  if (liveHash !== (savedSources.baseHash || savedSources.hash)) return false;
+  const projectEvidenceVersion = savedSources.projectEvidenceVersion;
+  const evidenceHash = projectEvidenceVersion >= 2 ? createProjectEvidenceHash({ projectEvidenceVersion, onProgress }) : semanticHash;
+  const { dependencies } = projectDependencies(config, upstream, evidenceHash);
+  verifiedRepositoryExcerpts(savedSources, savedSources.entries);
+  const identities = refs => refs.map(({ title, ...ref }) => ref);
+  return sameEvidence(identities(dependencyReferences(dependencies)), identities(savedSources.dependencies || []));
+}
+
+// Version 1 checkpoints retain their exact input representation when resumed.
+// Version 2 requirements cite ConOps objects/revisions without re-embedding their
+// implementation graphs. Those immutable graphs remain in the cited artifact.
+export function projectInputSources(config, upstream, base = captureSources(config), { evidenceVersion = PROJECT_EVIDENCE_VERSION, savedSources, onProgress = () => {} } = {}) {
+  const parentTemplate = upstreamRequirementTemplate(config);
+  const hashed = new WeakMap(), projections = new WeakMap();
+  let checkedCharacters = 0;
+  const legacyHash = value => {
+    if (value && typeof value === 'object' && hashed.has(value)) return hashed.get(value);
+    let previous = 0;
+    const result = semanticHash(value, { onProgress: ({ characters }) => {
+      checkedCharacters += characters - previous; previous = characters;
+      onProgress({ percent: 40, stage: 'Verifying saved source content', checkedCharacters });
+    } });
+    if (value && typeof value === 'object') hashed.set(value, result);
+    return result;
+  };
+  const projection = original => {
+    if (!projections.has(original)) {
+      const { snapshot, ...source } = original;
+      const { element, ...reference } = source;
+      projections.set(original, [legacyHash(usesCompactEvidence(source.diagramHash) ? reference : source), source]);
+    }
+    return projections.get(original);
+  };
+  const evidenceHash = evidenceVersion >= 2 ? createProjectEvidenceHash({ projectEvidenceVersion: evidenceVersion,
+    onProgress: completed => onProgress({ percent: 40, stage: 'Checking upstream document citations', progressLabel: `${completed.toLocaleString()} values checked` }),
+  }) : legacyHash;
+  const contentHashAlgorithm = evidenceVersion >= 2 ? `tree-v${evidenceVersion}` : null;
+  const { dependencies, isParent } = projectDependencies(config, upstream, evidenceHash);
   const entries = [...(parentTemplate ? base.entries.filter(entry => entry.sourceType === 'project' || entry.sourceType === 'hazard-derived-requirement' || (config.templateId === 'system-spec' && entry.workspaceType === 'functional' && entry.sourceType.startsWith('architecture-'))) : base.entries), ...dependencies.flatMap(dependency => parentTemplate && isParent(dependency.meta)
-    ? requirementSourceEntries(dependency.meta, dependency.objects, dependency.revision, evidenceHash, evidenceVersion >= 2 ? 'tree-v2' : null)
+    ? requirementSourceEntries(dependency.meta, dependency.objects, dependency.revision, evidenceHash, contentHashAlgorithm)
     : config.templateId === 'safety-requirements'
     ? consolidatedHazardSources(dependency.meta, dependency.objects, dependency.revision)
     : orderedObjects(dependency.objects).filter(object => object.kind !== 'section').map(object => ({
     id: `artifact-object:${dependency.artifactId}:${object.id}`, sourceType: 'artifact-object', templateId: dependency.meta.templateId,
     artifactId: dependency.artifactId, artifactTitle: dependency.title, objectId: object.id,
-    revision: dependency.revision, contentHash: evidenceHash(object), ...(evidenceVersion >= 2 ? { contentHashAlgorithm: 'tree-v2' } : {}), title: object.title,
+    revision: dependency.revision, contentHash: evidenceHash(object), ...(contentHashAlgorithm ? { contentHashAlgorithm } : {}), title: object.title,
     text: artifactObjectText(object), attributes: object.attributes || {}, content: object.content || null, status: object.status || null, kind: object.kind, evidenceIssue: object.evidenceIssue || null,
     ownerProjects: [...new Map((object.sourceEvidence || []).flatMap(e => e.ownerProjects || []).map(owner => [ownerKey(owner), owner])).values()],
     upstreamSourceIds: object.sourceIds || [],
     architectureEvidence: evidenceVersion >= 2 && usesConops(config) && dependency.meta.templateId === 'conops' ? [] : [...new Map((object.sourceEvidence || []).flatMap(source => source.sourceType?.startsWith('architecture-') ? [source] : source.architectureEvidence || []).map(projection)).values()],
   })))];
-  // An immutable excerpt belongs to the draft's pinned diagram, not the current branch.
-  for (const entry of savedSources?.entries || []) {
-    if (entry.sourceType !== 'repository-excerpt') continue;
-    const {id,...body} = entry;
-    if (id !== 'repository:' + semanticHash(body) || !base.entries.some(e => e.sourceType === 'architecture-diagram' && e.id === entry.diagramId)) {
-      throw new Error('Repository evidence changed. Generate a fresh update.');
-    }
-    entries.push(entry);
-  }
-  const manifest = { ...base, ...(evidenceVersion >= 2 ? { projectEvidenceVersion: evidenceVersion } : {}), baseHash: base.hash, entries, dependencies: dependencies.map(({ objects, meta, ...reference }) => reference) };
+  entries.push(...verifiedRepositoryExcerpts(savedSources, base.entries));
+  const manifest = { ...base, ...(evidenceVersion >= 2 ? { projectEvidenceVersion: evidenceVersion } : {}), baseHash: base.hash, entries, dependencies: dependencyReferences(dependencies) };
   delete manifest.hash;
   const size = ['architecture', 'hazard-tracking-list'].includes(config.templateId) ? 0 : sourceManifestSize(manifest);
   if (size > DOCUMENT_EVIDENCE_LIMIT) throw new Error(`${config.title || 'This document'} needs ${sizeDescription(size)} of distinct project evidence, above the evidence limit of ${sizeDescription(DOCUMENT_EVIDENCE_LIMIT)}. Saved work is retained; no selected sources have been discarded.`);
+  if (!savedSources || usesCompactEvidence(base.hash)) manifest.hash = hashProjectManifest(manifest, legacyHash);
   if (savedSources) {
     if (!sameProjectInputs(savedSources, manifest)) throw new Error('Sources or upstream documents changed. Choose Generate fresh update to rebuild proposals; accepted edits are preserved.');
     // Exact comparison verified every input. Retain the original checkpoint and
     // its canonical hash instead of rehashing expanded legacy evidence.
     return savedSources;
   }
-  return { ...manifest, hash: legacyHash(manifest) };
+  return manifest;
 }
 // Renaming a document does not change the content cited by saved proposals.
 // Keep the saved manifest (and its original labels) intact when comparing inputs.
@@ -198,9 +230,11 @@ export function engineeringProjectTrace(program, records, draft = false) {
   // contain large evidence snapshots that most graph nodes never need to hash.
   const hashes = new WeakMap();
   const evidenceHash = createProjectEvidenceHash();
-  const trackingRecords = new Map();
+  const referenceHash = createProjectEvidenceHash({ projectEvidenceVersion: 3 });
+  const trackingRecords = new Map(), sourceHashes = new WeakMap();
   const objectHash = (object, algorithm) => {
     if (!object) return undefined;
+    if (algorithm === 'tree-v3') return referenceHash(object);
     if (algorithm === 'tree-v2') return evidenceHash(object);
     if (!hashes.has(object)) hashes.set(object, semanticHash(object));
     return hashes.get(object);
@@ -244,7 +278,8 @@ export function engineeringProjectTrace(program, records, draft = false) {
             gaps.push({ artifactId: data.meta.id, objectId: object.id, message: `${object.title}: cited ${source.artifactTitle} revision ${source.revision}; review against its current revision` });
           }
         } else {
-          sourceNode = `source:${source.id}:${semanticHash(source)}`;
+          if (!sourceHashes.has(source)) sourceHashes.set(source, semanticHash(architectureEvidenceIdentity(source)));
+          sourceNode = `source:${source.id}:${sourceHashes.get(source)}`;
           addNode({ id: sourceNode, title: source.title, type: source.sourceType || 'source', evidence: source });
         }
         link(object.id, sourceNode, 'refines');

@@ -42,11 +42,17 @@ export async function rawRecord(db, store, key, { signal } = {}) {
     signal?.addEventListener('abort', stop, { once: true });
   });
 }
-export async function putRawRecord(db, store, key, value) {
+export async function putRawRecord(db, store, key, value, { signal } = {}) {
+  aborted(signal);
   const tx = db.transaction(store, 'readwrite');
   const done = transactionDone(tx);
-  try { tx.objectStore(store).put({ key, value }); } catch (error) { tx.abort(); await done.catch(() => {}); throw error; }
-  await done;
+  const stop = () => { try { tx.abort(); } catch {} };
+  signal?.addEventListener('abort', stop, { once: true });
+  try {
+    try { tx.objectStore(store).put({ key, value }); }
+    catch (error) { stop(); await done.catch(() => {}); throw error; }
+    await done;
+  } finally { signal?.removeEventListener('abort', stop); }
 }
 async function digest(text) {
   const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
@@ -164,40 +170,75 @@ export function freezeEvidence(value) {
   for (const child of Object.values(value)) freezeEvidence(child);
   return Object.freeze(value);
 }
-const evidencePath = path => (path.length >= 2 && (
-  (path[path.length - 2] === 'codeEvidence' && ['files', 'sourceFunctions'].includes(path[path.length - 1])) ||
-  (path[path.length - 2] === 'sourceEvidence' && path[path.length - 1] === 'functions'))) || (path.length >= 3 && (
-  (path[path.length - 3] === 'codeEvidence' && ['files', 'sourceFunctions'].includes(path[path.length - 2])) ||
-  (path[path.length - 3] === 'sourceEvidence' && path[path.length - 2] === 'functions')));
+const evidenceField = (parent, field) => (parent === 'codeEvidence' && (field === 'files' || field === 'sourceFunctions')) ||
+  (parent === 'sourceEvidence' && (field === 'files' || field === 'functions'));
+const evidencePath = path => evidenceField(path[path.length - 2], path[path.length - 1]) ||
+  evidenceField(path[path.length - 3], path[path.length - 2]);
 
-function recordReader(db, store, { signal, cacheBytes = 4 * 1024 * 1024, immutableEvidence = false, onMetrics, prefetchedParts } = {}) {
+function recordReader(db, store, { signal, cacheBytes = 4 * 1024 * 1024, immutableEvidence = false, onMetrics, prefetchedParts, consumeParts = false, parallelRows = false, sharedEvidenceLimit = Infinity, sharedEvidenceBytes = Infinity } = {}) {
   const cache = new Map(), evidence = new Map();
-  let bytes = 0, peakCacheBytes = 0, chunksRead = 0, lastYield = Date.now();
+  let bytes = 0, evidenceBytes = 0, peakCacheBytes = 0, chunksRead = 0, lastYield = Date.now();
+  let yielding;
   const tick = async () => {
     aborted(signal);
-    if (Date.now() - lastYield >= 8) { await pause(); lastYield = Date.now(); aborted(signal); }
+    if (!yielding && Date.now() - lastYield >= 8) {
+      yielding = pause().then(() => { lastYield = Date.now(); yielding = null; });
+    }
+    // Concurrent readers resume together so they can share the next IDB read.
+    if (yielding) { await yielding; aborted(signal); }
   };
+  // A page has at most PAGE active rows. Coalesce their next misses into
+  // one read-only transaction, including misses below the row descriptors.
+  let pending;
+  function readPart(key) {
+    if (!parallelRows) return rawRecord(db, store, key, {signal});
+    if (!pending) {
+      const batch = {refs:new Set(), values:new Map()};
+      batch.ready = Promise.resolve().then(() => {
+        pending = null;
+        const records = Array.from(batch.refs, root => ({format:FORMAT, root}));
+        return prefetchRowParts(db, store, records, {signal}, batch.values);
+      });
+      pending = batch;
+    }
+    const batch = pending;
+    batch.refs.add(key);
+    return batch.ready.then(() => batch.values.get(key));
+  }
   const part = async key => {
     await tick();
     let text = cache.get(key);
     if (text !== undefined) { cache.delete(key); cache.set(key, text); }
     else {
-      text = prefetchedParts?.has(key) ? prefetchedParts.get(key) : await rawRecord(db, store, key, { signal }); chunksRead++;
+      text = prefetchedParts?.has(key) ? prefetchedParts.get(key) : await readPart(key);
+      if (consumeParts) prefetchedParts.delete(key);
       if (typeof text !== 'string') throw new Error('Saved analysis is missing a data chunk. Restore its complete backup.');
+      // Several rows can request the same immutable chunk in one batch.
+      if (cache.has(key)) return parsePart(text);
+      chunksRead++;
       const size = text.length * 2;
       while (bytes + size > cacheBytes && cache.size) { const oldest = cache.keys().next().value; bytes -= cache.get(oldest).length * 2; cache.delete(oldest); }
       if (size <= cacheBytes) { cache.set(key, text); bytes += size; peakCacheBytes = Math.max(peakCacheBytes, bytes); }
       onMetrics?.({ cacheBytes: bytes, peakCacheBytes, chunksRead });
     }
+    return parsePart(text);
+  };
+  function parsePart(text) {
     const node = JSON.parse(text);
     if (!Array.isArray(node) || node.length !== 2 || !['value', 'array', 'object', 'pages', 'string'].includes(node[0])) throw new Error('Unsupported analysis storage chunk.');
     if (['array', 'object', 'pages'].includes(node[0]) && !Array.isArray(node[1])) throw new Error('Invalid analysis storage page.');
     return node;
-  };
-  const decode = async (key, advance = () => {}, weight = 1, path = [], parents = new Set()) => {
+  }
+  const decode = async (key, advance = () => {}, weight = 1, path = [], parents = new Set(), charge) => {
     if (parents.has(key)) throw new Error('Cyclic analysis storage chunk.');
     const shared = immutableEvidence && evidencePath(path);
-    if (shared && evidence.has(key)) { advance(weight); return evidence.get(key); }
+    if (shared && evidence.has(key)) {
+      const value = evidence.get(key);
+      if (sharedEvidenceLimit !== Infinity || sharedEvidenceBytes !== Infinity) { evidence.delete(key); evidence.set(key, value); }
+      charge?.(value.data);
+      advance(weight);
+      return value.data;
+    }
     const next = new Set(parents); next.add(key);
     const [type, data] = await part(key);
     const partWeight = weight / Math.max(1, data?.length || 0);
@@ -206,36 +247,136 @@ function recordReader(db, store, { signal, cacheBytes = 4 * 1024 * 1024, immutab
       const childPath = [...path, name];
       if (Object.prototype.hasOwnProperty.call(entry, 'ref')) {
         if (typeof entry.ref !== 'string') throw new Error('Invalid analysis storage reference.');
-        return decode(entry.ref, advance, partWeight, childPath, next);
+        return decode(entry.ref, advance, partWeight, childPath, next, charge);
       }
       if (!Object.prototype.hasOwnProperty.call(entry, 'value')) throw new Error('Invalid analysis storage entry.');
+      charge?.(entry.value);
       advance(partWeight); return immutableEvidence && evidencePath(childPath) ? freezeEvidence(entry.value) : entry.value;
     };
     let result;
-    if (type === 'value') { advance(weight); result = data; }
-    else if (type === 'string') result = (await decode(data, advance, weight, path, next)).join('');
+    if (type === 'value') { charge?.(data); advance(weight); result = data; }
+    else if (type === 'string') {
+      result = (await decode(data, advance, weight, path, next, charge)).join('');
+      charge?.(result);
+    }
+    else if (parallelRows && type === 'array' && path.length === 0) {
+      // Parallelize only the outer row array. Nested fan-out stays sequential.
+      result = [];
+      if (!data.length) advance(weight);
+      for (let i = 0; i < data.length; i += PAGE) {
+        const batch = data.slice(i,i+PAGE).map((entry,j) => child(entry,i+j));
+        const settled = await Promise.allSettled(batch);
+        for (const item of settled) {
+          if (item.status === 'rejected') throw item.reason;
+          result.push(item.value);
+        }
+      }
+    }
     else {
       if (!data.length) advance(weight);
       result = type === 'object' ? {} : [];
+      charge?.(result);
       // Sequential decoding bounds pending work as well as cached bytes.
       for (let i = 0; i < data.length; i++) {
         if (type === 'array') result.push(await child(data[i], i));
         else if (type === 'object') {
           if (!Array.isArray(data[i]) || data[i].length !== 2 || typeof data[i][0] !== 'string') throw new Error('Invalid analysis storage property.');
           const [name, entry] = data[i];
+          charge?.(name);
           Object.defineProperty(result, name, {value: await child(entry, name), enumerable: true, writable: true, configurable: true});
         } else {
           if (typeof data[i] !== 'string') throw new Error('Invalid analysis storage page reference.');
-          const page = await decode(data[i], advance, partWeight, path, next);
+          const page = await decode(data[i], advance, partWeight, path, next, charge);
           if (Array.isArray(page)) { for (const entry of page) result.push(entry); }
           else { if (Array.isArray(result)) result = {}; for (const name of Object.keys(page)) Object.defineProperty(result, name, {value:page[name], enumerable:true, writable:true, configurable:true}); }
         }
       }
     }
-    if (shared) { freezeEvidence(result); evidence.set(key, result); }
+    if (shared) {
+      if (evidence.has(key)) return evidence.get(key).data;
+      freezeEvidence(result);
+      const size = sharedEvidenceBytes === Infinity ? 0 : estimateRecordBytes(result, sharedEvidenceBytes);
+      if (size <= sharedEvidenceBytes) {
+        while (evidence.size && (evidence.size >= sharedEvidenceLimit || evidenceBytes + size > sharedEvidenceBytes)) {
+          const oldest = evidence.keys().next().value;
+          evidenceBytes -= evidence.get(oldest).size;
+          evidence.delete(oldest);
+        }
+        evidence.set(key, { data: result, size });
+        evidenceBytes += size;
+      }
+    }
     return result;
   };
-  return { part, decode, tick };
+  return { part, decode, tick, decodeBounded: (ref, charge) => decode(ref, undefined, undefined, undefined, undefined, charge) };
+}
+
+// Large desktop snapshots contain many small, hash-addressed parts. Read
+// disjoint key ranges in batches instead of waiting for each child lookup.
+// Only one load may borrow the extra memory. The map lives for one read.
+let prefetchBusy = false;
+async function prefetchArchitectureParts(db, store, prefix, options, parts) {
+  const {signal, canPrefetch, onProgress} = options;
+  const range = IDBKeyRange.bound(prefix, prefix + '\uffff', true);
+  const total = await requestValue(db.transaction(store, 'readonly').objectStore(store).count(range));
+  if (total < 1024 || total > 350000) return;
+  const maxBytes = 3 * 1024 ** 3;
+  let bytes = 0, stopped = false, reported = 0;
+  async function scan(digit) {
+    const start = prefix + digit;
+    let lower = start;
+    while (!stopped) {
+      aborted(signal);
+      if (!canPrefetch()) { stopped = true; break; }
+      const tx = db.transaction(store, 'readonly');
+      const keys = IDBKeyRange.bound(lower, start + '\uffff', true);
+      const rows = await requestValue(tx.objectStore(store).getAll(keys, 128));
+      aborted(signal);
+      if (stopped) break;
+      for (const row of rows) {
+        if (typeof row.value !== 'string') continue;
+        bytes += 128 + 2 * (row.key.length + row.value.length);
+        if (bytes > maxBytes) { stopped = true; break; }
+        parts.set(row.key, row.value);
+      }
+      const percent = Math.floor(parts.size * 50 / total);
+      if (percent > reported) { reported = percent; onProgress?.(percent); }
+      if (rows.length < 128) break;
+      lower = rows[rows.length - 1].key;
+    }
+  }
+  const hex = '0123456789abcdef';
+  for (let i = 0; i < hex.length && !stopped; i += 4) {
+    const results = await Promise.allSettled(Array.from(hex.slice(i, i + 4), scan));
+    aborted(signal);
+    if (results.some(result => result.status === 'rejected')) stopped = true;
+  }
+  if (stopped) parts.clear();
+}
+
+export async function hydrateArchitectureRows(db, store, scope, record, options) {
+  const prefix = scope + PART;
+  if (prefetchBusy || !options.canPrefetch?.() || !isChunkedRecord(record) ||
+      !record.root?.startsWith(prefix)) return hydrateRecord(db, store, record, options);
+  prefetchBusy = true;
+  const parts = new Map();
+  try {
+    try {
+      await prefetchArchitectureParts(db, store, prefix, options, parts);
+    } catch (error) {
+      // Optional range reads must never prevent a normal keyed read.
+      aborted(options.signal);
+      parts.clear();
+    }
+    if (!parts.size) return await hydrateRecord(db, store, record, options);
+    return await hydrateRecord(db, store, record, {
+      ...options, prefetchedParts: parts, consumeParts:true,
+      onProgress: percent => options.onProgress?.(50 + Math.floor(percent / 2)),
+    });
+  } finally {
+    parts.clear();
+    prefetchBusy = false;
+  }
 }
 
 export async function hydrateRecord(db, store, value, options = {}) {
@@ -433,20 +574,43 @@ export async function* iterateRecordArrayDescriptors(db, store, value, options =
 }
 
 // Project metadata without decoding codeEvidence/sourceEvidence siblings.
-export async function readRecordFields(db, store, value, names, options = {}) {
-  const wanted=new Set(names),reader=recordReader(db,store,options),result={};
-  async function visit(ref,parents=new Set()) {
+function inlineFields(value, fields) {
+  const result = {};
+  for (const [name, nested] of fields) {
+    if (value?.[name] !== undefined) result[name] = nested && value[name] && typeof value[name] === 'object'
+      ? inlineFields(value[name], nested) : value[name];
+  }
+  return result;
+}
+const fieldMap = names => new Map(names.map(name => Array.isArray(name) ? [name[0], fieldMap(name[1])] : [name, null]));
+
+async function projectRecordFields(reader, value, wanted) {
+  const result = {};
+  async function visit(ref, fields, target, parents = new Set()) {
     if(parents.has(ref))throw new Error('Cyclic analysis storage chunk.');
     const next=new Set(parents);next.add(ref);
     const [type,data]=await reader.part(ref);
-    if(type==='pages'){for(const page of data)await visit(page,next);}
-    else if(type==='value'){for(const name of wanted)if(data?.[name]!==undefined)result[name]=data[name];}
-    else if(type==='object'){for(const [name,entry] of data)if(wanted.has(name))result[name]=Object.prototype.hasOwnProperty.call(entry,'ref')?await reader.decode(entry.ref):entry.value;}
+    if(type==='pages'){for(const page of data)await visit(page,fields,target,next);}
+    else if(type==='value')Object.assign(target,inlineFields(data,fields));
+    else if(type==='object'){
+      for(const [name,entry] of data){
+        if(!fields.has(name))continue;
+        const nested=fields.get(name);
+        if(Object.prototype.hasOwnProperty.call(entry,'ref')){
+          if(nested){target[name]={};await visit(entry.ref,nested,target[name],next);}
+          else target[name]=await reader.decode(entry.ref,undefined,undefined,[name]);
+        }else target[name]=nested && entry.value && typeof entry.value==='object' ? inlineFields(entry.value,nested) : entry.value;
+      }
+    }
     else throw new Error('Saved relationship is not an object.');
   }
-  if(isChunkedRecord(value))await visit(value.root);
-  else for(const name of names)if(value?.[name]!==undefined)result[name]=value[name];
+  if(!isChunkedRecord(value))return inlineFields(value,wanted);
+  await visit(value.root,wanted,result);
   return result;
+}
+
+export function readRecordFields(db, store, value, names, options = {}) {
+  return projectRecordFields(recordReader(db,store,options),value,fieldMap(names));
 }
 
 // Bounded root prefetch amortizes IndexedDB transaction overhead. Only row
@@ -476,7 +640,8 @@ export async function readRecordFieldsBatch(db, store, values, names, options = 
   // can share its root records. Never carry the map across batches.
   const prefetchedParts=options.batchRoots || new Map();
   await prefetchRowParts(db,store,values,options,prefetchedParts,!!options.batchRoots);
-  return Promise.all(values.map(value=>readRecordFields(db,store,value,names,{...options,prefetchedParts})));
+  const wanted=fieldMap(names),reader=recordReader(db,store,{...options,prefetchedParts});
+  return Promise.all(values.map(value=>projectRecordFields(reader,value,wanted)));
 }
 
 // Whole-source reads share immutable evidence across batches. Prefetch only
@@ -504,6 +669,14 @@ export async function hydrateRecordRows(db,store,record,options={}) {
 // One reader per selection preserves shared immutable evidence across rows,
 // without caching unrelated rows or mutable relationship objects.
 export async function hydrateRecordSelection(db, store, values, options = {}) {
+  if (options.parallelRows) {
+    const result = [];
+    for await (const batch of hydrateRecordBatches(db, store, values, options)) {
+      result.push(...batch);
+      options.onRows?.(result.length, values.length);
+    }
+    return result;
+  }
   const reader=recordReader(db,store,options),result=[];
   for(const value of values){
     aborted(options.signal);
@@ -512,6 +685,69 @@ export async function hydrateRecordSelection(db, store, values, options = {}) {
     await reader.tick();
   }
   return result;
+}
+
+// Estimate retained JSON memory without materializing a serialized row.
+function estimateRecordBytes(value, limit) {
+  let bytes = 0;
+  function visit(item) {
+    bytes += 64;
+    if (typeof item === 'string') bytes += item.length * 2;
+    else if (item && typeof item === 'object') {
+      for (const [key, child] of Object.entries(item)) {
+        bytes += key.length * 2;
+        if (bytes > limit || !visit(child)) return false;
+      }
+    }
+    return bytes <= limit;
+  }
+  return visit(value) ? bytes : Infinity;
+}
+
+// Row sizes are unknown until they are decoded. Process one row at a time,
+// keeping only a bounded shared-evidence cache and prefetched row headers.
+export function createRecordRowVisitor(db, store, options = {}) {
+  const prefetchedParts = new Map();
+  const reader = recordReader(db, store, { ...options, prefetchedParts });
+  return async (descriptors, visit, onLargeRow) => {
+    const maxRowBytes = options.maxRowBytes;
+    await prefetchRowParts(db, store, descriptors, options, prefetchedParts);
+    for (const descriptor of descriptors) {
+      aborted(options.signal);
+      if (maxRowBytes) {
+        let remaining = maxRowBytes;
+        const charge = value => {
+          remaining -= estimateRecordBytes(value, remaining);
+          if (remaining < 0) throw Object.assign(new Error('Saved row exceeds the concurrent hydration budget.'), { code: 'ROW_HYDRATION_BUDGET' });
+        };
+        try {
+          if (isChunkedRecord(descriptor)) await visit(await reader.decodeBounded(descriptor.root, charge));
+          else { charge(descriptor); await visit(descriptor); }
+        } catch (error) {
+          if (error.code !== 'ROW_HYDRATION_BUDGET') throw error;
+          onLargeRow();
+        }
+      } else await visit(isChunkedRecord(descriptor) ? await reader.decode(descriptor.root) : descriptor);
+      await reader.tick();
+    }
+  };
+}
+
+// Keep one reader across batches so repeated immutable evidence stays shared.
+// Validation can release row bodies after each batch without retaining a
+// complete hydrated repository.
+export async function* hydrateRecordBatches(db, store, descriptors, options = {}) {
+  const prefetchedParts = new Map(), reader = recordReader(db, store, { ...options, prefetchedParts });
+  const width = options.batchSize || 32;
+  for (let start = 0; start < descriptors.length; start += width) {
+    const batch = descriptors.slice(start, start + width);
+    await prefetchRowParts(db, store, batch, options, prefetchedParts);
+    const results = await Promise.allSettled(batch.map(value => isChunkedRecord(value) ? reader.decode(value.root) : value));
+    yield results.map(result => {
+      if (result.status === 'rejected') throw result.reason;
+      return result.value;
+    });
+  }
 }
 
 // Scan metadata in bounded batches without decoding unrelated source evidence.

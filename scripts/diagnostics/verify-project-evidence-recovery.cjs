@@ -82,7 +82,7 @@ app.whenReady().then(async () => {
     report.verifiedDocuments=finished.progress.filter(event=>event.stage==='Verifying completed document sources').length;
     db.close();return report;
   })()`);
-  assert(result.cancelled && result.absentAfterCancel); assert.equal(result.evidenceVersion,2);
+  assert(result.cancelled && result.absentAfterCancel); assert.equal(result.evidenceVersion,3);
   assert.equal(result.upstreamRelationships,140000);assert.equal(result.upstreamVersion,2);assert.equal(result.legacyResumes.length,4);assert(result.legacyResumes.every(item=>item.state==='ready'&&item.completedSections===6&&item.hashPreserved&&item.formatPreserved));assert.equal(result.safetyRequirements,3);
   assert(result.sourceBytes<10000);assert(result.resultBytes<1000);assert(result.ticks>0);assert(result.maxGapMs<1000);
   assert.equal(result.finalState,'ready');assert.equal(result.verifiedDocuments,5);

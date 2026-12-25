@@ -5,6 +5,11 @@ const text = value => String(value || '').trim();
 // Legacy rows allocate the caller only. Resolve a callee from its own saved
 // identity instead of silently assigning it to the caller's CSCI.
 export function architectureEndpointResolver(rows) {
+  const fallback = (row, side) => side === 'from' ? row.architecture || {} : row.fromArchitecture || row.architecture || {};
+  const saved = (row, side) => row[`${side}Architecture`] || fallback(row, side);
+  // Explicit endpoint allocations are already authoritative. Legacy endpoints
+  // without a file cannot look up an owner by identity.
+  if (!rows.some(row => (!row.fromArchitecture && text(row.fromFile)) || (!row.toArchitecture && text(row.toFile)))) return saved;
   const owners = new Map();
   const identity = (row, side) => JSON.stringify([text(row[`${side}File`]).replace(/\\/g, '/'), text(row[side] || row[`${side}Function`])]);
   const add = (row, side, allocation, priority) => {
@@ -25,10 +30,10 @@ export function architectureEndpointResolver(rows) {
     if (row[`${side}Architecture`]) return row[`${side}Architecture`];
     const entry = text(row[`${side}File`]) ? owners.get(identity(row, side)) : null;
     if (entry?.values.size === 1) return entry.values.values().next().value;
-    if (side === 'from') return row.architecture || {};
+    if (side === 'from') return fallback(row, side);
     // Retain legacy scope membership when ownership is unavailable; this
     // does not establish a cross-CSCI interface.
-    return row.fromArchitecture || row.architecture || {};
+    return fallback(row, side);
   };
 }
 

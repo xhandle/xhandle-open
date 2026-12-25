@@ -1,5 +1,5 @@
 import { analysisScopes, traceAllocation } from './hazardAllocation';
-import { readCodeCsciRows, filterCsciRows } from './codeCsciSources';
+import { readCodeCsciRows, filterCsciRows, resolveCodeCsciSource } from './codeCsciSources';
 import { loadProjectHazardAnalysisRecordState } from '../../project-hazard-analysis/projectHazardAnalysisStorage';
 import { createHazardRowNormalizer } from '../../project-hazard-analysis/classificationResolutionStatus';
 import { getLatestCodeArchitectureHazardRun } from '../../code-architecture-hazard-analysis/codeArchitectureHazardStore';
@@ -86,21 +86,37 @@ async function functionalSources(owner, storage) {
 // allowed; an existing unreadable analysis must not be silently omitted.
 export async function captureSavedSafetyRequirementSources(owners, storage = localStorage, {signal,onProgress,architectureSources = []} = {}) {
   const entries=[];
-  const scoped = [];
-  for (const source of architectureSources.filter(source => source.workspaceType === 'code-architecture' && source.csciKeys)) {
-    const {rows,repo} = await readCodeCsciRows(source,storage);
-    const selected = filterCsciRows(rows,source);
-    const traces = list => new Set(list.flatMap(row => [row.traceId, row.id, row.functionalModel?.traceId, ...(row.functionalModel?.sourceTraceIds || [])]).filter(Boolean).map(String));
-    scoped.push({source,aliases:[source.repoId,repo.repoId,repo.repoName].filter(Boolean).map(String),all:traces(rows),selected:traces(selected)});
-  }
+  const scoped = architectureSources.filter(source => source.workspaceType === 'code-architecture' && source.csciKeys);
+  const traces = rows => {
+    const ids = new Set();
+    for (const row of rows) {
+      for (const id of [row.traceId, row.id, row.functionalModel?.traceId, ...(row.functionalModel?.sourceTraceIds || [])]) {
+        if (id) ids.add(String(id));
+      }
+    }
+    return ids;
+  };
   for(const owner of owners) {
     if (signal?.aborted) throw new DOMException('Safety source capture cancelled.', 'AbortError');
-    const ownerScopes = scoped.filter(item => String(item.source.projectId) === String(owner.id) && item.source.workspaceType === owner.workspaceType);
+    const ownerScopes = scoped.filter(source => String(source.projectId) === String(owner.id) && source.workspaceType === owner.workspaceType);
     if (scoped.length && owner.workspaceType === 'code-architecture' && !ownerScopes.length) continue;
     const analyses=owner.workspaceType==='functional' ? await functionalSources(owner,storage) : await codeSources(owner,storage,{signal,skipIncomplete:true});
+    if (!analyses.length) continue;
+    const allocations = ownerScopes.map(source => {
+      const { repo } = resolveCodeCsciSource(source, storage);
+      return { source, aliases:[source.repoId,repo.repoId,repo.repoName].filter(Boolean).map(String) };
+    });
     for(const analysis of analyses) {
-      const scopes = analysisScopes(analysis.repoId, ownerScopes);
+      const scopes = analysisScopes(analysis.repoId, allocations);
       if (ownerScopes.length && !scopes.length) continue;
+      // Trace membership is required only for analyses that can contribute to
+      // these CSCIs. Most draft captures have no saved hazards to allocate.
+      for (const scope of scopes) {
+        if (scope.all) continue;
+        const { rows } = await readCodeCsciRows(scope.source, storage, { signal });
+        scope.all = traces(rows);
+        scope.selected = traces(filterCsciRows(rows, scope.source));
+      }
       const projectWide = String(analysis.repoId).startsWith('project-hazard:');
       const unresolved = [];
       const add = (headers, rows, records = false, offset = 0) => rows.forEach((raw, index) => {

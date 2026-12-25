@@ -4,10 +4,11 @@ import {diagnosticCheckpoint} from '../../lib/diagnosticOperations';
 import {readEntireArchitectureHazardSource,ensureArchitectureHazardCatalog,readArchitectureHazardSelection} from '../code-architecture-hazard-analysis/architectureHazardCatalog';
 import { notifyBackupDataChanged } from '../../lib/localBackupEvents';
 import { withDiagnosticOperation } from '../../lib/diagnosticOperations';
-import { readRecord, rawRecord, stageRecord, hydrateRecord, isChunkedRecord, isRecordPart, putRawRecord, transactionDone, writeRecord, inspectRecord, readRecordProperty, iterateRecordArray, countRecordArray } from '../code-architecture-storage/chunkedRecord';
+import { readRecord, rawRecord, stageRecord, hydrateArchitectureRows, hydrateRecord, isChunkedRecord, isRecordPart, putRawRecord, transactionDone, writeRecord, inspectRecord, readRecordProperty, iterateRecordArray, countRecordArray } from '../code-architecture-storage/chunkedRecord';
 export const XHANDLE_IDB_NAME = 'xhandle';
 export const XHANDLE_IDB_VERSION = 4;
 export const XHANDLE_IDB_CBA_STORE = 'copilot_baseline';
+export const ARCHITECTURE_VALIDATION_INDEX_SUFFIX = ':artifact-evidence-index:v2';
 export const codeArchitectureRowsKey = (projectId, repoId) => `cba:${projectId}:${repoId}`;
 export const codeArchitectureMetaKey = (projectId, repoId) => `cbaMeta:${projectId}:${repoId}`;
 export function openCbaIndexedDB({ signal } = {}) {
@@ -29,7 +30,9 @@ export function openCbaIndexedDB({ signal } = {}) {
     };
   });
 }
-const changed = () => notifyBackupDataChanged({db:XHANDLE_IDB_NAME, stores:[XHANDLE_IDB_CBA_STORE]});
+const changed = architectureSourceKey => notifyBackupDataChanged({
+  db:XHANDLE_IDB_NAME, stores:[XHANDLE_IDB_CBA_STORE], architectureSourceKey,
+});
 // Serialize mutations from this workspace before their first asynchronous read.
 // A delayed open must not let an older payload choose a newer publication as its
 // baseline. Different project/repository scopes remain independent.
@@ -84,7 +87,13 @@ export async function readCbaRowsFromIndexedDB(key, options) {
 export function readFirstCbaRowsFromIndexedDB(keys=[],options={}) {
   return withDiagnosticOperation('architecture.read',{},()=>readFirstCbaRowsNow(keys,options));
 }
-async function readFirstCbaRowsNow(keys = [], { onProgress, signal, immutableEvidence = false } = {}) {
+function desktopHasReadHeadroom() {
+  const desktop = typeof window !== 'undefined' && window.xhandleDesktop;
+  const memory = typeof performance !== 'undefined' && performance.memory;
+  return desktop?.stpaCapacity?.() === 16 && !desktop.memoryPressure?.() &&
+    memory?.jsHeapSizeLimit >= 4 * 1024 ** 3 && memory.usedJSHeapSize < memory.jsHeapSizeLimit * 0.55;
+}
+async function readFirstCbaRowsNow(keys = [], { onProgress, signal, immutableEvidence = false, readSelection } = {}) {
   const unique = [...new Set((Array.isArray(keys) ? keys : [keys]).filter(Boolean))];
   let reported = 0;
   const report = value => { if (signal?.aborted) return; reported = Math.max(reported, value); onProgress?.(reported); };
@@ -96,9 +105,26 @@ async function readFirstCbaRowsNow(keys = [], { onProgress, signal, immutableEvi
     for (const key of unique) {
       const value = await rawRecord(db, XHANDLE_IDB_CBA_STORE, key, { signal });
       if (!isChunkedRecord(value) && !Array.isArray(value)) continue;
+      if (readSelection && isChunkedRecord(value)) {
+        const rows = await readSelection(db, key, value);
+        if (rows) {
+          const deleted = await rawRecord(db, XHANDLE_IDB_CBA_STORE, `${unique[0]}:storage-deleted`, { signal });
+          if (!deleted) for (const alias of unique) {
+            const latest = await rawRecord(db, XHANDLE_IDB_CBA_STORE, alias, { signal });
+            if (!isChunkedRecord(latest) && !Array.isArray(latest)) continue;
+            if (alias === key && latest.root === value.root) return { key, rows, found: true, selected: true, root: value.root };
+            break;
+          }
+          throw new Error('Saved architecture changed during preparation. Retry with the current sources.');
+        }
+      }
       // These keys are alternative locations, not three equal parts of a load.
       // Give the actual record the full progress range, regardless of aliases.
-      const rows = await hydrateRecord(db, XHANDLE_IDB_CBA_STORE, value, { signal, immutableEvidence, onProgress: percent => report(Math.min(99, percent)) });
+      const rows = await hydrateArchitectureRows(db, XHANDLE_IDB_CBA_STORE, key, value, {
+        signal, immutableEvidence, parallelRows: immutableEvidence,
+        canPrefetch: immutableEvidence ? desktopHasReadHeadroom : undefined,
+        onProgress: percent => report(Math.min(99, percent)),
+      });
       if (Array.isArray(rows)) { report(100); return {key, rows:architectureRows(rows), found:true}; }
     }
   } finally {
@@ -128,7 +154,7 @@ async function writeCbaRowsToIndexedDBNow(key, rows, options) {
   try {
     const data=Array.isArray(rows)?rows:[];
     const record=await writeRecord(db, XHANDLE_IDB_CBA_STORE, key, data, {...options,removeKeys:[`${key}:storage-deleted`,`${key}:storage-cleanup-pending`]});
-    changed();
+    changed(key);
     await cacheHazardOutline(db,key,record,data,options?.signal);
     return true;
   }
@@ -182,7 +208,7 @@ async function writeImportedArchitectureRunRecordsNow(key, records = [], rows, {
         tx.objectStore(XHANDLE_IDB_CBA_STORE).delete(`${key}:storage-cleanup-pending`);
       }}
     catch(error) {tx.abort();await done.catch(()=>{});throw error;}
-    await done; changed();
+    await done; changed(Array.isArray(rows) ? key : undefined);
   } finally { db.close(); }
 }
 const revision = value => isChunkedRecord(value) ? value.root : JSON.stringify(value || []);
@@ -334,7 +360,7 @@ async function recoverArchitecturePublicationNow(scope, checkpointKey, signal, {
         await new Promise(resolve => setTimeout(resolve, 100 * (attempt + 1)));
       } finally { signal?.removeEventListener('abort', stop); }
     }
-    pendingInMemory.delete(checkpointKey); runInterruptions.delete(checkpointKey); changed();
+    pendingInMemory.delete(checkpointKey); runInterruptions.delete(checkpointKey); changed(scope);
     return { ...(summaryOnly ? {rowCount} : {rows}), metadata:{...ready.metadata, rowCount, storageSaved:true, storageError:''}};
   } finally { db.close(); }
 }

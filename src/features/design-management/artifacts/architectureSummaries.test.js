@@ -1,4 +1,4 @@
-import { architectureSummaryTargets, architectureSummaryDiagram, summarizeArchitectureObjects } from './architectureSummaries';
+import { architectureSummaryBatches, architectureSummaryTargets, architectureSummaryDiagram, summarizeArchitectureObjects } from './architectureSummaries';
 import { codeDisplayDiagram } from './codeArchitectureDisplay';
 import { codeArchitectureCanvas } from './codeArchitectureCanvas';
 
@@ -27,4 +27,13 @@ test('summaries target selected CSCIs and mutual interfaces, preserve evidence a
 test('summary generation excludes interfaces to unselected CSCIs', () => {
   const scoped = { ...diagram, csciKeys: [diagram.csciKeys[0]] };
   expect(architectureSummaryTargets({ entries: [scoped, ...sources.entries.slice(1)] }).map(s => s.elementId)).toEqual(['a']);
+});
+
+test('annotation batches cover each source once and cap both target count and input size', () => {
+  const targets = Array.from({ length: 24 }, (_, index) => ({ id: `element:${index}`, sourceType: 'architecture-element', title: `Component ${index}` }));
+  const batches = architectureSummaryBatches(targets);
+  expect(batches.map(batch => batch.length)).toEqual([8, 8, 8]);
+  expect(batches.flat().map(source => source.id)).toEqual(targets.map(source => source.id));
+  const long = targets.slice(0, 3).map(source => ({ ...source, text: 'evidence '.repeat(3000) }));
+  expect(architectureSummaryBatches(long).map(batch => batch.length)).toEqual([1, 1, 1]);
 });

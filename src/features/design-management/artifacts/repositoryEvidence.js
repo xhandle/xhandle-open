@@ -24,8 +24,11 @@ export function assertSafeRepositoryEvidence(entries) {
 
 function locations(snapshot, matches) {
   const files = new Map(), commits = new Set();
-  const edges = [...(snapshot.edges || []), ...(snapshot.nodes || []).flatMap(n => n.internalRelationships || [])];
-  for (const edge of edges) for (const link of edge.relationships || [edge]) {
+  function* edges() {
+    yield* snapshot.edges || [];
+    for (const node of snapshot.nodes || []) yield* node.internalRelationships || [];
+  }
+  for (const edge of edges()) for (const link of edge.relationships || [edge]) {
     for (const fn of link.row?.codeEvidence?.sourceFunctions || []) {
       if (fn.sourceType !== 'github' || !matches(fn) || !/^[a-f0-9]{40}$/i.test(fn.commitSha) || !safePath(fn.filePath) || !sourceFile.test(fn.filePath)) continue;
       commits.add(fn.commitSha);
@@ -59,20 +62,22 @@ function excerpts(content, starts, path) {
 
 // Reads are shared only within the current generation run. Never persist auth.
 export async function collectRepositoryEvidence(entries, { signal, cache = new Map(), storage = localStorage,
-  list = listGitHubSnapshot, read = readGitHubSnapshotFile } = {}) {
+  list = listGitHubSnapshot, read = readGitHubSnapshotFile, readSnapshot } = {}) {
   const results = [];
   let unavailable = 0;
   const once = (key, fn) => {
     if (!cache.has(key)) cache.set(key, fn());
     return cache.get(key);
   };
-  for (const diagram of entries.filter(e => e.sourceType === 'architecture-diagram' && e.workspaceType === 'code-architecture' && e.snapshot)) {
+  for (const diagram of entries.filter(e => e.sourceType === 'architecture-diagram' && e.workspaceType === 'code-architecture' && (e.snapshot || readSnapshot))) {
     const project = JSON.parse(storage.getItem('xhandle.codeArchitectureProjects') || '[]').find(p => String(p.id) === String(diagram.projectId));
     const linked = project?.repos?.find(r => String(r.id || r.repoId) === String(diagram.repoId));
     if (!linked || (linked.sourceType && linked.sourceType !== 'github')) continue;
     const owner = linked.owner, repo = linked.repo || linked.repoName?.split('/').pop();
     if (![owner,repo].every(v => typeof v === 'string' && /^[\w-][\w.-]*$/.test(v))) continue;
-    const {files,commits} = locations(diagram.snapshot, fn => fn.owner === owner && fn.repo === repo);
+    const snapshot = diagram.snapshot || await readSnapshot(diagram);
+    if (!snapshot) continue;
+    const {files,commits} = locations(snapshot, fn => fn.owner === owner && fn.repo === repo);
     if (commits.size !== 1) { unavailable++; continue; }
     const [ref] = commits;
     const token = linked.token || storage.getItem('githubToken') || '';

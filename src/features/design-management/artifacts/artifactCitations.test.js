@@ -24,7 +24,7 @@ test('unresolved references produce explicit gaps, retain legitimate links, and 
   const allowed = new Set([entry.id]); const recovery = unresolvedCitationGaps(response, allowed);
   const object = validateSection(recovery.response, { id: 's1', title: 'Scope' }, 'artifact', allowed)[1]; Object.assign(object, recovery.issues.get(object.key));
   expect(object).toMatchObject({ kind: 'gap', proposedKind: 'requirement', evidenceIssue: 'unknown-citation', sourceIds: [entry.id], unresolvedCitationCount: 1 });
-  expect(artifactObjectText(object)).toContain('Unverified generated text:'); expect(response.objects[0].kind).toBe('requirement');
+  expect(artifactObjectText(object)).toBe(response.objects[0].text); expect(response.objects[0].kind).toBe('requirement');
 });
 test('citation recovery never repairs malformed source lists or invalid content', () => {
   const allowed = new Set();

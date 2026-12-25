@@ -80,7 +80,8 @@ export async function buildDerivationLineage(inputNodes, links = [], { signal, o
       if (['artifact-object', 'hazard-tracking-record'].includes(citation.sourceType)) warn(child.id, 'A cited upstream object is missing from the selected sources.');
       continue;
     }
-    const parentHash = citation.contentHashAlgorithm === 'tree-v2' ? parent.sourceContentHashV2 : parent.sourceContentHash;
+    const parentHash = citation.contentHashAlgorithm === 'tree-v3' ? parent.sourceContentHashV3
+      : citation.contentHashAlgorithm === 'tree-v2' ? parent.sourceContentHashV2 : parent.sourceContentHash;
     const comparable = citation.sourceType === 'artifact-object' && citation.contentHash && parentHash;
     const stale = comparable ? citation.contentHash !== parentHash : citation.revision != null && parent.revision !== citation.revision;
     connect(child, parent, stale ? 'Historical source reference: review against the current source revision.' : '');

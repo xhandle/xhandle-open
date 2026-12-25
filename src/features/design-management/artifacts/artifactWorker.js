@@ -1,4 +1,3 @@
-import { readCodeCsciCatalog } from './codeCsciSources';
 /* global globalThis */
 import { captureLiveSourcesInline } from './artifactSourceCapture';
 import { compareObjects } from './artifactModel';
@@ -6,18 +5,17 @@ import { layoutArchitecture } from './architectureLayout';
 import { readProjectOverview, readProjectTrace } from './engineeringProjectLoading';
 import { readHazardAnalysisAvailability } from './hazardAnalysisSources';
 
-globalThis.onmessage = async ({ data: { operation, payload } }) => {
+globalThis.onmessage = async ({ data: { operation, payload, sourceSession } }) => {
   try {
     let result;
     const progress = value => globalThis.postMessage({ progress: value });
-    if (operation === 'csci-catalog') result = await readCodeCsciCatalog(payload.source, {getItem:key => payload.storage[key] ?? null});
-    else if (operation === 'project-prepare-document') {
+    if (operation === 'project-prepare-document') {
       const { prepareEngineeringDocumentWorker } = await import('./engineeringProjectRepository');
-      result = await prepareEngineeringDocumentWorker(payload.program, payload.artifactId, { getItem: key => payload.storage[key] ?? null }, progress);
+      result = await prepareEngineeringDocumentWorker(payload.program, payload.artifactId, { getItem: key => payload.storage[key] ?? null }, progress, { sourceSession });
     }
     else if (operation === 'project-finish-generation') {
       const { finishEngineeringGeneration } = await import('./engineeringProjectRepository');
-      await finishEngineeringGeneration(payload.program, 'ready', null, { storage: { getItem: key => payload.storage[key] ?? null }, onProgress: progress });
+      await finishEngineeringGeneration(payload.program, 'ready', null, { storage: { getItem: key => payload.storage[key] ?? null }, onProgress: progress, sourceSession });
       result = { state: 'ready' };
     }
     else if (operation === 'project-overview') result = await readProjectOverview(payload.id, progress);
@@ -31,7 +29,10 @@ globalThis.onmessage = async ({ data: { operation, payload } }) => {
     else if (operation === 'compare') result = compareObjects(payload.before, payload.after);
     else if (operation === 'layout') result = layoutArchitecture(payload);
     else if (operation === 'sources' || operation === 'source-hash') {
-      const sources = await captureLiveSourcesInline(payload.config, { getItem: key => payload.storage[key] ?? null }, { onProgress: progress, reportSaveStages: payload.reportSaveStages });
+      const sources = await captureLiveSourcesInline(payload.config, { getItem: key => payload.storage[key] ?? null }, {
+        onProgress: progress, sourceSession, reportSaveStages: payload.reportSaveStages,
+        expectedHash: payload.expectedHash, reuseEvidence: operation === 'source-hash' && payload.reuseEvidence,
+      });
       result = operation === 'source-hash' ? sources.hash : sources;
     } else throw new Error('Unknown artifact background operation.');
     globalThis.postMessage({ result });

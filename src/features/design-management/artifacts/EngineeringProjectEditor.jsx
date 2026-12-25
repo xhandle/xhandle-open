@@ -9,7 +9,8 @@ import { generationProgressSummary, generationStageLabel } from './generationPro
 import TablePreparationProgress from '../../code-architecture-assurance/TablePreparationProgress';
 import PagedDetails from './PagedDetails';
 import { requestProjectLoad } from './requestProjectLoad';
-import { startGenerationRun, pauseGenerationRun, useGenerationRun } from './generationRuns';
+import { pauseGenerationRun, useGenerationRun } from './generationRuns';
+import { artifactJsonBlob } from './artifactJsonBlob';
 import { engineeringProjectReport } from './engineeringProjectReport';
 import { ownerLabel, relationshipLabel } from './SourceEvidenceDetails';
 import { ArchitectureEvidence } from './ArchitectureDiagramView';
@@ -20,14 +21,16 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ARTIFACT_CHANGED } from './artifactRepository';
 import { availableProjects, ownerKey } from './artifactSources';
 import { addProjectArchitecture, acceptEngineeringProject, deleteEngineeringProject, exportEngineeringProject } from './engineeringProjectRepository';
-import { generateEngineeringProject } from './engineeringProjectGeneration';
+import { startEngineeringProjectGeneration } from './engineeringProjectGeneration';
 
-export default function EngineeringProjectEditor({ id, onOpenArtifact, onDeleted }) {
+export default function EngineeringProjectEditor({ id, overview, onOpenArtifact, onDeleted }) {
   const [traceSource, setTraceSource] = useState(null);
   const [showSources, setShowSources] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
   const [showTraceSettings, setShowTraceSettings] = useState(false);
-  const [data, setData] = useState(null), [error, setError] = useState(''), [actionBusy, setBusy] = useState(false);
+  const [loaded, setLoaded] = useState(null), [error, setError] = useState(''), [actionBusy, setBusy] = useState(false);
+  const hasOverview = !!overview;
+  const data = overview || loaded;
   const [tab, setTab] = useState('Documents'), [review, setReview] = useState(false), [filter, setFilter] = useState(''), [limit, setLimit] = useState(100), [confirmDelete, setConfirmDelete] = useState(false);
   const runKey = `project:${id}`, run = useGenerationRun(runKey);
   const busy = actionBusy || run.running;
@@ -39,6 +42,7 @@ export default function EngineeringProjectEditor({ id, onOpenArtifact, onDeleted
   const [traceView, setTraceView] = useState('diagram');
   const sourceRequest = useRef(null);
   const reload = useCallback(async () => {
+    if (hasOverview) return;
     const version = ++sequence.current;
     setError('');
     loading.current?.abort(); const controller = new AbortController(); loading.current = controller;
@@ -46,19 +50,24 @@ export default function EngineeringProjectEditor({ id, onOpenArtifact, onDeleted
       const value = await requestProjectLoad(id, { signal: controller.signal, onProgress: value => {
         if (alive.current && version === sequence.current) setLoadProgress(value);
       } });
-      if (alive.current && version === sequence.current) { setData(value); setError(''); }
+      if (alive.current && version === sequence.current && !controller.signal.aborted) { setLoaded(value); setError(''); }
     } catch (error) {
       if (error.name !== 'AbortError' && alive.current && version === sequence.current) setError(error.message);
     }
+  }, [id, hasOverview]);
+  useEffect(() => {
+    alive.current = true; setLoaded(null); setError(''); setTab('Documents'); setTraceView('diagram'); setReview(false); setTraceSource(null);
+    setLoadProgress({ percent: 0, stage: 'Opening project' });
+    return () => { alive.current = false; sourceRequest.current?.abort(); };
   }, [id]);
   useEffect(() => {
-    alive.current = true; setData(null); setError(''); setTab('Documents'); setTraceView('diagram'); setReview(false); setTraceSource(null);
-    setLoadProgress({ percent: 0, stage: 'Opening project' }); reload();
+    if (hasOverview) return;
+    reload();
     let timer;
     const update = () => { clearTimeout(timer); timer = setTimeout(reload, 75); };
     window.addEventListener(ARTIFACT_CHANGED, update);
-    return () => { alive.current = false; clearTimeout(timer); loading.current?.abort(); sourceRequest.current?.abort(); window.removeEventListener(ARTIFACT_CHANGED, update); };
-  }, [reload]);
+    return () => { clearTimeout(timer); loading.current?.abort(); window.removeEventListener(ARTIFACT_CHANGED, update); };
+  }, [hasOverview, reload]);
   const traceKey = data?.program.id === id ? JSON.stringify([id, data.program.version, data.program.state,
     data.records.map(({ meta }) => [meta.id, meta.revision, meta.updatedAt, meta.draftSummary])]) : '';
   useEffect(() => {
@@ -84,7 +93,7 @@ export default function EngineeringProjectEditor({ id, onOpenArtifact, onDeleted
     } catch (error) { if (!controller.signal.aborted) setTraceSource({ error: error.message }); }
   };
   const action = async fn => { setBusy(true); setError(''); try { await fn(); if (alive.current) await reload(); } catch (error) { if (alive.current) setError(error.message); } finally { if (alive.current) { setBusy(false); } } };
-  const generate = reset => action(() => { setReview(false); return startGenerationRun(runKey, options => generateEngineeringProject(id, { reset, ...options }), { title: `Generate project: ${data.program.title}`, project: { workspace: 'design', id, name: data.program.title, artifactId: id } }); });
+  const generate = reset => action(() => { setReview(false); return startEngineeringProjectGeneration(id, data.program.title, reset); });
   if (!data || data.program.id !== id) return error ? <div role="alert"><p>{error}</p><button onClick={reload}>Retry loading project</button></div>
     : <TablePreparationProgress label={`Loading systems engineering project · ${loadProgress.stage}`} progress={loadProgress.percent} />;
   const { program, records } = data;
@@ -95,7 +104,16 @@ export default function EngineeringProjectEditor({ id, onOpenArtifact, onDeleted
     else if (!node.historical) { const artifactId = node.artifactId || (node.type === 'artifact' ? node.id : null); if (artifactId) onOpenArtifact?.(artifactId, node.objectId || null); }
   };
   const renderNode = nodeId => { const node = nodes.get(nodeId); const artifactId = node?.artifactId || (node?.type === 'artifact' ? node.id : null); return node?.hasArchitectureEvidence ? <button className="text-indigo-700 underline text-left" onClick={() => inspectSource(nodeId)}>{nodeLabel(node)}</button> : artifactId && !node.historical ? <button className="text-indigo-700 underline text-left" onClick={() => onOpenArtifact(artifactId, node.objectId || (node.type === 'artifact' ? null : node.id))}>{nodeLabel(node)}</button> : <span>{nodeLabel(node) || nodeId}</span>; };
-  const download = (backup = false) => action(async () => { const contents = await exportEngineeringProject(id); const url = URL.createObjectURL(new Blob([backup ? JSON.stringify(contents, null, 2) : engineeringProjectReport(contents)], { type: backup ? 'application/json' : 'text/html' })); const anchor = document.createElement('a'); anchor.href = url; anchor.download = `${program.title.replace(/[^a-z0-9_-]+/gi, '-')}.${backup ? 'json' : 'html'}`; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); });
+  const download = (backup = false) => action(async () => {
+    const contents = await exportEngineeringProject(id, { includeHistory: backup });
+    const blob = backup ? artifactJsonBlob(contents) : new Blob([engineeringProjectReport(contents)], { type: 'text/html' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `${program.title.replace(/[^a-z0-9_-]+/gi, '-')}.${backup ? 'json' : 'html'}`;
+    anchor.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
   return <div className="artifact-editor" data-project-state={program.state}>
     {showTraceSettings && <ProjectTraceabilitySettings program={program} onClose={() => setShowTraceSettings(false)} />}
     {traceSource && <Modal title="Architecture source trace" onClose={() => { sourceRequest.current?.abort(); setTraceSource(null); }}>

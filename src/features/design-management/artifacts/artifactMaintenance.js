@@ -1,6 +1,6 @@
 import { engineeringDependencyStatus } from './engineeringProjectRepository';
-import { loadArtifact } from './artifactRepository';
-import { listArtifacts, updateFreshness } from './artifactRepository';
+import { readStoredArtifactDependencies } from './artifactRecordStorage';
+import { listArtifacts, readArtifactStorage, updateFreshness } from './artifactRepository';
 import { captureLiveSourceHash } from './artifactSources';
 
 export async function refreshArtifactSources({ signal } = {}) {
@@ -8,8 +8,19 @@ export async function refreshArtifactSources({ signal } = {}) {
   for (const meta of await listArtifacts()) {
     if (signal?.aborted) return;
     if (meta.templateId === 'traceability-matrix') continue; // Its pinned source and relationship identities are evaluated explicitly.
+    if (meta.programId && meta.baseSourceHash == null && meta.sourceHash == null) continue; // Generation captures the first source baseline.
     let freshness, error = null;
-    try { const key = JSON.stringify(meta.config); if (!captured.has(key)) captured.set(key, captureLiveSourceHash(meta.config, { signal })); freshness = await captured.get(key) === (meta.baseSourceHash || meta.sourceHash) ? 'current' : 'stale'; if (freshness === 'current' && meta.programId && meta.revision) { const { revision } = await loadArtifact(meta.id); freshness = await engineeringDependencyStatus(meta, revision.sources); } }
+    try {
+      const expectedHash = meta.baseSourceHash || meta.sourceHash;
+      const key = JSON.stringify([meta.config, expectedHash]);
+      if (!captured.has(key)) captured.set(key, captureLiveSourceHash(meta.config, { signal, expectedHash }));
+      freshness = await captured.get(key) === expectedHash ? 'current' : 'stale';
+      if (freshness === 'current' && meta.programId && meta.revision) {
+        const dependencies = await readArtifactStorage(db =>
+          readStoredArtifactDependencies(db.transaction('revisions').store, `${meta.id}:${meta.revision}`));
+        freshness = dependencies ? await engineeringDependencyStatus(meta, dependencies) : 'unavailable';
+      }
+    }
     catch (e) { if (signal?.aborted) return; freshness = 'unavailable'; error = e.message; }
     if (freshness !== meta.freshness || error !== (meta.freshnessError || null)) await updateFreshness(meta.id, meta.sourceHash, freshness, error);
   }

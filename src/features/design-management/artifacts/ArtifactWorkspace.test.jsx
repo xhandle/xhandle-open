@@ -56,6 +56,56 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); jest.restoreAllMocks(); });
 
+test('a saved draft opens without reading graph pages while another document checkpoints', async () => {
+  const id = await createArtifact(config);
+  const otherId = await createArtifact({ ...config, title: 'Next document' });
+  const { job } = await loadArtifact(id);
+  const diagram = { id: 'diagram:synthetic', diagramId: 'diagram:synthetic', diagramHash: 'synthetic-fingerprint',
+    title: 'Synthetic architecture', sourceType: 'architecture-diagram', workspaceType: 'code-architecture',
+    snapshot: { nodes: [{ id: 'input', label: 'Input' }, { id: 'output', label: 'Output' }], edges: [{
+      id: 'transfer', from: 'input', to: 'output', row: { codeEvidence: { files: [{ content: 'Synthetic relationship evidence.'.repeat(60000) }] } },
+    }] } };
+  const sources = { ...job.sources, entries: [diagram] };
+  const row = { id: `${id}:s1:operation`, sectionId: 's1', title: 'Saved operation', text: 'The draft is readable.',
+    kind: 'narrative', sourceIds: [diagram.id], sourceEvidence: [diagram] };
+  await checkpointJob(id, job, { sources, sections: { s1: [row] } });
+  const { job: other } = await loadArtifact(otherId);
+  const db = await openArtifactDatabase();
+  const header = await db.get('jobs', id);
+  db.close();
+  const prefixes = Object.values(header.payloadPages).map(page => page.prefix);
+  const get = jest.spyOn(IDBObjectStore.prototype, 'get');
+
+  await act(async () => {
+    root.render(<ArtifactEditor id={id} />);
+    await checkpointJob(otherId, other, { state: 'generating' });
+  });
+  await until(() => host.textContent.includes('Saved operation'));
+  await click('Document');
+  expect(host.textContent).toContain('The draft is readable.');
+  expect(get.mock.calls.some(([key]) => typeof key === 'string' && prefixes.some(prefix => key.startsWith(prefix)))).toBe(false);
+
+  await click('View sources for Saved operation');
+  await until(() => !!button('View source Synthetic architecture'));
+  await click('View source Synthetic architecture');
+  const sourceDetail = () => document.querySelector('.artifact-source-detail');
+  await until(() => sourceDetail() && !sourceDetail().querySelector('[role="status"]'));
+  expect(document.querySelector('[role="dialog"]').textContent).toContain('2 elements and 1 relationships');
+
+  await click('Close Sources — Saved operation');
+  await click('Edit Saved operation');
+  await until(() => !!host.querySelector('[aria-label="Edit artifact object"] textarea'));
+  await act(async () => setField('Content', 'The author updated the saved draft.'));
+  await act(async () => host.querySelector('[aria-label="Edit artifact object"] form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+  await until(() => !host.querySelector('[aria-label="Edit artifact object"]'));
+  const updated = (await loadArtifact(id)).job.sections.s1[0];
+  expect(updated.text).toBe('The author updated the saved draft.');
+  expect(updated.sourceEvidence).toEqual([diagram]);
+
+  await click('Trace');
+  expect(host.textContent).toContain('Diagram and element traceability (1 links)');
+});
+
 test.each(['success', 'error'])('artifact save reports source progress and %s in Activities', async outcome => {
   const originalWorker = global.Worker;
   global.Worker = function Worker() {};
@@ -349,10 +399,10 @@ test('five saved sections are visible after opening a paused draft and the last 
   for (const view of ['Outline', 'Table']) { await click(view); expect(host.textContent).toContain('Saved operational scenario'); }
   global.fetch = jest.fn(async () => ({ ok: true, text: async () => JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ objects: [{ key: 'budget', kind: 'requirement', title: 'Timing budget', text: 'A timing budget is needed.', sourceIds: [] }] }) } }] }) }));
   await click('Generate / resume draft'); await until(() => host.querySelector('[data-artifact-revision]') && !document.querySelector('.artifact-generation-summary')); await openActions(); await until(() => !!button('Review proposal'));
-  await until(() => host.textContent.includes('Unverified generated text:'));
-  expect(fetch).toHaveBeenCalledTimes(1); expect(host.textContent).toContain('Unverified generated text:');
+  await until(() => host.textContent.includes('A timing budget is needed.'));
+  expect(fetch).toHaveBeenCalledTimes(1);
   await click('Review proposal'); await click('Accept proposal'); await until(() => host.querySelector('[data-artifact-revision="1"]'));
-  await click('Document'); expect(host.querySelector('.artifact-gap').textContent).toContain('no supporting source citation');
+  await click('Document'); expect(host.querySelector('.artifact-gap .artifact-body').textContent).toBe('A timing budget is needed.');
 });
 
 test('partial updates leave accepted content visible until preview is requested and cannot be accepted', async () => {
@@ -426,22 +476,22 @@ test.each(['functional', 'logical', 'physical'])('%s architecture creation selec
 });
 
 
-test('a condensed draft exposes coverage counts and the complete readable source register', async () => {
+test('a condensed draft exposes coverage counts and statement citations without a document register', async () => {
   const id = await createArtifact(config); await generateArtifact(id);
   const { job } = await loadArtifact(id);
   await checkpointJob(id, job, { evidenceBrief: { version: 1, sourceHash: job.sources.hash, rounds: [] } });
   await act(async () => root.render(<ArtifactEditor id={id} onDeleted={() => {}} />));
   await openActions();
   await click('Review proposal');
-  await until(() => !!button('View document and source register'));
+  await until(() => !!button('View document'));
   expect(document.body.textContent).toContain('1 of 1 sources are cited; 0 are not cited');
   expect(document.body.textContent).toContain('A citation alone does not establish complete coverage');
-  await click('View document and source register');
+  await click('View document');
   expect(button('Document').getAttribute('aria-pressed')).toBe('true');
-  expect(host.querySelector('.artifact-paper').textContent).toContain('Source register');
+  expect(host.textContent).not.toContain('Source register');
   expect(host.querySelector('.artifact-paper').textContent).not.toContain('Operators request an observation.');
   expect(host.querySelector('.artifact-paper details')).toBeNull();
-  await act(async () => host.querySelector('[aria-label="View sources for document"]').click());
+  await act(async () => host.querySelector('.artifact-object [aria-label^="View sources for"]').click());
   await act(async () => document.querySelector('[role="dialog"] tbody button').click());
   expect(document.querySelector('[role="dialog"]').textContent).toContain('Operators request an observation.');
 });
@@ -605,6 +655,31 @@ test('Safety Requirements table shows individual editable children under their o
   expect(saved.job.sections.s2.find(object => object.id === children[1].id)).toMatchObject({ text: 'The controller shall report the rejection to the operator.', manual: true, parentId: topic.id });
   expect(saved.job.sections.s2.find(object => object.id === topic.id)).toEqual(topic);
   expect(saved.job.sections.s2.find(object => object.id === children[0].id)).toEqual(children[0]);
+});
+
+test('a paused architecture opens its captured diagram before any annotations or sections are saved', async () => {
+  const originalResizeObserver = global.ResizeObserver;
+  global.ResizeObserver = class ResizeObserver {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+  localStorage.setItem('xhandle.projectData', JSON.stringify({ p: { responseRows: [
+    { fromFunction: 'Sensor', controlAction: 'Report observation', toFunction: 'Controller' },
+  ] } }));
+  try {
+    const id = await createArtifact({ ...config, templateId: 'architecture', architectureKind: 'system', architectureSources: [{ projectId: 'p', workspaceType: 'functional', level: '1' }] });
+    const { job } = await loadArtifact(id);
+    await checkpointJob(id, job, { state: 'paused', error: 'The AI returned an invalid supporting-reference list.' });
+    await act(async () => root.render(<ArtifactEditor id={id} />));
+    await until(() => !!host.querySelector('.architecture-canvas'));
+    expect(host.querySelector('.artifact-empty')).toBeNull();
+    expect((await loadArtifact(id)).job.sections).toEqual({});
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.render(null));
+    global.ResizeObserver = originalResizeObserver;
+  }
 });
 
 test('architecture description paragraphs can be edited in the document and accepted without changing the diagram', async () => {

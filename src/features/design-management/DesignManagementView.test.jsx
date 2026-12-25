@@ -9,6 +9,7 @@ import QuickSearch from '../../components/QuickSearch';
 import { writeArtifactStorage } from './artifacts/artifactRepository';
 import { createArtifact, listArtifacts, loadArtifact, updateDocumentDetails } from './artifacts/artifactRepository';
 import { createEngineeringProject, listEngineeringProjects, loadEngineeringProject } from './artifacts/engineeringProjectRepository';
+import * as projectLoading from './artifacts/requestProjectLoad';
 
 jest.mock('lucide-react', () => new Proxy({}, { get: (_target, key) => key === '__esModule' ? true : () => null }));
 jest.mock('./SysMLV2Modeler/SysMLV2ModelerView', () => () => null);
@@ -34,7 +35,11 @@ async function until(check) {
   for (let n = 0; n < 150; n++) { if (check()) return; await act(async () => new Promise(resolve => setTimeout(resolve, 5))); }
   throw new Error(host.textContent);
 }
-const mount = () => act(async () => root.render(<DesignManagementView />));
+function Workspace({ showingDesign = true, ...props }) {
+  const [activeArtifactId, setActiveArtifactId] = React.useState(null);
+  return showingDesign ? <DesignManagementView {...props} activeArtifactId={activeArtifactId} onSelectArtifact={setActiveArtifactId} /> : null;
+}
+const mount = () => act(async () => root.render(<Workspace />));
 const submit = async () => act(async () => host.querySelector('[role="dialog"] form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
 const field = async (label, value) => act(async () => {
   const input = [...host.querySelectorAll('[role="dialog"] label')].find(node => node.firstChild.textContent === label).querySelector('input,textarea');
@@ -196,6 +201,53 @@ test('artifact and folder details persist from the list and stale artifact edits
   expect(contents().textContent).toContain('Mission designs'); expect(folderButton('Mission designs')).toBeDefined();
 });
 
+test('a project link opens the document list from library summaries and reflects new checkpoints', async () => {
+  const projectId = await createEngineeringProject({ name: 'Mission engineering', system: 'Mission', folderId: 'f',
+    owners: [{ id: 'p', workspaceType: 'functional' }], notes: 'Review commands.',
+    artifacts: [{ templateId: 'conops', title: 'Project document' }] });
+  const { program } = await loadEngineeringProject(projectId);
+  const memberId = program.members[0].id;
+  const load = jest.spyOn(projectLoading, 'requestProjectLoad').mockImplementation(() => new Promise(() => {}));
+  await act(async () => root.render(<Workspace scenarioArtifactTarget={projectId} />));
+  const projectContent = () => host.querySelector('[aria-label="Project content"]');
+  await until(() => projectContent()?.textContent.includes('Project document'));
+  expect(host.querySelector(`[data-library-id="${projectId}"] [aria-current="page"]`)).not.toBeNull();
+  expect(load).not.toHaveBeenCalled();
+  await act(async () => writeArtifactStorage(['metadata'], async tx => {
+    const store = tx.objectStore('metadata'), meta = await store.get(memberId);
+    await store.put({ ...meta, draftSummary: { state: 'generating', completedSections: 2, partialParts: 0 } });
+  }));
+  await until(() => projectContent()?.textContent.includes('2 / 6'));
+  expect(load).not.toHaveBeenCalled();
+});
+
+test('returning from another workspace restores the selected project and its latest saved documents', async () => {
+  const projectId = await createEngineeringProject({ name: 'Mission engineering', system: 'Mission', folderId: 'f',
+    owners: [{ id: 'p', workspaceType: 'functional' }], notes: 'Review commands.',
+    artifacts: [{ templateId: 'conops', title: 'Project document' }] });
+  const { program } = await loadEngineeringProject(projectId);
+  await mount();
+  await until(() => contents()?.querySelector(`[data-folder-item-id="${projectId}"]`));
+  await click('Open Mission engineering', contents());
+  const projectContent = () => host.querySelector('[aria-label="Project content"]');
+  await until(() => projectContent()?.textContent.includes('Project document'));
+
+  await act(async () => root.render(<Workspace showingDesign={false} />));
+  await act(async () => writeArtifactStorage(['metadata'], async tx => {
+    const store = tx.objectStore('metadata'), document = await store.get(program.members[0].id);
+    await store.put({ ...document, draftSummary: { state: 'generating', completedSections: 3, partialParts: 0 } });
+  }));
+  await mount();
+  await until(() => projectContent()?.textContent.includes('3 / 6'));
+  expect(host.querySelector(`[data-library-id="${projectId}"] [aria-current="page"]`)).not.toBeNull();
+
+  await click('Designs', host.querySelector('[aria-label="Design library"]'));
+  await act(async () => root.render(<Workspace showingDesign={false} />));
+  await mount();
+  expect(contents()?.textContent).toContain('Designs');
+  expect(projectContent()).toBeNull();
+});
+
 test('removing artifacts and complete projects from a folder deletes their records after confirmation', async () => {
   const id = await createArtifact(config);
   const projectId = await createEngineeringProject({ name: 'Mission engineering', system: 'Mission', folderId: 'f', owners: [{ id: 'p', workspaceType: 'functional' }], notes: 'Review commands.', artifacts: [{ templateId: 'conops', title: 'Project document' }] });
@@ -263,7 +315,7 @@ test('global Find searches folders, offscreen requirements and other artifact dr
     const rows = Array.from({ length: 250 }, (_, index) => ({ id: `deep-${index}`, sectionId: 's2', hazardTrackingRow: true, attributes: { Hazard: `Event ${Math.floor(index / 2)}`, Function: index === 249 ? 'Unique localization evidence' : 'Brake' }, sourceIds: [] }));
     await tx.objectStore('jobs').put({ ...job, state: 'paused', sections: { s2: rows } });
   });
-  await act(async () => root.render(<><QuickSearch /><DesignManagementView /></>));
+  await act(async () => root.render(<><QuickSearch /><Workspace /></>));
   await until(() => !!contents()?.querySelector(`[data-folder-item-id="${id}"]`));
   const search = async (query, kind) => {
     await click('Quick search');

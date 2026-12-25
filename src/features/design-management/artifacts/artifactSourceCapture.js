@@ -10,6 +10,7 @@ import { isSafetyArtifact } from './safetyArtifactTypes';
 import { captureConsolidatedHazardSources } from './hazardTrackingSources';
 import { requirementDiagramSources, upstreamRequirementTemplate } from './requirementDerivation';
 import { captureRequirementSources } from './requirementDerivationSources';
+import { compactDocumentEvidence, EVIDENCE_DIGEST_PREFIX, usesCompactEvidence } from './evidenceFingerprint';
 
 export function readArray(key, storage = localStorage) {
   const value = JSON.parse(storage.getItem(key) || '[]');
@@ -30,7 +31,7 @@ export function assertOwner(config, storage = localStorage) {
 export function sourceCatalog(storage = localStorage) {
   return readArray('xhandle:req-projects', storage).flatMap(f => (f.modules || []).map(m => ({ folderId: f.id, moduleId: m.id, label: `${f.name} / ${m.name}` })));
 }
-export function captureSources(config, storage = localStorage, architectureEntries = []) {
+export function captureSources(config, storage = localStorage, architectureEntries = [], onProgress, compact = false) {
   validateConfig(config);
   assertOwner(config, storage);
   const owners = configOwners(config);
@@ -83,7 +84,12 @@ export function captureSources(config, storage = localStorage, architectureEntri
     if (sourceManifestSize(manifest) > DOCUMENT_EVIDENCE_LIMIT) throw new Error('Selected sources exceed the saved supporting-evidence limit. Use a focused source scope.');
   } else if (JSON.stringify(manifest).length > 350000) throw new Error('Selected sources exceed the generation context limit. Select fewer modules or create a focused source module.');
   const organizationPromptIdentity = getOrganizationPromptContext({storage, projectId: ''}).identity;
-  return { ...manifest, hash: semanticHash(organizationPromptIdentity ? {...manifest, organizationPromptIdentity} : manifest) };
+  onProgress?.({ stage: 'Fingerprinting selected document sources' });
+  const fingerprint = compact ? { ...manifest, entries: compactDocumentEvidence(entries) } : manifest;
+  const hash = (compact ? EVIDENCE_DIGEST_PREFIX : '') + semanticHash(organizationPromptIdentity ? {...fingerprint, organizationPromptIdentity} : fingerprint, {
+    onProgress: onProgress && (({ characters }) => onProgress({ stage: 'Fingerprinting selected document sources', checkedCharacters: characters })),
+  });
+  return { ...manifest, hash };
 }
 
 // Read external stores before opening an artifact write transaction.
@@ -95,7 +101,14 @@ export async function captureLiveSourcesInline(config, storage = localStorage, o
     progressLabel: progress.total ? `${progress.completed} of ${progress.total} rows read` : undefined,
   }));
   const hazardOptions = { ...options, onProgress: options.reportSaveStages ? hazardProgress : options.onProgress };
-  const diagramOptions = { signal: options.signal, onProgress: report };
+  // Unversioned hashes belong to existing drafts or accepted revisions.
+  // Recompute those against today's inputs with their original encoding.
+  const diagrams = requirementDiagramSources(config);
+  const codeArchitecture = config.templateId === 'architecture' && diagrams.some(source => source.workspaceType === 'code-architecture');
+  const compact = !!((config.programId || codeArchitecture) && diagrams.length &&
+    (!options.expectedHash || usesCompactEvidence(options.expectedHash)));
+  const diagramOptions = { signal: options.signal, onProgress: options.onProgress, sourceSession: options.sourceSession,
+    compact, reuseEvidence: options.reuseEvidence && usesCompactEvidence(options.expectedHash) };
   const hazardOwners = hazardRequirementOwners(config);
   if (hazardOwners.length) report?.({ stage: 'Reading saved safety evidence' });
   const safety = await captureSavedSafetyRequirementSources(hazardOwners, storage, {...hazardOptions, architectureSources:config.csciScope ? [config.csciScope] : config.architectureSources});
@@ -105,11 +118,11 @@ export async function captureLiveSourcesInline(config, storage = localStorage, o
     const direct = { ...config, sources: [], architectureSources: requirementDiagramSources(config), notes: '', projectNotes: {} };
     const architecture = direct.architectureSources.length ? await captureArchitectureSources(direct, storage, diagramOptions) : [];
     report?.({ stage: 'Checking source evidence' });
-    return captureSources(direct, storage, [...entries, ...architecture, ...safety]);
+    return captureSources(direct, storage, [...entries, ...architecture, ...safety], options.onProgress, compact);
   }
   const architecture = config.templateId === 'safety-requirements'
     ? config.programId ? [] : await captureConsolidatedHazardSources(config)
     : isSafetyArtifact(config.templateId) ? await captureHazardAnalysisSources(configOwners(config), storage, { ...hazardOptions, templateId: config.templateId }) : await captureArchitectureSources({ ...config, architectureSources: requirementDiagramSources(config) }, storage, diagramOptions);
   report?.({ stage: 'Checking source evidence' });
-  return captureSources(config.templateId === 'safety-requirements' ? { ...config, sources: [], architectureSources: [], notes: '', projectNotes: {} } : config, storage, [...architecture, ...safety]);
+  return captureSources(config.templateId === 'safety-requirements' ? { ...config, sources: [], architectureSources: [], notes: '', projectNotes: {} } : config, storage, [...architecture, ...safety], options.onProgress, compact);
 }

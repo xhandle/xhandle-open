@@ -1,5 +1,6 @@
-import {fitsArchiveLine} from '../code-architecture-transfer/archiveValueStream';
-import {hazardJsonParts} from '../code-architecture-hazard-analysis/hazardJson';
+import {digest} from './functionalDigest';
+import {prepareInputKeys} from './functionalInputPool';
+import { createFunctionalInputReader as createInputReader, functionalEndpoint as side, functionalInputValue } from './functionalInputReader';
 import {createHazardTaskYield} from '../code-architecture-hazard-analysis/hazardTaskYield';
 import { isFunctionalTransportError } from './functionalTransportRecovery';
 import parseFunctionalResponse from './parseCodeAnalysisJson';
@@ -8,14 +9,8 @@ import { allocateFunctionalHierarchy, functionalEndpointAllocations, functionalH
 // A derived, source-addressed model. Detailed rows are never replaced.
 export const FUNCTIONAL_MODEL_VERSION = 4;
 const text = value => String(value || '').trim();
-const side = (row, which) => ({ name: text(row[which] || row[`${which}Function`]), file: text(row[`${which}File`]).replace(/\\/g, '/') });
 const key = endpoint => JSON.stringify([endpoint.file, endpoint.name]);
 const current = rows => rows.map((row, index) => ({ row, index })).filter(({ row }) => row.lineage?.status !== 'historical');
-function digest(value) {
-  let a = 2166136261, b = 5381;
-  for (let i = 0; i < value.length; i++) { a = Math.imul(a ^ value.charCodeAt(i), 16777619); b = Math.imul(b, 33) ^ value.charCodeAt(i); }
-  return `${value.length}-${a >>> 0}-${b >>> 0}`;
-}
 const id = (kind, value) => `functional-${kind}:${digest(JSON.stringify(value))}`;
 const human = value => text(value).replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_:./]+/g, ' ').replace(/\s+/g, ' ').trim();
 const unique = values => [...new Set(values.filter(Boolean))];
@@ -33,6 +28,8 @@ export function adoptProjectFunctionalRows(rows) {
   return rows;
 }
 const traceIndexes = new WeakMap();
+export const createFunctionalInputReader = options => createInputReader({ isImmutable: value => sealed.has(value), ...options });
+export const functionalInputKeyAsync = (row, options) => createFunctionalInputReader(options)(row);
 export function immutableFunctionalRows(value) {
   if (!value || typeof value !== 'object' || sealed.has(value)) return value;
   for (const child of Object.values(value)) immutableFunctionalRows(child);
@@ -60,11 +57,6 @@ export async function immutableFunctionalRowsAsync(rows, { onProgress = () => {}
   onProgress(100);
   return result;
 }
-const functionalInputValue=row=>[side(row, 'from'), side(row, 'to'), row.action || row.controlAction,
-    text(row.fromDetails), text(row.toDetails), text(row.controlActionDetails || row.controlDetails),
-    row.architecture, row.fromArchitecture, row.toArchitecture, row.relationshipEvidence, row.sourceEvidence, row.codeEvidence,
-    text(row.interfaceType), text(row.lifecyclePhase), text(row.hazardAnalysisEligibility), text(row.hazardAnalysisEligibilitySource), text(row.hazardAnalysisEligibilityRationale),
-    ...(row.integrationEvidence ? [row.integrationEvidence] : [])];
 export function functionalInputKey(row) {
   if (sealed.has(row) && fingerprints.has(row)) return fingerprints.get(row);
   const value = JSON.stringify(functionalInputValue(row));
@@ -437,6 +429,48 @@ Consolidation input: ${JSON.stringify({ functions: compact, interactions: links 
   });
 }
 
+// Only the exact immutable array normalized by the saved-project loader
+// can reuse this work. Editing a row produces a different revision.
+const preparedSavedRows = new WeakSet();
+export const hasPreparedSavedRows = rows => preparedSavedRows.has(rows);
+
+export async function prepareSavedFunctionalModel(rows, {signal,onProgress=()=>{}}={}) {
+  if (!sealed.has(rows)) throw new Error('Expected an immutable saved revision.');
+  const cooperate=createHazardTaskYield(signal);
+  const items=rows.filter(row=>row.lineage?.status!=='historical');
+  if (!items.length || !items.every(row=>row.functionalAbstraction?.version===FUNCTIONAL_MODEL_VERSION)) return;
+  let percent=-1;
+  const report=value=>{
+    const next=Math.floor(value);
+    if (next>percent) {percent=next;onProgress(next);}
+  };
+  await prepareInputKeys(items,{
+    signal, input:functionalInputValue, cache:fingerprints,
+    local:async row=>{await cooperate();return functionalInputKeyAsync(row,{signal});},
+    onProgress:fraction=>report(70*fraction),
+  });
+  await cooperate();
+  if (!functionalModelIsReady(rows)) return;
+  const work=projectFunctionalModelRows(rows,fraction=>report(70+25*fraction),true);
+  let step;
+  do {await cooperate();step=work.next();} while (!step.done);
+  const result=step.value;
+  for (let i=0;i<result.length;i++) {
+    await cooperate();
+    immutableFunctionalRows(result[i]);
+    report(95+5*(i+1)/result.length);
+  }
+  await cooperate();
+  cacheFunctionalProjection(rows,result);
+  preparedSavedRows.add(rows);
+}
+
+function cacheFunctionalProjection(rows,result) {
+  immutableFunctionalRows(result);
+  derived.set(rows,result);
+  traceIndexes.set(rows,new Map(result.map(row=>[row.traceId,row.functionalModel.sourceIndices[0]])));
+}
+
 // Ready models expose interactions plus node-only internal rows for the diagram.
 // Internal rows are excluded from hazard guide-phrase expansion, but remain
 // reachable from their function and the supporting-call table.
@@ -445,19 +479,17 @@ export function buildFunctionalModelRows(rows = [], onProgress) {
   if (sealed.has(rows) && derived.has(rows)) { onProgress?.(1); return derived.get(rows); }
   const result = buildFunctionalModelRowsUncached(rows, onProgress);
   onProgress?.(1);
-  if (sealed.has(rows)) {
-    immutableFunctionalRows(result);
-    derived.set(rows, result);
-    traceIndexes.set(rows, new Map(result.map(row => [row.traceId, row.functionalModel.sourceIndices[0]])));
-  }
+  if (sealed.has(rows)) cacheFunctionalProjection(rows,result);
   return result;
 }
 // A functional label is a summary, not a replacement for the implementation.
 // Preserve complete files (including imports, constants and adjacent guards).
 // Keep conflicting snapshots separate rather than stitching their contents.
 function functionalFileEvidence(rows, paths) {
-  const files = new Map(paths.map(path => [path, []]));
+  const files = new Map(paths.map(path => [path, []])), visited = new Set();
   for (const row of rows) for (const value of [...(row.codeEvidence?.files || []), ...(row.sourceEvidence?.files || [])]) {
+    if (visited.has(value)) continue;
+    visited.add(value);
     const file = typeof value === 'string' ? {filePath: value} : value;
     const path = file?.filePath || file?.path;
     if (!path) continue;
@@ -479,19 +511,22 @@ function functionalFileEvidence(rows, paths) {
 // Repeated relationship rows can reference the same file catalog hundreds of
 // times. Collect distinct evidence directly instead of first expanding the
 // complete repeated catalog into a large temporary array.
-export function collectFunctionalSourceFunctions(sourceRows) {
-  const result = [], identities = new Set(), objects = new WeakSet(), files = new WeakSet();
+export function collectFunctionalSourceFunctions(sourceRows, identityFor = JSON.stringify) {
+  const result = [], identities = new Set(), objects = new WeakSet(), files = new WeakSet(), arrays = new Set();
   const add = fn => {
     if (objects.has(fn)) return;
     objects.add(fn);
-    const identity = JSON.stringify(fn);
+    const identity = identityFor(fn);
     if (!identities.has(identity)) { identities.add(identity); result.push(fn); }
   };
   for (const row of sourceRows) {
     add({filePath:row.fromFile, functionName:row.from || row.fromFunction});
     add({filePath:row.toFile, functionName:row.to || row.toFunction});
-    for (const fn of row.codeEvidence?.sourceFunctions || []) add(fn);
-    for (const fn of row.sourceEvidence?.functions || []) add(fn);
+    for (const list of [row.codeEvidence?.sourceFunctions, row.sourceEvidence?.functions]) {
+      if (!list || arrays.has(list)) continue;
+      arrays.add(list);
+      for (const fn of list) add(fn);
+    }
     for (const file of row.codeEvidence?.files || []) {
       if (!file || typeof file !== 'object' || files.has(file)) continue;
       files.add(file);
@@ -506,36 +541,84 @@ function buildFunctionalModelRowsUncached(rows, onProgress, validated = false) {
   do {step=work.next();} while(!step.done);
   return step.value;
 }
-function* projectFunctionalModelRows(rows, onProgress, validated = false) {
-  if (!validated && !functionalModelIsReady(rows)) return [];
+function* groupFunctionalRows(rows) {
   const groups = new Map(), implementationByResponsibility = new Map();
   for (let index=0;index<rows.length;index++) {
     yield;
     const row=rows[index];if(row.lineage?.status==='historical')continue;
     const model = row.functionalAbstraction;
-    if (model.disposition !== 'internal') continue;
-    if (!implementationByResponsibility.has(model.source.id)) implementationByResponsibility.set(model.source.id, []);
-    implementationByResponsibility.get(model.source.id).push(index);
-  }
-  for (let index=0;index<rows.length;index++) {
-    yield;
-    const row=rows[index];if(row.lineage?.status==='historical')continue;
-    const model = row.functionalAbstraction;
-    const groupKey = JSON.stringify([model.source.id, model.target?.id || '', model.action, model.kind, model.significance,
-      row.hazardAnalysisEligibility, row.hazardAnalysisEligibilitySource, row.lifecyclePhase, ...(model.importedSnapshot ? [model.importedTraceId] : [])]);
-    if (!groups.has(groupKey)) groups.set(groupKey, { model, sourceRows: [], sourceIndices: [] });
-    groups.get(groupKey).sourceRows.push(row);
+    if (model.disposition === 'internal') {
+      if (!implementationByResponsibility.has(model.source.id)) implementationByResponsibility.set(model.source.id, []);
+      implementationByResponsibility.get(model.source.id).push(index);
+    }
+    const groupKey = functionalCatalogKey(row);
+    if (!groups.has(groupKey)) groups.set(groupKey, { model, sourceIndices: [] });
     groups.get(groupKey).sourceIndices.push(index);
   }
+  return { groups: [...groups.entries()].sort(([a], [b]) => a.localeCompare(b)), implementationByResponsibility };
+}
+
+function supportingIndices(group, implementationByResponsibility) {
+  const { model } = group;
+  if (model.disposition === 'internal' || model.importedSnapshot) return [];
+  return [model.source.id, model.target?.id].flatMap(member => implementationByResponsibility.get(member) || []);
+}
+
+function* projectFunctionalModelRows(rows, onProgress, validated = false) {
+  if (!validated && !functionalModelIsReady(rows)) return [];
+  const { groups, implementationByResponsibility } = yield* groupFunctionalRows(rows);
+  return yield* projectFunctionalGroups(groups.map(([key, group], index) => ({
+    key, ordinal: index + 1, direct: group.sourceIndices,
+  })), rows, onProgress, implementationByResponsibility);
+}
+
+// Build the same sorted groups from verified metadata. Only selected groups
+// need their direct rows and supporting implementation calls hydrated.
+export async function planSavedFunctionalSelection(metadata, includes, { signal, onProgress } = {}) {
+  const cooperate = createHazardTaskYield(signal);
+  const work = groupFunctionalRows(metadata);
+  let step, scanned = 0;
+  do {
+    await cooperate();
+    step = work.next();
+    if (!step.done && ++scanned % 128 === 0) onProgress?.(scanned, metadata.length);
+  } while (!step.done);
+  const { groups, implementationByResponsibility } = step.value;
+  return groups.flatMap(([key, group], index) => includes(group.model) ? [{
+    key, ordinal: index + 1, direct: group.sourceIndices,
+    support: supportingIndices(group, implementationByResponsibility),
+  }] : []);
+}
+
+export async function projectSavedFunctionalSelection(groups, rows, { signal, onProgress } = {}) {
+  const cooperate = createHazardTaskYield(signal);
+  const work = projectFunctionalGroups(groups, rows, onProgress);
+  let step;
+  do { await cooperate(); step = work.next(); } while (!step.done);
+  return step.value;
+}
+
+function* projectFunctionalGroups(groups, rows, onProgress, implementationByResponsibility) {
+  // Supporting calls can recur in many groups. Reuse exact JSON identities
+  // only within this projection and only for immutable source functions.
+  const identities = new WeakMap();
+  let remaining = 16 * 1024 * 1024;
+  const identityFor = fn => {
+    if (identities.has(fn)) return identities.get(fn);
+    const value = JSON.stringify(fn);
+    if (sealed.has(fn) && value.length <= remaining) {
+      identities.set(fn,value);
+      remaining -= value.length;
+    }
+    return value;
+  };
   const projected=[];
-  for (const [groupKey, group] of [...groups.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+  for (const { key: groupKey, ordinal, direct, support } of groups) {
     yield;
-    const index=projected.length;
-    const { model } = group;
+    const model = rows[direct[0]].functionalAbstraction;
     // Direct relationships stay first for navigation. Supporting implementation
     // evidence follows so hazard findings retain the complete responsibility trace.
-    const sourceIndices = [...new Set([...group.sourceIndices, ...(model.disposition === 'internal' || model.importedSnapshot ? [] :
-      [model.source.id, model.target?.id].flatMap(member => implementationByResponsibility.get(member) || []))])];
+    const sourceIndices = [...new Set([...direct, ...(support || supportingIndices({ model }, implementationByResponsibility))])];
     const sourceRows = sourceIndices.map(index => rows[index]);
     const internal = model.disposition === 'internal';
     const source = model.source, target = model.target;
@@ -543,10 +626,12 @@ function* projectFunctionalModelRows(rows, onProgress, validated = false) {
     const sourceTraceIds = unique(sourceRows.flatMap(row => row.functionalAbstraction.importedSnapshot?.sourceTraceIds || [row.traceId]));
     const sourceRowRefs = sourceRows.flatMap(row => row.functionalAbstraction.importedSnapshot?.sourceRowRefs || [row.rowRef]).filter(Boolean);
     const files = unique(sourceRows.flatMap(row => [row.fromFile, row.toFile]));
-    const sourceFunctions = collectFunctionalSourceFunctions(sourceRows);
+    const sourceFunctions = collectFunctionalSourceFunctions(sourceRows,identityFor);
     // Previously generated indexed runs used the CSV snapshot format and deferred
     // screening. Include their exchanges even when runtime binding is uncertain.
     const origin=sourceRows[0];
+    const details = (model.importedSnapshot ? '' : `[Functional interaction: ${model.kind}] `) +
+      unique(direct.map(index => rows[index].functionalAbstraction.interactionDescription || rows[index].functionalAbstraction.rationale)).join('\n');
     const nativeDeferred=!internal && origin.hazardAnalysisEligibility==='Needs Review' &&
       origin.hazardAnalysisEligibilitySource==='screening-deferred' &&
       origin.relationshipEvidence?.kind==='semantic-interaction';
@@ -554,12 +639,11 @@ function* projectFunctionalModelRows(rows, onProgress, validated = false) {
       (model.importedSnapshot && !nativeDeferred));
     const result = { ...sourceRows[0], canonicalRelationshipId: undefined, classificationPolicyVersion: undefined,
       relationshipEvidence: undefined, functionalAbstraction: undefined,
-      rowRef: index + 1, traceId, fromNodeId: source.id, toNodeId: target?.id || source.id, edgeId: traceId,
+      rowRef: ordinal, traceId, fromNodeId: source.id, toNodeId: target?.id || source.id, edgeId: traceId,
       from: source.label, fromFunction: source.label, to: target?.label || source.label, toFunction: target?.label || source.label,
       action: internal ? 'Internal implementation' : model.action, controlAction: internal ? 'Internal implementation' : model.action,
       fromDetails: source.description, toDetails: target?.description || source.description,
-      controlActionDetails: (model.importedSnapshot ? '' : `[Functional interaction: ${model.kind}] `) + unique(group.sourceRows.map(row => row.functionalAbstraction.interactionDescription || row.functionalAbstraction.rationale)).join('\n'),
-      controlDetails: (model.importedSnapshot ? '' : `[Functional interaction: ${model.kind}] `) + unique(group.sourceRows.map(row => row.functionalAbstraction.interactionDescription || row.functionalAbstraction.rationale)).join('\n'),
+      controlActionDetails: details, controlDetails: details,
       fromFile: source.file, toFile: target?.file || source.file,
       architecture: { ...source.architecture, csu: source.label },
       fromArchitecture: { ...source.architecture, csu: source.label },
@@ -575,12 +659,12 @@ function* projectFunctionalModelRows(rows, onProgress, validated = false) {
       codeEvidence: { sourceFunctions, files: functionalFileEvidence(sourceRows, files), rowRefs: sourceRowRefs },
       sourceEvidence: { functions: sourceFunctions, files },
       functionalModel: { version: FUNCTIONAL_MODEL_VERSION, internal, kind: model.kind, significance: model.significance,
-        directSourceIndices: group.sourceIndices, assessments: sourceRows.map(row => ({ traceId: row.traceId, significance: row.functionalAbstraction.significance, rationale: row.functionalAbstraction.rationale })), sourceIndices, sourceTraceIds, sourceRowRefs,
+        directSourceIndices: direct, assessments: sourceRows.map(row => ({ traceId: row.traceId, significance: row.functionalAbstraction.significance, rationale: row.functionalAbstraction.rationale })), sourceIndices, sourceTraceIds, sourceRowRefs,
         boundaryReviewSourceIndices: sourceIndices.filter(index => rows[index].functionalAbstraction.boundaryPreserved || rows[index].functionalAbstraction.significance === 'uncertain'),
         inference: 'AI-derived functional responsibility; requires engineering review.' },
     };
-    onProgress?.((index + 1) / groups.size);
     projected.push(result);
+    onProgress?.(projected.length / groups.length);
   }
   return projected;
 }
@@ -639,23 +723,9 @@ export function functionalCatalogKeysReady(rows) {
   return items.every(row=>row.functionalAbstraction.modelKey===modelKey);
 }
 
-export async function functionalInputKeyAsync(row,{signal}={}) {
-  const cooperate=createHazardTaskYield(signal);let a=2166136261,b=5381,length=0;
-  if(signal?.aborted)throw new DOMException('Loading architecture cancelled.','AbortError');
-  const value=functionalInputValue(row);
-  // Match the original JSON fingerprint. Bound each synchronous allocation and
-  // retain cooperative streaming for unusually large evidence trees.
-  if(fitsArchiveLine(value, 2*1024*1024))return digest(JSON.stringify(value));
-  for(const part of hazardJsonParts(value)){
-    for(let i=0;i<part.length;i++){a=Math.imul(a ^ part.charCodeAt(i),16777619);b=Math.imul(b,33)^part.charCodeAt(i);}
-    length+=part.length;await cooperate();
-  }
-  return `${length}-${a >>> 0}-${b >>> 0}`;
-}
-
 // Keep the same whole-model grouping and source indices as the synchronous
 // reader. Only scheduling changes: no evidence graph crosses an IPC boundary.
-export async function buildFunctionalModelRowsAsync(rows=[], {signal,onProgress=()=>{}}={}) {
+export async function buildFunctionalModelRowsAsync(rows=[], {signal,onProgress=()=>{},onValidationProgress,onValidationCharacters}={}) {
   const cooperate=createHazardTaskYield(signal);
   await cooperate(true);
   if(preparedProjectModels.has(rows))return rows;
@@ -663,10 +733,11 @@ export async function buildFunctionalModelRowsAsync(rows=[], {signal,onProgress=
   const items=[];
   for(const row of rows){if(row.lineage?.status!=='historical')items.push(row);await cooperate();}
   if(!items.length)return [];
-  const keys=[];
+  const keys=[], readInput = createFunctionalInputReader({ signal, onCharacters: onValidationCharacters });
   for(const row of items){
     if(row.functionalAbstraction?.version!==FUNCTIONAL_MODEL_VERSION)return [];
-    keys.push(await functionalInputKeyAsync(row,{signal}));await cooperate();
+    keys.push(await readInput(row));await cooperate();
+    if(keys.length===1 || keys.length%64===0 || keys.length===items.length)onValidationProgress?.(keys.length/items.length);
   }
   const modelKey=digest([...keys].sort().join('|'));
   for(let i=0;i<items.length;i++){

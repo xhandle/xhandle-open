@@ -1,3 +1,4 @@
+import { readStoredArtifact } from './artifactRecordStorage';
 import { hasVerificationCriterion } from './verificationCriteria';
 import { artifactObjectText, getTemplate, mergeProposal, semanticHash } from './artifactModel';
 import { upstreamRequirementTemplate } from './requirementDerivation';
@@ -50,14 +51,14 @@ function chooseSource(candidates, config) {
   return selected;
 }
 async function readSource(tx, meta) {
-  const revision = meta.revision ? await tx.objectStore('revisions').get(`${meta.id}:${meta.revision}`) : null;
+  const revision = meta.revision ? await readStoredArtifact(tx.objectStore('revisions'), `${meta.id}:${meta.revision}`) : null;
   // An accepted source remains usable while an update is being drafted.
   const entries = (objects, number) => {
     assertRequirementStatements(meta.templateId, [objects]);
     return requirementSourceEntries(meta, objects, number);
   };
   if (revision) return entries(revision.objects, revision.number);
-  const job = await tx.objectStore('jobs').get(meta.id);
+  const job = await readStoredArtifact(tx.objectStore('jobs'), meta.id);
   if (!job || job.state !== 'ready' || job.baseRevision !== meta.revision || getTemplate(meta.templateId).sections.some(section => !job.sections[section.id])) {
     throw new Error(`Finish generating the ${getTemplate(meta.templateId).name} before deriving this specification.`);
   }

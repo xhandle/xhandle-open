@@ -53,3 +53,34 @@ test('nested finite work restores the drafting timer only after the outer work f
     jest.advanceTimersByTime(1); expect(budget.signal.aborted).toBe(true);
   } finally { budget.close(); }
 });
+
+test('the shared queue respects provider cooldown and cancels queued work', async () => {
+  jest.useFakeTimers();
+  const controller = new AbortController();
+  const budget = createGenerationBudget(controller.signal, { concurrency: 2 });
+  const pending = new Map();
+  const provider = jest.fn(({ id }) => new Promise((resolve, reject) => pending.set(id, { resolve, reject })));
+  try {
+    const first = budget.request(provider, { id: 'first' });
+    const second = budget.request(provider, { id: 'second' });
+    const third = budget.request(provider, { id: 'third' });
+    await Promise.resolve();
+    expect([...pending.keys()]).toEqual(['first', 'second']);
+    pending.get('first').reject(Object.assign(new Error('Busy'), { code: 'TRANSIENT_PROVIDER', retryAfterMs: 500 }));
+    await expect(first).rejects.toThrow('Busy');
+    pending.get('second').resolve('saved');
+    await expect(second).resolves.toBe('saved');
+    await Promise.resolve();
+    jest.advanceTimersByTime(499);
+    expect(provider).toHaveBeenCalledTimes(2);
+    jest.advanceTimersByTime(1);
+    await Promise.resolve();
+    expect([...pending.keys()]).toEqual(['first', 'second', 'third']);
+    const stopThird = expect(third).rejects.toMatchObject({ name: 'AbortError' });
+    const stopFourth = expect(budget.request(provider, { id: 'fourth' })).rejects.toMatchObject({ name: 'AbortError' });
+    controller.abort();
+    await Promise.all([stopThird, stopFourth]);
+    expect(provider).toHaveBeenCalledTimes(3);
+    pending.get('third').resolve();
+  } finally { budget.close(); }
+});

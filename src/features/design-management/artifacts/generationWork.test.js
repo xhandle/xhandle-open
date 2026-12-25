@@ -6,10 +6,10 @@ test('independent documents overlap while the final draft waits for every parent
   const review = { id: 'review', dependsOn: members.map(m => m.id) };
   let active = 0, peak = 0;
   const completed = [];
-  await runProjectDocuments([review,...members], async ({id}, width) => {
+  await runProjectDocuments([review,...members], async ({id}) => {
     if (id === 'review') expect(completed).toEqual(['a','b','c','d']);
     peak = Math.max(peak, ++active);
-    expect(width * active).toBeLessThanOrEqual(3);
+    expect(active).toBeLessThanOrEqual(3);
     await Promise.resolve();
     completed.push(id);
     active--;
@@ -26,7 +26,52 @@ test('a failed request drains siblings before pausing and never dispatches the n
     events.push(i);
     return i;
   }, i => events.push('save' + i))).rejects.toThrow('interrupted');
-  expect(events).toEqual([1,3,'save1']);
+  expect(events).toEqual([1,3,'save1','save3']);
+});
+
+test('a dependent and a queued independent document start while a slow sibling runs', async () => {
+  const events = [];
+  let releaseSlow, checkStarted;
+  const slow = new Promise(resolve => { releaseSlow = resolve; });
+  const started = new Promise(resolve => { checkStarted = resolve; });
+  const members = [
+    { id: 'slow', dependsOn: [] }, { id: 'parent', dependsOn: [] }, { id: 'quick', dependsOn: [] },
+    { id: 'child', dependsOn: ['parent'] }, { id: 'later', dependsOn: [] },
+  ];
+  const result = runProjectDocuments(members, async ({ id }) => {
+    events.push(id);
+    if (id === 'slow') await slow;
+    if (id === 'later') checkStarted([...events]);
+  });
+  await expect(started).resolves.toEqual(['slow', 'parent', 'quick', 'child', 'later']);
+  releaseSlow();
+  await result;
+});
+
+test('a cyclic plan fails before any draft can start', async () => {
+  const generate = jest.fn();
+  await expect(runProjectDocuments([
+    { id: 'independent', dependsOn: [] }, { id: 'a', dependsOn: ['b'] }, { id: 'b', dependsOn: ['a'] },
+  ], generate)).rejects.toThrow('dependency');
+  expect(generate).not.toHaveBeenCalled();
+});
+
+test('independent checkpoints are serialized and pause keeps completed work', async () => {
+  const controller = new AbortController();
+  const saved = [], dispatched = [];
+  let release;
+  const waiting = new Promise(resolve => { release = resolve; });
+  const result = runIndependent([1, 2, 3], 2, async item => {
+    dispatched.push(item);
+    if (item === 1) await waiting;
+    return item;
+  }, async item => {
+    saved.push(item);
+    if (item === 2) { controller.abort(); release(); }
+  }, controller.signal);
+  await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+  expect(dispatched).toEqual([1, 2]);
+  expect(saved).toEqual([2, 1]);
 });
 
 test('the existing verification section preserves requirement citations and identifies missing checks', () => {

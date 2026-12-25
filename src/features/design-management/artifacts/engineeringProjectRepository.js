@@ -1,24 +1,28 @@
+import { readStoredArtifact, readStoredArtifactSourceIdentity } from './artifactRecordStorage';
 import { scopedArtifact } from './codeCsciSources';
 import { reconcileArtifactJob, priorArtifactJob } from './incrementalArtifactJob';
-import { createProjectEvidenceHash } from './projectEvidenceHash';
+import { usesCompactEvidence } from './evidenceFingerprint';
+import { sameEvidence } from './sameEvidence';
+import { createProjectEvidenceHash, PROJECT_EVIDENCE_VERSION } from './projectEvidenceHash';
 import { defaultArchitectureKind, ARCHITECTURE_KINDS } from './architectureSources';
 import { listArchitecturePresentations } from './architecturePresentation';
 import { artifactJobSummary, putArtifactJob, deleteArtifactJob } from './artifactJobSummary';
 import { folderProject, libraryParents, libraryDescendants } from '../../requirements/components/designLibraryHierarchy';
-import { ARTIFACT_STORES, listRevisions, loadArtifact, makeArtifactJob, moveArtifactInLibrary, publishArtifactRevision, readArtifactStorage, writeArtifactStorage } from './artifactRepository';
-import { assertOwner, checkedCapturedSources, captureLiveSources, captureLiveSourceHash, configOwners, ownerKey } from './artifactSources';
+import { ARTIFACT_STORES, listRevisions, loadArtifact, loadArtifactContent, makeArtifactJob, moveArtifactInLibrary, publishArtifactRevision, readArtifactStorage, writeArtifactStorage } from './artifactRepository';
+import { artifactStorageSnapshot, assertOwner, checkedCapturedSources, captureLiveSources, captureLiveSourceHash, configOwners, ownerKey } from './artifactSources';
 import { getTemplate, newId, semanticHash, validateConfig } from './artifactModel';
 import { upstreamRequirementTemplate } from './requirementDerivation';
-import { ENGINEERING_PROJECT_TYPE, generationMembers, engineeringProjectTrace, planEngineeringProject, projectInputSources, proposedRevision, sameProjectInputs, systemRequirementDerivation } from './engineeringProjectModel';
+import { ENGINEERING_PROJECT_TYPE, generationMembers, engineeringProjectTrace, planEngineeringProject, projectInputSources, projectUsesDependencyReferences, proposedRevision, sameProjectInputs, systemRequirementDerivation, verifyProjectDraftInputs } from './engineeringProjectModel';
 
 export const listEngineeringProjects = () => readArtifactStorage(async db => (await db.getAll('metadata')).filter(m => m.recordType === ENGINEERING_PROJECT_TYPE && !m.deleted));
-export async function loadEngineeringProject(id) {
+export async function loadEngineeringProject(id, { contentOnly = false } = {}) {
   const program = await readArtifactStorage(db => db.get('metadata', id));
   if (!program || program.deleted || program.recordType !== ENGINEERING_PROJECT_TYPE) throw new Error('This systems engineering project no longer exists.');
-  const records = await Promise.all(program.members.map(member => loadArtifact(member.id)));
+  const records = [];
+  for (const member of program.members) records.push(await (contentOnly ? loadArtifactContent : loadArtifact)(member.id));
   return { program, records };
 }
-export async function createEngineeringProject(input, { onProgress } = {}) {
+export async function createEngineeringProject(input, { onProgress, deferSourceCapture = false } = {}) {
   if (input.traceabilityProfile) await (await import('../traceability/traceabilityRepository')).getProfile(input.traceabilityProfile);
   const program = planEngineeringProject(input);
   const total = program.members.length;
@@ -26,26 +30,30 @@ export async function createEngineeringProject(input, { onProgress } = {}) {
   const report = (stage, detail) => onProgress?.({
     stage, step, total, progressLabel: [`${step} of ${total} document sources checked`, detail].filter(Boolean).join(' · '),
   });
-  report('Preparing document sources');
-  const snapshots = new Map(await Promise.all(program.members.map(async member => {
-    const sources = await captureLiveSources(member.config, localStorage, {
-      hashOnly: true,
-      reportSaveStages: !!onProgress,
-      onProgress: progress => report(progress.stage || 'Reading document sources', [member.config.title, progress.progressLabel].filter(Boolean).join(' · ')),
-    });
-    step++;
-    if (step < total) report('Preparing document sources');
-    return [member.id, sources];
-  })));
-  onProgress?.({ stage: 'Saving the project and its documents', progressLabel: `${total} of ${total} document sources checked` });
+  let snapshots;
+  if (!deferSourceCapture) {
+    report('Preparing document sources');
+    snapshots = new Map(await Promise.all(program.members.map(async member => {
+      const sources = await captureLiveSources(member.config, localStorage, {
+        hashOnly: true,
+        reportSaveStages: !!onProgress,
+        onProgress: progress => report(progress.stage || 'Reading document sources', [member.config.title, progress.progressLabel].filter(Boolean).join(' · ')),
+      });
+      step++;
+      if (step < total) report('Preparing document sources');
+      return [member.id, sources];
+    })));
+  }
+  onProgress?.({ stage: 'Saving the project and its documents', progressLabel: snapshots ? `${total} of ${total} document sources checked` : undefined });
   await writeArtifactStorage(['metadata'], async tx => {
     assertOwner(program.config);
     await tx.objectStore('metadata').add(program);
     for (const member of program.members) {
-      const config = member.config, template = getTemplate(config.templateId), sources = checkedCapturedSources(config, snapshots.get(member.id));
+      const config = member.config, template = getTemplate(config.templateId);
+      const sourceHash = snapshots ? checkedCapturedSources(config, snapshots.get(member.id)).hash : null;
       await tx.objectStore('metadata').add({ id: member.id, programId: program.id, projectId: program.id, workspaceType: 'systems-engineering',
         folderId: program.folderId, title: config.title, templateId: template.id, templateVersion: template.version,
-        config, draftSummary: null, dependsOn: member.dependsOn, revision: 0, sourceHash: sources.hash, baseSourceHash: sources.hash, freshness: 'current', updatedAt: program.updatedAt });
+        config, draftSummary: null, dependsOn: member.dependsOn, revision: 0, sourceHash, baseSourceHash: sourceHash, freshness: snapshots ? 'current' : 'pending', updatedAt: program.updatedAt });
     }
   });
   return program.id;
@@ -118,42 +126,73 @@ export async function beginEngineeringGeneration(id, expectedVersion, reset = fa
     await tx.objectStore('metadata').put(next); return next;
   });
 }
+function preparedDocumentMeta(meta, sourceHash) {
+  const prepared = { ...meta, sourceUpdatePending: false, sourceUpdateConfigChanged: false };
+  if (meta.baseSourceHash != null || meta.sourceHash != null) return prepared;
+  return { ...prepared, sourceHash, baseSourceHash: sourceHash, freshness: 'current', freshnessError: null };
+}
+
 export async function prepareEngineeringDocument(program, artifactId, upstream) {
   const initial = await loadArtifact(artifactId);
-  const live = await captureLiveSources(initial.meta.config);
+  const expectedHash = program.incrementalUpdate ? undefined : initial.job?.sources.baseHash || initial.job?.sources.hash;
+  const live = await captureLiveSources(initial.meta.config, localStorage, { expectedHash });
   return writeArtifactStorage(['metadata', 'jobs', 'revisions'], async tx => {
     const current = await tx.objectStore('metadata').get(program.id);
     if (!current || current.deleted || current.runToken !== program.runToken) throw new Error('This project generation was replaced.');
     const meta = await tx.objectStore('metadata').get(artifactId);
     if (!meta || meta.deleted || meta.programId !== program.id) throw new Error('A project document is missing.');
-    let job = await tx.objectStore('jobs').get(artifactId);
-    const sources = projectInputSources(meta.config, upstream, checkedCapturedSources(meta.config, live), { evidenceVersion: job ? job.sources.projectEvidenceVersion || 1 : 2, savedSources: program.incrementalUpdate ? undefined : job?.sources });
-    if (!program.incrementalUpdate && job && (job.baseRevision !== meta.revision || !sameProjectInputs(job.sources, sources))) throw new Error('Project sources or documents changed. Choose Generate fresh update to rebuild proposals; accepted edits are preserved.');
+    let job = await readStoredArtifact(tx.objectStore('jobs'), artifactId);
+    const captured = checkedCapturedSources(meta.config, live);
+    const reuse = !program.incrementalUpdate && job?.sources.projectEvidenceVersion >= 2;
+    const sources = reuse ? job.sources : projectInputSources(meta.config, upstream, captured, { evidenceVersion: job ? job.sources.projectEvidenceVersion || 1 : undefined, savedSources: program.incrementalUpdate ? undefined : job?.sources });
+    if (!program.incrementalUpdate && job && (job.baseRevision !== meta.revision ||
+        (reuse ? !verifyProjectDraftInputs(meta.config, upstream, captured.hash, sources) : !sameProjectInputs(job.sources, sources)))) throw new Error('Project sources or documents changed. Choose Generate fresh update to rebuild proposals; accepted edits are preserved.');
     if (program.incrementalUpdate) job = reconcileArtifactJob(makeArtifactJob(meta, sources), priorArtifactJob({ ...initial, job }), { force: meta.sourceUpdateConfigChanged || (meta.templateId === 'architecture' && (job?.sources || initial.revision?.sources)?.hash !== sources.hash) });
     else if (!job) job = makeArtifactJob(meta, sources);
     job = { ...job, version: job.version + 1, programRunToken: program.runToken };
-    await tx.objectStore('metadata').put({ ...meta, sourceUpdatePending: false, sourceUpdateConfigChanged: false });
+    await tx.objectStore('metadata').put(preparedDocumentMeta(meta, live.hash));
     await putArtifactJob(tx, job); return job;
   });
 }
 // The worker reads large checkpoints directly from IndexedDB. Never transfer
 // upstream evidence through the UI just to calculate hashes and prepare a job.
-export async function prepareEngineeringDocumentWorker(program, artifactId, storage, onProgress = () => {}) {
-  const initial = await loadArtifact(artifactId);
+export async function prepareEngineeringDocumentWorker(program, artifactId, storage, onProgress = () => {}, { sourceSession } = {}) {
+  const initial = await readArtifactStorage(async db => {
+    const tx = db.transaction(['metadata', 'jobs', 'revisions']);
+    const meta = await tx.objectStore('metadata').get(artifactId);
+    if (!meta || meta.deleted) throw new Error('A project document is missing.');
+    const job = await readStoredArtifact(tx.objectStore('jobs'), artifactId, program.incrementalUpdate ? undefined : ['sources', 'sections'],
+      { draft: !program.incrementalUpdate });
+    const revision = program.incrementalUpdate && !job && meta.revision
+      ? await readStoredArtifact(tx.objectStore('revisions'), `${meta.id}:${meta.revision}`, ['objects', 'sources']) : null;
+    await tx.done;
+    return { meta, job, revision };
+  });
   const config = initial.meta.config;
   const { captureLiveSourcesInline } = await import('./artifactSourceCapture');
   onProgress({ stage: 'Reading selected sources', percent: 0 });
-  const live = await captureLiveSourcesInline(config, storage, { onProgress });
+  const expectedHash = program.incrementalUpdate ? undefined : initial.job?.sources.baseHash || initial.job?.sources.hash;
+  const reuse = !program.incrementalUpdate && initial.job?.sources.projectEvidenceVersion >= 2;
+  const evidenceVersion = initial.job ? initial.job.sources.projectEvidenceVersion || 1 : PROJECT_EVIDENCE_VERSION;
+  const live = await captureLiveSourcesInline(config, storage, { onProgress, sourceSession, expectedHash, reuseEvidence: reuse });
   const upstream = [], identities = [];
   for (const id of initial.meta.dependsOn || []) {
     onProgress({ stage: `Reading upstream document ${upstream.length + 1} of ${initial.meta.dependsOn.length}`, percent: 10 });
-    const data = await loadArtifact(id);
+    const member = program.members.find(member => member.id === id);
+    const referenceEvidence = evidenceVersion >= 3 && (reuse || projectUsesDependencyReferences(config, member?.config));
+    const data = await loadArtifactContent(id, { referenceEvidence });
     upstream.push(data);
     identities.push({ id, revision: data.meta.revision, checkpoint: data.meta.draftCheckpoint, config: semanticHash(data.meta.config) });
   }
   await onProgress({ stage: 'Checking document evidence and source links', percent: 40 });
-  const sources = projectInputSources(config, upstream, live, { evidenceVersion: initial.job ? initial.job.sources.projectEvidenceVersion || 1 : 2, savedSources: program.incrementalUpdate ? undefined : initial.job?.sources, onProgress });
-  if (!program.incrementalUpdate && initial.job && (initial.job.baseRevision !== initial.meta.revision || !sameProjectInputs(initial.job.sources, sources))) throw new Error('Project sources or documents changed. Choose Generate fresh update to rebuild proposals; accepted edits are preserved.');
+  const sources = reuse ? initial.job.sources : projectInputSources(config, upstream, live,
+    { evidenceVersion, savedSources: program.incrementalUpdate ? undefined : initial.job?.sources, onProgress });
+  if (!program.incrementalUpdate && initial.job && (initial.job.baseRevision !== initial.meta.revision ||
+      (reuse ? !verifyProjectDraftInputs(config, upstream, live.hash, sources, completed => onProgress({
+        percent: 40, stage: 'Checking upstream document citations', progressLabel: `${completed.toLocaleString()} values checked`,
+      })) : !sameProjectInputs(initial.job.sources, sources)))) {
+    throw new Error('Project sources or documents changed. Choose Generate fresh update to rebuild proposals; accepted edits are preserved.');
+  }
   onProgress({ stage: 'Saving prepared document', percent: 90 });
   return writeArtifactStorage(['metadata', 'jobs'], async tx => {
     const store = tx.objectStore('metadata'), current = await store.get(program.id), meta = await store.get(artifactId);
@@ -163,12 +202,12 @@ export async function prepareEngineeringDocumentWorker(program, artifactId, stor
       const upstreamMeta = await store.get(identity.id);
       if (!upstreamMeta || upstreamMeta.deleted || upstreamMeta.revision !== identity.revision || JSON.stringify(upstreamMeta.draftCheckpoint) !== JSON.stringify(identity.checkpoint) || semanticHash(upstreamMeta.config) !== identity.config) throw new Error('An upstream document changed during preparation. Saved work is retained; retry.');
     }
-    const job = await tx.objectStore('jobs').get(artifactId);
-    if (job?.token !== initial.job?.token || job?.version !== initial.job?.version) throw new Error('The document draft changed during preparation. Retry.');
+    const saved = await tx.objectStore('jobs').get(artifactId), job = initial.job;
+    if (saved?.token !== job?.token || saved?.version !== job?.version) throw new Error('The document draft changed during preparation. Retry.');
     const prepared = program.incrementalUpdate ? reconcileArtifactJob(makeArtifactJob(meta, sources), priorArtifactJob({ ...initial, job }), { force: meta.sourceUpdateConfigChanged || (meta.templateId === 'architecture' && (job?.sources || initial.revision?.sources)?.hash !== sources.hash) }) : job || makeArtifactJob(meta, sources);
     const next = { ...prepared, version: prepared.version + 1, programRunToken: program.runToken };
-    await store.put({ ...meta, sourceUpdatePending: false, sourceUpdateConfigChanged: false });
-    await putArtifactJob(tx, next);
+    await store.put(preparedDocumentMeta(meta, live.hash));
+    await putArtifactJob(tx, next, false, prepared === job ? { changedFields: [] } : undefined);
     return artifactJobSummary(next);
   }, { notify: false });
 }
@@ -179,12 +218,19 @@ export async function finishEngineeringGeneration(program, state, error = null, 
     // evidence while its freshness decision needs only one hash per document.
     for (const member of generationMembers(program)) {
       options.onProgress?.({ stage: 'Verifying completed document sources', percent: 50 });
-      const record = await loadArtifact(member.id);
-      if (!record.job || record.job.state !== 'ready') throw new Error('A project document is incomplete. Resume the project to finish saved drafts.');
+      const { meta, job } = await readArtifactStorage(async db => {
+        const tx = db.transaction(['metadata', 'jobs']);
+        const meta = await tx.objectStore('metadata').get(member.id);
+        const job = await readStoredArtifactSourceIdentity(tx.objectStore('jobs'), member.id);
+        await tx.done;
+        return { meta, job };
+      });
+      if (!meta || meta.deleted || !job || job.state !== 'ready') throw new Error('A project document is incomplete. Resume the project to finish saved drafts.');
+      const expectedHash = job.baseHash || job.hash;
       const liveHash = options.storage
-        ? (await (await import('./artifactSourceCapture')).captureLiveSourcesInline(record.meta.config, options.storage, { onProgress: options.onProgress })).hash
-        : await captureLiveSourceHash(record.meta.config, options);
-      if (liveHash !== (record.job.sources.baseHash || record.job.sources.hash)) throw new Error('Project sources changed during generation. Saved drafts are retained; generate a fresh update before review.');
+        ? (await (await import('./artifactSourceCapture')).captureLiveSourcesInline(meta.config, options.storage, { ...options, expectedHash, reuseEvidence: true })).hash
+        : await captureLiveSourceHash(meta.config, { ...options, expectedHash });
+      if (liveHash !== expectedHash) throw new Error('Project sources changed during generation. Saved drafts are retained; generate a fresh update before review.');
     }
   }
   return writeArtifactStorage(['metadata', 'jobs'], async tx => {
@@ -194,41 +240,62 @@ export async function finishEngineeringGeneration(program, state, error = null, 
       return;
     }
     if (state === 'ready') for (const member of generationMembers(current)) {
-      const meta = await tx.objectStore('metadata').get(member.id), job = await tx.objectStore('jobs').get(member.id);
+      const meta = await tx.objectStore('metadata').get(member.id), job = await readStoredArtifact(tx.objectStore('jobs'), member.id, ['sections']);
       if (!meta || meta.deleted || !job || job.state !== 'ready' || job.programRunToken !== program.runToken || job.baseRevision !== meta.revision || getTemplate(meta.templateId).sections.some(section => !job.sections[section.id]?.length)) throw new Error('A project document is incomplete or changed. Resume the project to finish saved drafts.');
     }
     await tx.objectStore('metadata').put({ ...current, ...(state === 'ready' ? { incrementalUpdate: false } : {}), state, error, version: current.version + 1, updatedAt: new Date().toISOString() });
   }, { notify: typeof window !== 'undefined' });
 }
 export async function acceptEngineeringProject(id, expectedVersion, expectedToken) {
-  const initial = await loadEngineeringProject(id);
-  const snapshots = new Map(await Promise.all(initial.records.filter(data => data.meta.templateId !== 'traceability-matrix').map(async data => [data.meta.id, await captureLiveSources(data.meta.config)])));
+  const { readProjectOverview } = await import('./engineeringProjectLoading');
+  const { records: summaries } = await readProjectOverview(id);
+  const snapshots = new Map();
+  for (const { meta } of summaries) {
+    if (meta.templateId === 'traceability-matrix') continue;
+    const identity = await readArtifactStorage(db => readStoredArtifactSourceIdentity(db.transaction('jobs').store, meta.id));
+    const expectedHash = identity?.baseHash || identity?.hash;
+    const inputs = artifactStorageSnapshot(meta.config, localStorage);
+    const hashOnly = identity?.projectEvidenceVersion >= 2 || usesCompactEvidence(expectedHash);
+    const live = hashOnly ? { hash: await captureLiveSourceHash(meta.config, { expectedHash }) }
+      : await captureLiveSources(meta.config, localStorage, { expectedHash });
+    snapshots.set(meta.id, { live, inputs, hashOnly });
+  }
   return writeArtifactStorage(['metadata', 'jobs', 'revisions'], async tx => {
     const program = await tx.objectStore('metadata').get(id);
     if (!program || program.deleted || program.version !== expectedVersion || program.runToken !== expectedToken || program.state !== 'ready') throw new Error('Reload and review the current complete project proposal.');
     assertOwner(program.config);
-    const records = [];
-    for (const member of generationMembers(program)) {
-      const meta = await tx.objectStore('metadata').get(member.id);
-      const job = await tx.objectStore('jobs').get(member.id);
+    const members = generationMembers(program);
+    const metadata = new Map(), acceptedRevisions = {};
+    const jobs = tx.objectStore('jobs'), revisions = tx.objectStore('revisions');
+    for (const member of members) metadata.set(member.id, await tx.objectStore('metadata').get(member.id));
+    // Keep the original drafts available through publication. Published
+    // revisions and draft deletions remain atomic with the project update.
+    for (const member of members) {
+      const meta = metadata.get(member.id);
+      const job = await readStoredArtifact(jobs, member.id, ['sources', 'sections']);
       if (!meta || meta.deleted || !job || job.programRunToken !== program.runToken || job.baseRevision !== meta.revision || job.state !== 'ready') throw new Error('A document changed or is incomplete. Generate a fresh project update.');
-      const revision = meta.revision ? await tx.objectStore('revisions').get(`${meta.id}:${meta.revision}`) : null;
-      records.push({ meta, job, revision });
+      const revision = meta.revision ? await readStoredArtifact(revisions, `${meta.id}:${meta.revision}`, ['objects'], { citedOnly: true }) : null;
+      const upstream = [];
+      for (const dep of meta.dependsOn) {
+        const parent = metadata.get(dep);
+        if (!parent || parent.deleted) throw new Error('An input document is missing.');
+        const referenceEvidence = job.sources.projectEvidenceVersion >= 3;
+        upstream.push({ meta: parent,
+          job: await readStoredArtifact(jobs, dep, ['sections'], { citedOnly: true, referenceEvidence }),
+          revision: parent.revision ? await readStoredArtifact(revisions, `${dep}:${parent.revision}`, ['objects'], { citedOnly: true, referenceEvidence }) : null });
+      }
+      const { live, inputs, hashOnly } = snapshots.get(meta.id);
+      if (!sameEvidence(inputs, artifactStorageSnapshot(meta.config, localStorage))) throw new Error('Source inputs changed while the snapshot was being prepared. Retry with the current sources.');
+      const unchanged = hashOnly ? verifyProjectDraftInputs(meta.config, upstream, live.hash, job.sources)
+        : sameProjectInputs(projectInputSources(meta.config, upstream, checkedCapturedSources(meta.config, live),
+          { evidenceVersion: job.sources.projectEvidenceVersion || 1, savedSources: job.sources }), job.sources);
+      if (!unchanged) throw new Error('Sources or upstream documents changed since generation. Generate a fresh project update.');
+      const next = proposedRevision({ meta, job, revision });
+      await publishArtifactRevision(tx, { ...meta, freshness: 'current', freshnessError: null }, next.objects, job.sources.hash, job.sources, 'Accepted systems engineering project proposal');
+      acceptedRevisions[meta.id] = next.number;
     }
-    // External architecture stores were read before this transaction. Rebuild local
-    // inputs and upstream revisions atomically before publishing any revision.
-    for (const data of records) {
-      const upstream = data.meta.dependsOn.map(dep => records.find(record => record.meta.id === dep));
-      if (upstream.some(record => !record)) throw new Error('An input document is missing.');
-      const sources = projectInputSources(data.meta.config, upstream, checkedCapturedSources(data.meta.config, snapshots.get(data.meta.id)), { evidenceVersion: data.job.sources.projectEvidenceVersion || 1, savedSources: data.job.sources });
-      if (!sameProjectInputs(sources, data.job.sources)) throw new Error('Sources or upstream documents changed since generation. Generate a fresh project update.');
-      data.next = proposedRevision(data);
-    }
-    for (const data of records) {
-      await publishArtifactRevision(tx, { ...data.meta, freshness: 'current', freshnessError: null }, data.next.objects, data.job.sources.hash, data.job.sources, 'Accepted systems engineering project proposal');
-      await deleteArtifactJob(tx, data.meta.id);
-    }
-    const published = { ...program, acceptedRevisions: Object.fromEntries(records.map(data => [data.meta.id, data.next.number])), updatedAt: new Date().toISOString(), state: 'accepted', version: program.version + 1, acceptedAt: new Date().toISOString(), error: null };
+    for (const member of members) await deleteArtifactJob(tx, member.id);
+    const published = { ...program, acceptedRevisions, updatedAt: new Date().toISOString(), state: 'accepted', version: program.version + 1, acceptedAt: new Date().toISOString(), error: null };
     await tx.objectStore('metadata').put(published);
     return published;
   });
@@ -237,19 +304,24 @@ export async function engineeringDependencyStatus(meta, sources) {
   if (!meta.programId) return 'current';
   for (const ref of sources?.dependencies || []) {
     try {
-      const data = await loadArtifact(ref.artifactId);
+      const projectEvidenceVersion = sources.projectEvidenceVersion;
+      const data = await loadArtifactContent(ref.artifactId, { referenceEvidence: projectEvidenceVersion >= 3 });
       if (!data.revision) return 'stale';
       // Revision identity changes even if a text-only edit happens to preserve meaning.
       if (data.revision.number !== ref.revision) return 'stale';
       const { orderedObjects } = await import('./artifactExport');
-      if ((sources.projectEvidenceVersion >= 2 ? createProjectEvidenceHash() : semanticHash)(orderedObjects(data.revision.objects)) !== ref.contentHash) return 'stale';
+      if ((projectEvidenceVersion >= 2 ? createProjectEvidenceHash({ projectEvidenceVersion }) : semanticHash)(orderedObjects(data.revision.objects)) !== ref.contentHash) return 'stale';
     } catch { return 'unavailable'; }
   }
   return 'current';
 }
-export async function exportEngineeringProject(id) {
-  const { program, records } = await loadEngineeringProject(id);
-  return { format: 'xhandle-systems-engineering-project', schemaVersion: 1, program, records: await Promise.all(records.map(async record => ({ ...record, revisions: await listRevisions(record.meta.id), presentations: await listArchitecturePresentations(record.meta.id) }))),
+export async function exportEngineeringProject(id, { includeHistory = true } = {}) {
+  const { program, records } = await loadEngineeringProject(id, { contentOnly: !includeHistory });
+  if (includeHistory) for (const record of records) {
+    record.revisions = await listRevisions(record.meta.id, record.revision);
+    record.presentations = await listArchitecturePresentations(record.meta.id);
+  }
+  return { format: 'xhandle-systems-engineering-project', schemaVersion: 1, program, records,
     traceability: engineeringProjectTrace(program, records, program.state === 'ready') };
 }
 export async function deleteEngineeringProject(id) {
@@ -287,7 +359,7 @@ async function adoptArtifact(tx, artifactId, programId, folderId) {
     return;
   }
   if (meta.programId) throw new Error('This artifact already belongs to another systems engineering project.');
-  const job = await tx.objectStore('jobs').get(artifactId);
+  const job = await readStoredArtifact(tx.objectStore('jobs'), artifactId);
   if (program.state === 'generating' || job?.state === 'generating') throw new Error('Pause generation before moving this artifact into the project.');
   if (program.members.length >= 24) throw new Error('A systems engineering project can contain up to 24 artifacts.');
   const artifactOwners = configOwners(meta.config);

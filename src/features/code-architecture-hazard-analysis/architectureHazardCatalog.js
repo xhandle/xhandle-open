@@ -2,6 +2,7 @@ import {createHazardTaskYield} from './hazardTaskYield';
 import {hazardCheckpoint} from './hazardDiscoveryDiagnostics';
 import {withHazardDiagnostic} from './hazardDiscoveryDiagnostics';
 import {architectureRowScopes} from '../../components/architectureSceneScope';
+import {isExcludedArchitectureRelationship} from '../code-architecture-context/architectureSourceScope';
 import {buildFunctionalModelRowsAsync,functionalInputKeyAsync,functionalCatalogKeysReady,functionalCatalogKey,functionalCatalogTraceId,buildCatalogFunctionalRows} from '../code-architecture-context/functionalModel';
 import {readRecord,writeRecord,stageRecord,hydrateRecordRows,hydrateRecord,hydrateRecordSelection,isChunkedRecord,iterateRecordArrayDescriptors,readRecordFieldsBatch} from '../code-architecture-storage/chunkedRecord';
 
@@ -10,7 +11,15 @@ const check=signal=>{if(signal?.aborted)throw new DOMException('Loading architec
 const pause=()=>new Promise(resolve=>setTimeout(resolve,0));
 const revision=record=>record.root.split(':$part:').pop();
 const catalogKey=(scope,record)=>`${scope}:hazard-catalog:v4:${revision(record)}`;
+const summaryKey=(scope,record)=>`${scope}:hazard-summary:v1:${revision(record)}`;
+export async function readArchitectureHazardSummary(db,store,scope,record,options) {
+  const summary=await readRecord(db,store,summaryKey(scope,record),options);
+  return summary?.version===1 && summary.root===record.root && Array.isArray(summary.groups) ? summary : null;
+}
 const invalidFunctional='Complete Functional processing for this source before hazard analysis.';
+const artifactGroupsMatch=(row,scope)=>!row.functionalAbstraction && row.lineage?.status!=='historical' &&
+  (!row.lineage?.scope || row.lineage.scope===scope) && !isExcludedArchitectureRelationship(row) &&
+  (!(row.from || row.fromFunction) || row.fromArchitecture) && (!(row.to || row.toFunction) || row.toArchitecture);
 const functionalScopes=row=>{
   const {source,target}=row.functionalAbstraction;
   return architectureRowScopes({from:source.label,to:target?.label || source.label,
@@ -21,11 +30,11 @@ const functionalScopes=row=>{
 // recipes, never hydrated source evidence or precomputed Functional bodies.
 export async function ensureArchitectureHazardCatalog(db,store,scope,record,{signal,rows,allowedScopes=[scope],onProgress=()=>{},catalogOnly=false}={}) {
   check(signal);
-  const summaryKey=`${scope}:hazard-summary:v1:${revision(record)}`;
+  const outlineKey=summaryKey(scope,record);
   if(catalogOnly){
-    const summary=await withHazardDiagnostic('hazard.catalog.read-summary-cache',()=>readRecord(db,store,summaryKey,{signal}));
-    if(summary?.version===1 && summary.root===record.root){hazardCheckpoint('hazard.catalog.summary-cache-hit','complete',{sourceRows:summary.sourceRows,nodes:summary.groups.length});return summary;}
-    hazardCheckpoint(summary?'hazard.catalog.summary-cache-rejected':'hazard.catalog.summary-cache-miss','complete');
+    const summary=await withHazardDiagnostic('hazard.catalog.read-summary-cache',()=>readArchitectureHazardSummary(db,store,scope,record,{signal}));
+    if(summary){hazardCheckpoint('hazard.catalog.summary-cache-hit','complete',{sourceRows:summary.sourceRows,nodes:summary.groups.length});return summary;}
+    hazardCheckpoint('hazard.catalog.summary-cache-miss','complete');
   }
   const key=catalogKey(scope,record),saved=await withHazardDiagnostic('hazard.catalog.read-v4-cache',()=>readRecord(db,store,key,{signal}));
   if(saved?.version===4 && saved.root===record.root){hazardCheckpoint('hazard.catalog.v4-cache-hit','complete',{sourceRows:saved.sourceRows,nodes:saved.groups.length});return saved;}
@@ -38,7 +47,7 @@ export async function ensureArchitectureHazardCatalog(db,store,scope,record,{sig
       const summary={version:1,root:record.root,scope,functional:legacy.functional,sourceRows:legacy.sourceRows,error:legacy.error || '',
         groups:legacy.groups.map(({key,label,count})=>({key,label,count}))};
       hazardCheckpoint('hazard.catalog.v3-outline-reused','complete',{sourceRows:summary.sourceRows,nodes:summary.groups.length});
-      check(signal);await withHazardDiagnostic('hazard.catalog.save-summary',()=>writeRecord(db,store,summaryKey,summary,{signal}));
+      check(signal);await withHazardDiagnostic('hazard.catalog.save-summary',()=>writeRecord(db,store,outlineKey,summary,{signal}));
       return summary;
     }
 
@@ -79,8 +88,11 @@ export async function ensureArchitectureHazardCatalog(db,store,scope,record,{sig
   if(!functional && metadata.some(row=>row.functionalAbstraction))hazardCheckpoint('hazard.catalog.functional-incomplete','complete',{sourceRows:metadata.length});
   if(catalogOnly)return withHazardDiagnostic('hazard.catalog.build-summary',async progress=>{
     const groups=new Map(),seen=new Set();
+    // Only a save holding the original rows can certify equivalence here.
+    let artifactCompatible=!!rows && !functional;
     for(let i=0;i<metadata.length;i++){
       const row=metadata[i];
+      if(artifactCompatible)artifactCompatible=!!artifactGroupsMatch(row,scope);
       if(functional){
         if(row.lineage?.status==='historical')continue;
         const key=functionalCatalogKey(row);
@@ -94,9 +106,10 @@ export async function ensureArchitectureHazardCatalog(db,store,scope,record,{sig
       if(i%1024===0)await cooperate();
     }
     const summary={version:1,root:record.root,scope,functional,sourceRows:metadata.length,
+      ...(artifactCompatible ? {artifactScopeVersion:1} : {}),
       error:!functional && metadata.some(row=>row.functionalAbstraction)?invalidFunctional:'',groups:[...groups.values()]};
     progress({sourceRows:metadata.length,nodes:summary.groups.length});
-    check(signal);await withHazardDiagnostic('hazard.catalog.save-summary',()=>writeRecord(db,store,summaryKey,summary,{signal}));return summary;
+    check(signal);await withHazardDiagnostic('hazard.catalog.save-summary',()=>writeRecord(db,store,outlineKey,summary,{signal}));return summary;
   });
   const groups=new Map(),members=new Map(),internals=new Map();
   const add=(allocation,entry)=>{

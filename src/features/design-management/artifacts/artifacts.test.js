@@ -130,7 +130,9 @@ test('maintenance works outside the editor and does not rewrite content or call 
 test('portable export contains canonical objects, provenance and baselines', async () => {
   const id = await accepted(); await createBaseline(id, 1, 'Baseline'); const { meta, revision, baselines } = await loadArtifact(id);
   const parsed = JSON.parse(JSON.stringify(portableArtifact(meta, revision, baselines))); expect(parsed.revision.objects).toEqual(revision.objects); expect(parsed.baselines[0].revision).toBe(1); expect(parsed.revision.sources.entries).toHaveLength(150);
-  expect(artifactMarkdown(meta, revision)).toContain('Evidence 149');
+  const markdown = artifactMarkdown(meta, revision);
+  expect(markdown).toContain('Sources: Evidence 149');
+  expect(markdown).not.toMatch(/Source register|Evidence 0/);
 });
 test('shared module population preserves IDs, hierarchy, rich content and provenance in one write', () => {
   const rows = [{ id: 'section', heading: true, title: 'Section' }, { id: 'child', title: 'Text', parentId: 'section', content: { type: 'table', table: { cells: [['A']] } }, sourceRefs: [{ id: 'evidence' }] }];
@@ -260,7 +262,7 @@ test.each(['narrative', 'requirement', 'decision', 'interface'])('uncited %s bec
   const original = { key: 'unknown', kind, title: 'Timing budget', text: 'The timing budget is 10 ms.', sourceIds: [] };
   const rows = validateSection({ objects: [original] }, ARTIFACT_TEMPLATES[0].sections[0], 'a', new Set());
   expect(rows[1]).toMatchObject({ kind: 'gap', proposedKind: kind, evidenceIssue: 'missing-citation', text: original.text, sourceIds: [], manual: false });
-  expect(artifactObjectText(rows[1])).toContain('Unresolved:'); expect(artifactObjectText(rows[1])).toContain('Unverified generated text:');
+  expect(artifactObjectText(rows[1])).toBe(original.text);
   expect(original.kind).toBe(kind);
 });
 
@@ -279,7 +281,7 @@ test('an existing five-section draft resumes only the final section when its res
   await acceptProposal(id, 0, job.token);
   const { meta, revision } = await loadArtifact(id);
   expect(revision.objects).toHaveLength(18);
-  expect(artifactMarkdown(meta, revision)).toContain('Unverified generated text:');
+  expect(artifactMarkdown(meta, revision)).toContain(`\n\nEvidence gap\n\n${value.objects[0].text}\n\n`);
   expect(portableArtifact(meta, revision).revision.objects.find(o => o.evidenceIssue)).toMatchObject({ kind: 'gap', proposedKind: 'requirement' });
 });
 

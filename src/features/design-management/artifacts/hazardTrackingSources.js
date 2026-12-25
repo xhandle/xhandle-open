@@ -1,3 +1,4 @@
+import { readStoredArtifact } from './artifactRecordStorage';
 import { semanticHash, mergeProposal } from './artifactModel';
 import { consolidateHazardRows, hazardGroupValues } from './consolidateHazardRows';
 
@@ -42,8 +43,8 @@ export async function captureConsolidatedHazardSources(config) {
 }
 
 async function readConsolidatedRecords(tx, meta) {
-  const job = await tx.objectStore('jobs').get(meta.id);
-  const revision = meta.revision ? await tx.objectStore('revisions').get(`${meta.id}:${meta.revision}`) : null;
+  const job = await readStoredArtifact(tx.objectStore('jobs'), meta.id);
+  const revision = meta.revision ? await readStoredArtifact(tx.objectStore('revisions'), `${meta.id}:${meta.revision}`) : null;
   if (job && (job.state !== 'ready' || job.baseRevision !== meta.revision)) throw new Error('Finish generating and consolidating the selected Hazard Tracking List before generating Safety Requirements.');
   if (!job && !revision) throw new Error('Generate and consolidate the selected Hazard Tracking List before generating Safety Requirements.');
   const objects = job ? mergeProposal(revision?.objects || [], Object.values(job.sections).flat()) : revision.objects;

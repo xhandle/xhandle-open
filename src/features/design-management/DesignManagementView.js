@@ -16,6 +16,8 @@ import TraceabilityProfilesDialog from './traceability/TraceabilityProfilesDialo
 import TraceabilityMatrix from './traceability/TraceabilityMatrix';
 
 export default function DesignManagementView({
+  activeArtifactId,
+  onSelectArtifact: selectArtifact,
   scenarioArtifactTarget,
   onScenarioArtifactOpened,
   requirements,
@@ -23,7 +25,22 @@ export default function DesignManagementView({
   onApplyWorkflowArtifacts,
 }) {
   const artifacts = useArtifactWorkspace();
-  const { select: selectArtifact, setFocusObjectId, setShowCreate: setShowArtifactCreate } = artifacts;
+  const { setFocusObjectId, setShowCreate: setShowArtifactCreate } = artifacts;
+  const selectedModule = artifacts.modules.find(module => module.id === activeArtifactId);
+  const restoredArtifactId = React.useRef(activeArtifactId);
+  React.useEffect(() => {
+    if (!artifacts.modulesLoaded || !restoredArtifactId.current) return;
+    const restoredId = restoredArtifactId.current;
+    restoredArtifactId.current = null;
+    if (activeArtifactId === restoredId && !selectedModule) selectArtifact(null);
+  }, [activeArtifactId, artifacts.modulesLoaded, selectedModule, selectArtifact]);
+  const projectOverview = React.useMemo(() => {
+    if (selectedModule?.recordType !== ENGINEERING_PROJECT_TYPE) return null;
+    const byId = new Map(artifacts.modules.map(module => [module.id, module]));
+    const members = selectedModule.members.map(member => byId.get(member.id));
+    if (members.some(meta => !meta || (meta.draftSummary === undefined && meta.templateId !== 'traceability-matrix'))) return null;
+    return { program: selectedModule, records: members.map(meta => ({ meta })) };
+  }, [selectedModule, artifacts.modules]);
   const rootRef = React.useRef(null);
   const [searchTarget, setSearchTarget] = React.useState(null);
   const [activeDesignContext, setActiveDesignContext] = React.useState(null);
@@ -60,7 +77,7 @@ export default function DesignManagementView({
     setTimeout(() => window.dispatchEvent(new CustomEvent(DESIGN_SEARCH_REVEAL, { detail })), 0);
   }, [selectArtifact]);
   useDesignQuickSearch({ rootRef, modules: artifacts.modules, onOpenArtifact: openSearchArtifact, onOpenLibrary: openSearchLibrary });
-  useDesignCollaborator({ mode, selectedId: artifacts.selectedId, modules: artifacts.modules, openArtifact: openSearchArtifact, openLibrary: openSearchLibrary, setMode });
+  useDesignCollaborator({ mode, selectedId: activeArtifactId, modules: artifacts.modules, openArtifact: openSearchArtifact, openLibrary: openSearchLibrary, setMode });
 
   React.useEffect(() => {
     try { sessionStorage.setItem("xhandle.designManagement.mode", mode); } catch {}
@@ -112,21 +129,21 @@ export default function DesignManagementView({
             }}
             onMoveArtifact={moveDesignArtifact}
             onMoveDesignFolder={moveFolderIntoEngineeringProject}
-            activeArtifactId={artifacts.selectedId}
-            onSelectArtifact={id => { setSearchTarget(null); artifacts.setFocusObjectId(null); artifacts.select(id); }}
-            renderArtifact={() => !artifacts.modules.some(module => module.id === artifacts.selectedId) ? <p>Loading design module…</p> : artifacts.modules.find(module => module.id === artifacts.selectedId)?.recordType === ENGINEERING_PROJECT_TYPE
-              ? <EngineeringProjectEditor key={artifacts.selectedId} id={artifacts.selectedId} onDeleted={() => artifacts.select(null)} onOpenArtifact={(id, objectId) => { artifacts.setFocusObjectId(objectId || null); artifacts.select(id); }} />
-              : artifacts.modules.find(module => module.id === artifacts.selectedId)?.templateId === 'traceability-matrix'
-                ? <TraceabilityMatrix key={`${artifacts.selectedId}:${searchTarget?.nonce || ''}`} id={artifacts.selectedId} focusObjectId={artifacts.focusObjectId} onDeleted={() => artifacts.select(null)} onOpenArtifact={openSearchArtifact} />
-                : <ArtifactEditor key={`${artifacts.selectedId}:${searchTarget?.nonce || ''}`} id={artifacts.selectedId} focusDraft={searchTarget?.draft} focusObjectId={artifacts.focusObjectId} onOpenProject={artifacts.select} onDeleted={() => artifacts.select(null)} />}
+            activeArtifactId={activeArtifactId}
+            onSelectArtifact={id => { setSearchTarget(null); setFocusObjectId(null); selectArtifact(id); }}
+            renderArtifact={() => !selectedModule ? <p>Loading design module…</p> : selectedModule.recordType === ENGINEERING_PROJECT_TYPE
+              ? <EngineeringProjectEditor key={activeArtifactId} id={activeArtifactId} overview={projectOverview} onDeleted={() => selectArtifact(null)} onOpenArtifact={(id, objectId) => { setFocusObjectId(objectId || null); selectArtifact(id); }} />
+              : selectedModule.templateId === 'traceability-matrix'
+                ? <TraceabilityMatrix key={`${activeArtifactId}:${searchTarget?.nonce || ''}`} id={activeArtifactId} focusObjectId={artifacts.focusObjectId} onDeleted={() => selectArtifact(null)} onOpenArtifact={openSearchArtifact} />
+                : <ArtifactEditor key={`${activeArtifactId}:${searchTarget?.nonce || ''}`} id={activeArtifactId} focusDraft={searchTarget?.draft} focusObjectId={artifacts.focusObjectId} onOpenProject={selectArtifact} onDeleted={() => selectArtifact(null)} />}
             projectName={workspaceProjectName}
             requirements={requirements}
             setRequirements={setRequirements}
             onActiveDesignContextChange={setActiveDesignContext}
           />
           {artifacts.error && <p role="alert">{artifacts.error}</p>}
-          {artifacts.showProjectCreate && <EngineeringProjectDialog libraryProjects={artifacts.modules.filter(module => module.recordType === ENGINEERING_PROJECT_TYPE)} activeFolderId={generationFolderId} onClose={() => artifacts.setShowProjectCreate(false)} onCreated={artifacts.select} />}
-          {artifacts.showCreate && <ArtifactCreateDialog matrixProject={matrixProject} libraryProjects={artifacts.modules.filter(module => module.recordType === ENGINEERING_PROJECT_TYPE)} activeFolderId={generationFolderId} onClose={() => artifacts.setShowCreate(false)} onCreated={artifacts.select} />}
+          {artifacts.showProjectCreate && <EngineeringProjectDialog libraryProjects={artifacts.modules.filter(module => module.recordType === ENGINEERING_PROJECT_TYPE)} activeFolderId={generationFolderId} onClose={() => artifacts.setShowProjectCreate(false)} onCreated={selectArtifact} />}
+          {artifacts.showCreate && <ArtifactCreateDialog matrixProject={matrixProject} libraryProjects={artifacts.modules.filter(module => module.recordType === ENGINEERING_PROJECT_TYPE)} activeFolderId={generationFolderId} onClose={() => artifacts.setShowCreate(false)} onCreated={selectArtifact} />}
           {showProfiles && <TraceabilityProfilesDialog onClose={() => setShowProfiles(false)} />}
         </NaturalLanguageDesignPanel>
       ) : (

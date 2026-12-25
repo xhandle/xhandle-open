@@ -29,7 +29,7 @@ import { architectureScenePage } from './architectureSceneScope';
 import useArchitectureScopeIndices from './useArchitectureScopeIndices';
 import VirtualTableBody from './VirtualTableBody';
 import { semanticGenerationEnabled } from '../features/semantic-experiment/generationPolicy';
-import { restoreFunctionalCsvSnapshot, buildFunctionalModelRows, processFunctionalModel, appendFunctionalModels, functionalModelIsReady, immutableFunctionalRows } from '../features/code-architecture-context/functionalModel';
+import { restoreFunctionalCsvSnapshot, buildFunctionalModelRows, processFunctionalModel, appendFunctionalModels, functionalModelIsReady, immutableFunctionalRows, hasPreparedSavedRows } from '../features/code-architecture-context/functionalModel';
 import { functionalWorkRevision } from '../features/code-architecture-context/functionalWorkRevision';
 import { writeCbaRowsToIndexedDB, readCbaRowsRevision, flushArchitectureWrites } from '../features/code-architecture-assurance/codeArchitectureStorage';
 import { writeAnalysisSourceRecord as idbPut, readAnalysisSourceRecord as idbGet, analysisStorageError } from '../features/code-architecture-context/analysisSourceStorage';
@@ -4184,7 +4184,7 @@ const repoName = useMemo(() => {
   }, [highlightedRowIndex, forceTableOpenKey, setView]);
 
   const rowsWithTraceIds = useMemo(
-    () => immutableFunctionalRows(ensureCodeArchitectureTraceIds(manualData || data || [])),
+    () => !manualData && hasPreparedSavedRows(data) ? data : immutableFunctionalRows(ensureCodeArchitectureTraceIds(manualData || data || [])),
     [manualData, data]
   );
   const [functionalProgress, setFunctionalProgress] = useState('');
@@ -4251,14 +4251,17 @@ const repoName = useMemo(() => {
   }, []);
   const [showArchitectureHistory, setShowArchitectureHistory] = React.useState(false);
   const historicalRowCount = rowsWithTraceIds.filter(row => row.lineage?.status === "historical").length;
+  // A prepared functional diagram uses its own relationships. Defer detailed
+  // table filtering and diagram copies until navigation actually needs them.
+  const functionalOverview = architectureAbstraction === "functional" && view === "architecture" &&
+    hasPreparedSavedRows(rowsWithTraceIds) && !focusTarget && highlightedRowIndex == null;
   const tableRowsWithTraceIds = useMemo(
-    () => decompositionTableEntries(rowsWithTraceIds, showArchitectureHistory, highlightedRowIndex)
+    () => functionalOverview ? [] : decompositionTableEntries(rowsWithTraceIds, showArchitectureHistory, highlightedRowIndex)
       .filter(({ row }) => !isRepositoryBoundaryRow(row)),
-    [isRepositoryBoundaryRow, rowsWithTraceIds, showArchitectureHistory, highlightedRowIndex]
+    [functionalOverview, isRepositoryBoundaryRow, rowsWithTraceIds, showArchitectureHistory, highlightedRowIndex]
   );
 
-  const diagramReferenceRows = useMemo(() => {
-    return rowsWithTraceIds.map((r) => ({
+  const diagramReferenceRow = React.useCallback((r) => ({
       ...r,
       fromFunction: r.from,
       fromFile: r.fromFile,
@@ -4281,8 +4284,11 @@ const repoName = useMemo(() => {
       hazardAnalysisEligibility: r.hazardAnalysisEligibility,
       hazardAnalysisEligibilityRationale: r.hazardAnalysisEligibilityRationale,
       hazardAnalysisEligibilitySource: r.hazardAnalysisEligibilitySource,
-    }));
-  }, [rowsWithTraceIds]);
+    }), []);
+  const diagramReferenceRows = useMemo(
+    () => functionalOverview ? rowsWithTraceIds : rowsWithTraceIds.map(diagramReferenceRow),
+    [functionalOverview, rowsWithTraceIds, diagramReferenceRow]
+  );
 
   const diagramRows = useMemo(() => immutableFunctionalRows(diagramReferenceRows.filter(row => row.lineage?.status !== "historical")), [diagramReferenceRows]);
   const scoped = architectureAbstraction !== "functional" && scopeSelection.scope !== null;
@@ -4473,7 +4479,8 @@ React.useEffect(() => {
   }, [repoName, tableFilterState.filteredRows, tableColumns]);
   useCurrentViewSource('code-architecture', () => ({ section: 'code-architecture', projectId, tab: 'architecture',
     content: view === 'report' ? null : { view, repoName, ...currentArchitectureSample(view === 'table'
-      ? tableFilterState.filteredRows.slice(0, 32).map(({ row }) => row) : diagramRows,
+      ? tableFilterState.filteredRows.slice(0, 32).map(({ row }) => row)
+      : functionalOverview ? diagramRows.slice(0, 32).map(diagramReferenceRow) : diagramRows,
       view === 'table' ? tableFilterState.filteredRows.length : diagramRows.length) } }));
   React.useEffect(() => {
     if (architectureAbstraction === "functional") return;
@@ -4758,7 +4765,7 @@ React.useEffect(() => {
               const rowIndex = rowsWithTraceIds.indexOf(row);
               onOpenFunctionalRow?.({ type: 'functional-row', intent: 'open-table', traceId: row.traceId, rowRef: row.rowRef, rowIndex });
             }}
-            onOpenCsu={(row) => openCsuDiagramTarget(null, buildCsuDiagramTarget(diagramReferenceRows[rowsWithTraceIds.indexOf(row)], rowsWithTraceIds.indexOf(row), 'action'))}
+            onOpenCsu={(row) => openCsuDiagramTarget(null, buildCsuDiagramTarget(diagramReferenceRow(row), rowsWithTraceIds.indexOf(row), 'action'))}
           />
       ) : view !== "table" && (
   <section

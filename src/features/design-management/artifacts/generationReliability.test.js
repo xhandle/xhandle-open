@@ -1,4 +1,4 @@
-import { briefGroups } from './generationBrief';
+import { BRIEF_VERSION, briefGroups } from './generationBrief';
 import { createGenerationBudget } from './generationBudget';
 import { artifactDocumentSize } from './artifactSize';
 import 'fake-indexeddb/auto';
@@ -94,6 +94,50 @@ test('a request budget checkpoints evidence review and resume skips completed gr
   request.mockClear(); await generateArtifact(id, { request });
   expect(request.mock.calls.filter(([args]) => args.task === 'evidence-review')).toHaveLength(briefGroups(job.sources).length - 1);
   expect((await loadArtifact(id)).job.evidenceBrief.rounds[0].completed[0]).toEqual(saved);
+});
+
+test('a truncated evidence review splits only the failed group and resumes at the unsaved child', async () => {
+  localStorage.setItem('xhandle:requirements', JSON.stringify(Array.from({ length: 30 }, (_, i) => ({ ...rows[0], id: `need${i}`, attributes: { Description: 'Evidence '.repeat(1200) } }))));
+  const id = await createArtifact(config), { job: initial } = await loadArtifact(id);
+  const groups = briefGroups(initial.sources);
+  expect(groups).toHaveLength(4);
+  const completed = Object.fromEntries(groups.flatMap((entries, index) => index === 1 ? [] : [[index, [
+    { ...value({ sources: { entries } }).objects[0], sourceIds: entries.map(entry => entry.id) },
+  ]]]));
+  await checkpointJob(id, initial, { state: 'paused', error: 'The AI response reached its output limit.',
+    evidenceBrief: { version: BRIEF_VERSION, sourceHash: initial.sources.hash, rounds: [{ completed }] } });
+
+  const controller = new AbortController();
+  const fetchBefore = global.fetch;
+  const prompts = [];
+  let pauseOnRightSubset = true;
+  global.fetch = jest.fn(async (_url, { body }) => {
+    const request = JSON.parse(body), prompt = JSON.parse(request.messages[1].content);
+    prompts.push({ id: prompt.section.id, maxTokens: request.max_tokens });
+    if (prompt.section.id === 'review-0-1') return reply('length');
+    if (prompt.section.id === 'review-0-1-b' && pauseOnRightSubset) controller.abort();
+    const object = { key: 'motion', kind: 'narrative', title: 'Vehicle motion', text: 'An operator requests vehicle motion.', sourceIds: prompt.sources.map(source => source.id) };
+    return { ok: true, text: async () => JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ objects: [object] }) } }] }) };
+  });
+  try {
+    await expect(generateArtifact(id, { width: 1, signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(prompts.map(prompt => prompt.id)).toEqual(['review-0-1', 'review-0-1', 'review-0-1-a', 'review-0-1-b']);
+    expect(prompts[1].maxTokens).toBe(16000);
+    const { job: paused } = await loadArtifact(id);
+    expect(paused.evidenceBrief.rounds[0]).toMatchObject({ completed, splitGroups: { 1: true } });
+    const savedChild = paused.evidenceBrief.rounds[0].completed['1-a'];
+    expect(savedChild[0].sourceIds).toEqual(groups[1].slice(0, Math.ceil(groups[1].length / 2)).map(entry => entry.id));
+
+    pauseOnRightSubset = false;
+    prompts.length = 0;
+    await generateArtifact(id, { width: 1 });
+    const { job } = await loadArtifact(id);
+    expect(prompts.filter(prompt => prompt.id.startsWith('review-')).map(prompt => prompt.id)).toEqual(['review-0-1-b']);
+    expect(job.evidenceBrief.rounds[0].completed['1-a']).toEqual(savedChild);
+    expect(job.state).toBe('ready');
+    expect(job.sources).toEqual(initial.sources);
+    for (const section of Object.values(job.sections)) expect(section[1].sourceIds).toEqual(initial.sources.entries.map(entry => entry.id));
+  } finally { global.fetch = fetchBefore; }
 });
 
 test('system specification resumes a fourth-review kind failure with exact saved work and corrected provider kinds', async () => {
@@ -415,13 +459,13 @@ test('a throttled background timer cannot allow another request after the run de
 });
 
 
-test('claims based on unresolved evidence briefs remain explicitly unverified in the final draft', async () => {
+test('claims based on unresolved evidence briefs display their original wording', async () => {
   localStorage.setItem('xhandle:requirements', JSON.stringify(Array.from({ length: 14 }, (_, i) => ({ ...rows[0], id: `need${i}`, attributes: { Description: 'Evidence '.repeat(1200) } }))));
   const id = await createArtifact(config);
   await generateArtifact(id, { request: async args => ({ objects: [{ ...value(args).objects[0], kind: args.task === 'evidence-review' ? 'gap' : 'requirement' }] }) });
   const { job } = await loadArtifact(id);
   for (const section of Object.values(job.sections)) {
     expect(section[1]).toMatchObject({ kind: 'gap', evidenceIssue: 'unresolved-upstream', proposedKind: 'requirement' });
-    expect(artifactObjectText(section[1])).toContain('Unverified generated text:');
+    expect(artifactObjectText(section[1])).toBe(section[1].text);
   }
 });

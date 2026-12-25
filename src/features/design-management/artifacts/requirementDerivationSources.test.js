@@ -306,6 +306,8 @@ test('adding a CSCI creates only its new software document and retains existing 
  await updateArchitectureSources(id,[{...codeDiagram,csciKeys:keys}]);
  expect((await loadEngineeringProject(id)).records).toHaveLength(2);
  await expect(updateArchitectureSources(id,[{...codeDiagram,csciKeys:[keys[0]]}])).rejects.toThrow(/Remove the deselected/);
+ await expect(updateArchitectureSources(id,[{...codeDiagram,csciKeys:[...keys,JSON.stringify(['Synthetic','Removed'])]}]))
+   .rejects.toThrow(/CSCI is no longer available/);
  expect((await loadEngineeringProject(id)).records).toHaveLength(2);
 });
 

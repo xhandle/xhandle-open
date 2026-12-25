@@ -28,7 +28,7 @@ export function startGenerationRun(key, work, metadata = {}) {
       if (!lock) throw new Error('This generation is already running in another tab. Return to that tab to monitor or pause it.');
       return execute();
     });
-  }).then(value => { emit(key, { ...generationRunState(key), running: false, status: value?.reviewWarning ? 'error' : 'success', error: value?.reviewWarning || '', progress: value?.reviewWarning || 'Draft generation complete. Ready for review.', details: { ...generationRunState(key).details, stage: 'complete' } }); return value; }, error => {
+  }).then(value => { emit(key, { ...generationRunState(key), running: false, status: 'success', error: '', progress: 'Draft generation complete. Ready for review.', details: { ...generationRunState(key).details, stage: 'complete' } }); return value; }, error => {
     emit(key, { ...generationRunState(key), running: false, status: error.name === 'AbortError' ? 'paused' : 'error', details: { ...generationRunState(key).details, stage: error.name === 'AbortError' ? 'paused' : 'error' }, progress: '', error: error.name === 'AbortError' ? 'Paused. Completed work is saved.' : error.message });
     throw error;
   }).finally(() => { if (runs.get(key) === run) runs.delete(key); });

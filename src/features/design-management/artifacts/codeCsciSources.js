@@ -1,6 +1,9 @@
-import { buildFunctionalModelRows, functionalModelIsReady } from '../../code-architecture-context/functionalModel';
-import { architectureEndpointResolver, architectureRowScopes, scanArchitectureScopes } from '../../../components/architectureSceneScope';
+import { buildFunctionalModelRowsAsync, FUNCTIONAL_MODEL_VERSION } from '../../code-architecture-context/functionalModel';
+import { architectureEndpointResolver, architectureRowScopes } from '../../../components/architectureSceneScope';
 import { codeArchitectureRowsKey, readFirstCbaRowsFromIndexedDB } from '../../code-architecture-assurance/codeArchitectureStorage';
+import { readArtifactCsciGroups } from './codeCsciCatalog';
+
+export const CODE_PROJECTS_KEY = 'xhandle.codeArchitectureProjects';
 
 export function requireCsciSelections(sources = []) {
   for (const source of sources.filter(s => s.workspaceType === 'code-architecture')) {
@@ -12,19 +15,24 @@ export function requireCsciSelections(sources = []) {
     }
   }
 }
-export async function readCodeCsciRows(source, storage = localStorage) {
-  const projects = JSON.parse(storage.getItem('xhandle.codeArchitectureProjects') || '[]');
+export function resolveCodeCsciSource(source, storage = localStorage) {
+  const projects = JSON.parse(storage.getItem(CODE_PROJECTS_KEY) || '[]');
   const project = projects.find(p => String(p.id) === String(source.projectId));
   const repo = project?.repos?.find(r => String(r.id || r.repoId) === String(source.repoId));
   if (!repo) throw new Error('The selected code architecture repository is unavailable.');
   const keys = [...new Set([source.repoId, repo.repoId, repo.repoName].filter(Boolean).map(key => codeArchitectureRowsKey(source.projectId, key)))];
-  const loaded = await readFirstCbaRowsFromIndexedDB(keys);
+  return { keys, repo };
+}
+export async function readCodeCsciRows(source, storage = localStorage, { signal } = {}) {
+  const { keys, repo } = resolveCodeCsciSource(source, storage);
+  const loaded = await readFirstCbaRowsFromIndexedDB(keys, { signal, immutableEvidence: true });
   if (!loaded.found) throw new Error('Saved architecture is unavailable. Open the code architecture project and retry.');
   if (loaded.rows.some(row => row.lineage?.scope && ![keys[0], loaded.key].includes(row.lineage.scope))) throw new Error('Saved architecture contains another repository’s elements.');
-  return { rows: csciSourceRows(loaded.rows), repo };
+  return { rows: await csciSourceRows(loaded.rows, { signal }), repo };
 }
-export async function readCodeCsciCatalog(source, storage = localStorage) {
-  return scanArchitectureScopes((await readCodeCsciRows(source, storage)).rows);
+export async function readCodeCsciCatalog(source, storage = localStorage, options) {
+  const { keys } = resolveCodeCsciSource(source, storage);
+  return readArtifactCsciGroups(keys, options);
 }
 export function filterCsciRows(rows, source) {
   // Resolve against the complete source before narrowing it. A callee's own
@@ -69,7 +77,10 @@ export function csciSoftwareArtifacts(sources = [], system) {
     (source.csciKeys || []).map(key => scopedArtifact({...source,csciKeys:[key],abstraction:'csci',focus:''},system)));
 }
 
-export function csciSourceRows(rows) {
+export async function csciSourceRows(rows, options) {
   const current = rows.filter(row => row.lineage?.status !== 'historical');
-  return current.every(row => row.functionalModel) ? current : functionalModelIsReady(current) ? buildFunctionalModelRows(current) : current;
+  if (current.every(row => row.functionalModel) ||
+      !current.every(row => row.functionalAbstraction?.version === FUNCTIONAL_MODEL_VERSION)) return current;
+  const projected = await buildFunctionalModelRowsAsync(current, options);
+  return projected.length ? projected : current;
 }

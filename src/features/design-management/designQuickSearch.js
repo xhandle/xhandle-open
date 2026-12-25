@@ -1,3 +1,4 @@
+import { readStoredArtifact } from './artifacts/artifactRecordStorage';
 import { useEffect } from 'react';
 import { QUICK_SEARCH_COLLECT, filterSearchEntries, isSearchVisible } from '../../components/quickSearchUtils';
 import { loadFolders, loadRequirements } from '../requirements/actions';
@@ -63,10 +64,12 @@ export function useDesignQuickSearch({ rootRef, modules, onOpenArtifact, onOpenL
             const indexed = await readArtifactStorage(async db => {
               const current = await db.get('metadata', meta.id);
               if (!current || current.deleted) return [];
-              const revision = current.revision ? await db.get('revisions', `${meta.id}:${current.revision}`) : null;
+              const tx = db.transaction(['jobs', 'revisions']);
+              const revision = current.revision ? await readStoredArtifact(tx.objectStore('revisions'), `${meta.id}:${current.revision}`) : null;
               const searchable = (objects, manifest) => meta.templateId === 'architecture' && objects.length ? [...new Map([...objects, ...architectureDescriptionObjects(meta, manifest, objects)].map(object => [object.id, object])).values()] : objects;
               const accepted = revision ? artifactSearchEntries(meta, searchable(revision.objects || [], revision.sources), false, onOpenArtifact) : [];
-              const job = await db.get('jobs', meta.id);
+              const job = await readStoredArtifact(tx.objectStore('jobs'), meta.id);
+              await tx.done;
               const objects = Object.values(job?.sections || {}).flat();
               return [...accepted, ...(job ? artifactSearchEntries(meta, searchable(objects, job.sources), true, onOpenArtifact) : [])];
             });

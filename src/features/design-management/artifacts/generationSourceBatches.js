@@ -1,18 +1,16 @@
-import { citationContext } from './artifactCitations';
+import { projectedSourceSizes } from './artifactCitations';
 
 // Budget the actual model-facing projection, not stored diagram snapshots.
 // Every selected citable source belongs to exactly one batch; none are sampled.
 export function sourceBatchPlan(sources) {
-  const projected = citationContext(sources).sources;
-  if (JSON.stringify(projected).length <= 90000) return null;
-  const entries = sources.entries.filter(entry => entry.sourceType !== 'project');
-  const batches = []; let ids = [], size = 2;
-  for (let index = 0; index < projected.length; index++) {
-    const length = JSON.stringify(projected[index]).length + 1;
-    if (length > 90000) throw new Error('One supporting source is too large for a generation request. Split that source into smaller linked items and start a fresh update.');
+  const batches = []; let ids = [], size = 2, total = 1;
+  for (const { entry, length } of projectedSourceSizes(sources)) {
+    total += length;
+    if (total > 90000 && length > 90000) throw new Error('One supporting source is too large for a generation request. Split that source into smaller linked items and start a fresh update.');
     if (size + length > 90000) { batches.push(ids); ids = []; size = 2; }
-    ids.push(entries[index].id); size += length;
+    ids.push(entry.id); size += length;
   }
+  if (total <= 90000) return null;
   if (ids.length) batches.push(ids);
   return batches.map((sourceIds, index) => ({ id: `sources${index + 1}`, title: `Source group ${index + 1} of ${batches.length}`, sourceIds,
     focus: 'Draft this section using the current source group. Include supported statements and explicit evidence gaps relevant to this section. Other groups are processed separately; do not claim their evidence is absent or infer their content.' }));

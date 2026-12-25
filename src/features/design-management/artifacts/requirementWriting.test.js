@@ -14,7 +14,8 @@ test('the marker example retains the complete alternative condition in each chil
   expect(children[2].text).toBe('If NOT (the speed-restriction input is true and the placement pose covariance is within 0.5 m²), the system shall publish a no-marker status.');
   expect(children[3].text).toBe('The system shall generate the dead line marker array within 20 ms.');
   expect(children[4]).toMatchObject({ kind: 'gap', proposedKind: 'requirement', evidenceIssue: 'requirement-writing' });
-  expect(artifactObjectText(children[4])).toContain('Replace references to neighboring statements');
+  expect(artifactObjectText(children[4])).toBe(children[4].text);
+  expect(children[4].requirementWritingIssues.join(' ')).toContain('Replace references to neighboring statements');
   expect(children.every(object => object.sourceIds[0] === 'HTR-source' && object.attributes.HTR === 'HTR-7')).toBe(true);
   expect(organizeAtomicSafetyRequirements(objects)).toEqual(objects);
 });

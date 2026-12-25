@@ -1,4 +1,4 @@
-import { citationContext } from './artifactCitations';
+import { citationContext, projectedSourceSizes } from './artifactCitations';
 import { semanticHash } from './artifactModel';
 import { hazardEvidenceParts } from './hazardEvidenceParts';
 
@@ -8,29 +8,52 @@ export const BRIEF_BUDGET = 60000;
 // Review all source groups once per document, then reuse the resulting facts for
 // its sections. Original evidence stays in the job's immutable source manifest.
 export function briefGroups(sources) {
-  const projection = citationContext(sources).sources;
-  const entries = sources.entries.filter(entry => entry.sourceType !== 'project');
-  const usedIds = new Set(entries.map(entry => entry.id));
+  const usedIds = new Set(sources.entries.filter(entry => entry.sourceType !== 'project').map(entry => entry.id));
   const groups = []; let group = [], size = 2;
   const add = (entry, length) => {
     if (group.length && size + length > 90000) { groups.push(group); group = []; size = 2; }
     group.push(entry); size += length;
   };
-  projection.forEach((source, index) => {
-    const length = JSON.stringify(source).length + 1;
-    if (length > 90000 && entries[index].sourceType === 'hazard-tracking-record') {
-      for (const part of hazardEvidenceParts(entries[index], source, usedIds)) {
+  for (const { entry, projected, length } of projectedSourceSizes(sources)) {
+    if (length > 90000 && entry.sourceType === 'hazard-tracking-record') {
+      for (const part of hazardEvidenceParts(entry, projected, usedIds)) {
         add(part, JSON.stringify(citationContext({ entries: [part] }).sources[0]).length + 1);
       }
-      return;
+      continue;
     }
     if (length > 90000) throw new Error('A supporting source is too large for one evidence review. Saved work is retained; narrow or split that source before continuing.');
-    add(entries[index], length);
-  });
+    add(entry, length);
+  }
   if (group.length) groups.push(group);
   return groups;
 }
-export const needsBrief = sources => JSON.stringify(citationContext(sources).sources).length > 90000;
+
+// Original group numbers stay stable across resume. Only an oversized group
+// gets child keys, so its neighbors and any saved children can be reused.
+export function evidenceReviewUnits(groups, splitGroups = {}) {
+  const units = [];
+  const add = (entries, group, key) => {
+    if (!splitGroups[key] || entries.length < 2) {
+      units.push({ entries, group, key });
+      return;
+    }
+    const middle = Math.ceil(entries.length / 2);
+    add(entries.slice(0, middle), group, `${key}-a`);
+    add(entries.slice(middle), group, `${key}-b`);
+  };
+  groups.forEach((entries, group) => add(entries, group, String(group)));
+  return units;
+}
+
+export function exceedsSourceBudget(sources, budget) {
+  let size = 1;
+  for (const { length } of projectedSourceSizes(sources)) {
+    size += length;
+    if (size > budget) return true;
+  }
+  return false;
+}
+export const needsBrief = sources => exceedsSourceBudget(sources, 90000);
 export function briefSources(facts) {
   return { entries: facts.map((fact, index) => ({ id: `brief:${index}:${semanticHash(fact).slice(0, 12)}`, sourceType: 'evidence-brief', title: fact.title, text: fact.text, kind: fact.kind, evidenceIssue: fact.evidenceIssue })) };
 }

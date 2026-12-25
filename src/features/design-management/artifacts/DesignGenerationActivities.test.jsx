@@ -29,7 +29,7 @@ test('Activities follows live location, saved work, retries and completion from 
   await act(async () => progress('Checking supporting references…', { stage: 'retrying', partTitle: 'Core content' }));
   expect(dropdown()).toContain('Retrying request'); expect(dropdown()).toContain('Core content');
   expect([...api.activities.values()].filter(a => a.status === 'running')).toHaveLength(1);
-  await act(async () => { progress('All selected documents are ready for review.', { stage: 'complete', completedDocuments: 6, completedSections: 31, sectionTitle: null, partTitle: null }); finish(); await promise; });
+  await act(async () => { progress('All selected documents are ready for review.', { stage: 'complete', completedDocuments: 6, completedSections: 31, sectionTitle: null, partTitle: null }); finish({ reviewWarning: 'No supported requirements.' }); await promise; });
   expect(dropdown()).toContain('Ready for review'); expect(dropdown()).toContain('31 of 31 sections saved');
   expect([...api.activities.values()][0].status).toBe('success');
 });

@@ -3,7 +3,7 @@ import { serialize, deserialize } from 'v8';
 import { webcrypto } from 'crypto';
 import { TextEncoder } from 'util';
 import { openCbaIndexedDB, prepareArchitecturePublication, recoverArchitecturePublication, readLatestArchitectureCheckpoint, readCbaRowsFromIndexedDB } from '../code-architecture-assurance/codeArchitectureStorage';
-import { stageArrayBatches, iterateRecordArrayDescriptors, stageRecord, putRawRecord, rawRecord, hydrateRecord, iterateRecordArray, iterateRecordFields, inspectRecord, createRecordVerificationSession } from './chunkedRecord';
+import { stageArrayBatches, iterateRecordArrayDescriptors, stageRecord, putRawRecord, rawRecord, hydrateArchitectureRows, hydrateRecord, iterateRecordArray, iterateRecordFields, inspectRecord, createRecordVerificationSession } from './chunkedRecord';
 import { enrichCodeEvidenceRows } from '../code-architecture-context/codeEvidenceEnrichment';
 import { createByteCache, mapFinalizationBatches } from '../code-architecture-context/finalizationBatches';
 import { collectFunctionalSourceFunctions } from '../code-architecture-context/functionalModel';
@@ -16,8 +16,9 @@ jest.setTimeout(30000);
 
 const fixture = (count = 130) => {
   const fn = {functionName:'validate', filePath:'a.py', startLine:1, endLine:2, content:'Distinct immutable source. '.repeat(250)};
-  const file = {filePath:'a.py', sourceFunctions:[fn]};
-  return Array.from({length:count}, (_,i) => ({traceId:`t${i}`, from:'validate', to:'apply', codeEvidence:{files:[file], sourceFunctions:[fn]}, sourceEvidence:{functions:[fn]}}));
+  const file = {filePath:'a.py', sourceFunctions:[fn], content:'Synthetic saved file. '.repeat(1800)};
+  const files = [file];
+  return Array.from({length:count}, (_,i) => ({traceId:`t${i}`, from:'validate', to:'apply', codeEvidence:{files, sourceFunctions:[fn]}, sourceEvidence:{files, functions:[fn]}}));
 };
 
 test('bounded decoder preserves independent default values and explicitly shared frozen evidence', async () => {
@@ -32,6 +33,8 @@ test('bounded decoder preserves independent default values and explicitly shared
     const shared = await hydrateRecord(db, store, record, {immutableEvidence:true});
     expect(shared).toEqual(rows);
     expect(shared[0].codeEvidence.files[0]).toBe(shared[1].codeEvidence.files[0]);
+    expect(shared[0].sourceEvidence.files).toBe(shared[1].codeEvidence.files);
+    expect(shared[0].sourceEvidence.files[0].content).toBe(rows[0].sourceEvidence.files[0].content);
     expect(Object.isFrozen(shared[0].codeEvidence.files[0].sourceFunctions[0])).toBe(true);
     shared[0].from = 'edited row'; expect(shared[1].from).toBe('validate');
     const batches = [];
@@ -178,4 +181,63 @@ test('incremental saves reuse untouched row references and preserve the previous
   expect(await hydrateRecord(db,store,next)).toEqual([changed,...rows.slice(1)]);
   expect(await hydrateRecord(db,store,original)).toEqual(rows);
  }finally{db.close();}
+});
+
+test('parallel full reads batch transactions and preserve order, identity and cancellation', async () => {
+  const db = await openCbaIndexedDB();
+  try {
+    const rows = fixture(150);
+    const record = await stageRecord(db,store,scope,rows);
+    const reads = jest.spyOn(db,'transaction');
+    const original = await hydrateRecord(db,store,record,{immutableEvidence:true});
+    const sequential = reads.mock.calls.length;
+    reads.mockClear();
+    const progress = [], metrics = [];
+    const options = {immutableEvidence:true,parallelRows:true,cacheBytes:20000};
+    const result = await hydrateRecord(db,store,record,{
+      ...options,onProgress:n=>progress.push(n),onMetrics:m=>metrics.push(m),
+    });
+    expect(reads.mock.calls.length).toBeLessThan(sequential);
+    expect(result).toEqual(original);
+    expect(result[0].codeEvidence.files).toBe(result[1].codeEvidence.files);
+    expect(result[0].codeEvidence.files).toBe(result[149].codeEvidence.files);
+    expect(Object.isFrozen(result[0].codeEvidence.files)).toBe(true);
+    expect(result[0].codeEvidence).not.toBe(result[1].codeEvidence);
+    expect(Math.max(...metrics.map(m=>m.peakCacheBytes))).toBeLessThanOrEqual(options.cacheBytes);
+    expect(progress).toEqual([...new Set(progress)].sort((a,b)=>a-b));
+    expect(progress.at(-1)).toBe(100);
+    const controller = new AbortController();
+    await expect(hydrateRecord(db,store,record,{
+      ...options,signal:controller.signal,onProgress:n=>{if(n>0)controller.abort();},
+    })).rejects.toMatchObject({name:'AbortError'});
+  } finally {db.close();}
+});
+
+test('desktop range reads keep row order, limit scope, and fall back on pressure or cancellation', async () => {
+  const db = await openCbaIndexedDB();
+  try {
+    const rows = fixture(1100);
+    const record = await stageRecord(db,store,scope,rows);
+    const options = {parallelRows:true,immutableEvidence:true};
+    const read = settings => hydrateArchitectureRows(db,store,scope,record,{...options,...settings});
+    const transactions = jest.spyOn(db,'transaction');
+    const expected = await read({canPrefetch:()=>false});
+    const baseline = transactions.mock.calls.length;
+    transactions.mockClear();
+    const progress = [];
+    const result = await read({canPrefetch:()=>true,onProgress:value=>progress.push(value)});
+    expect(result).toEqual(expected);
+    expect(result[0].codeEvidence.files).toBe(result[1099].codeEvidence.files);
+    expect(transactions.mock.calls.length).toBeLessThan(baseline);
+    expect(progress).toEqual([...progress].sort((a,b)=>a-b));
+    expect(progress.at(-1)).toBe(100);
+    let pressure = false;
+    const fallback = await read({canPrefetch:()=>!pressure,onProgress:n=>{if(n>0)pressure=true;}});
+    expect(fallback).toEqual(expected);
+    const controller = new AbortController();
+    await expect(read({canPrefetch:()=>true,signal:controller.signal,
+      onProgress:n=>{if(n>0)controller.abort();}})).rejects.toMatchObject({name:'AbortError'});
+    await putRawRecord(db,store,record.root,null);
+    await expect(read({canPrefetch:()=>true})).rejects.toThrow('missing a data chunk');
+  } finally {db.close();}
 });

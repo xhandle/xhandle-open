@@ -5,6 +5,7 @@ const fs = require('node:fs'), path = require('node:path'), os = require('node:o
 const http = require('node:http'), assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const { _electron } = require(process.env.XHANDLE_PLAYWRIGHT_MODULE || 'playwright-core');
+const { cleanEnvironment } = require('./electron-regression-support.cjs');
 const option = name => { const index = process.argv.indexOf(name); return index < 0 ? undefined : process.argv[index + 1]; };
 const build = fs.realpathSync(option('--build') || path.resolve(__dirname, '../../build'));
 const electron = option('--electron');
@@ -15,6 +16,13 @@ const report = { root, status: 'running', ok: false, checks: [], requests: [], e
 let server, app, page, failFourthReview = true, projectCompletion = false;
 const check = message => { report.checks.push(message); console.log('PASS ' + message); };
 const writeReport = () => fs.writeFileSync(path.join(root, 'result.json'), JSON.stringify(report, null, 2));
+async function capture(name) {
+  try { await page.screenshot({ path: path.join(root, name), timeout: 3000 }); }
+  catch (error) {
+    if (error.name !== 'TimeoutError') throw error;
+    (report.captureTimeouts ||= []).push(name);
+  }
+}
 
 async function stored() {
   return page.evaluate(async () => {
@@ -25,7 +33,8 @@ async function stored() {
     try {
       const all = async name => new Promise((resolve, reject) => {
         const request = db.transaction(name).objectStore(name).getAll();
-        request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
+        request.onsuccess = () => resolve(request.result.filter(row => !row.id?.startsWith('$xhandle-artifact-page:')));
+        request.onerror = () => reject(request.error);
       });
       return { metadata: await all('metadata'), jobs: await all('jobs'), revisions: await all('revisions') };
     } finally { db.close(); }
@@ -69,7 +78,7 @@ async function action(name, menu = 'Artifact actions') {
     const origin = `http://127.0.0.1:${server.address().port}`;
     const main = path.join(root, 'main.cjs');
     fs.writeFileSync(main, `const {app,BrowserWindow}=require('electron');app.setPath('userData',${JSON.stringify(path.join(root, 'profile'))});app.setPath('sessionData',${JSON.stringify(path.join(root, 'session'))});app.whenReady().then(()=>{const win=new BrowserWindow({width:1500,height:1000,show:false,webPreferences:{backgroundThrottling:false}});win.loadURL(${JSON.stringify(origin + '/index.html')});});app.on('window-all-closed',()=>app.quit());`);
-    app = await _electron.launch({ executablePath: electron, args: [main], env: Object.fromEntries(['PATH', 'HOME', 'TMPDIR', 'LANG'].filter(key => process.env[key]).map(key => [key, process.env[key]])) });
+    app = await _electron.launch({ executablePath: electron, args: [main], env: cleanEnvironment() });
     assert.equal(await app.evaluate(({ app }) => app.getPath('userData')), path.join(root, 'profile'));
     page = await app.firstWindow(); page.setDefaultTimeout(20000);
     page.on('pageerror', error => report.errors.push(error.message));
@@ -124,7 +133,7 @@ async function action(name, menu = 'Artifact actions') {
     assert.deepEqual(Object.keys(saved.evidenceBrief.rounds[0].completed), ['0', '1', '2']);
     assert.equal(saved.sources.entries.length, 30);
     assert.equal(report.requests.filter(request => request.section === 'review-0-3').length, 2);
-    await page.screenshot({ path: path.join(root, 'paused.png') });
+    await capture('paused.png');
     check('Unknown type receives a targeted bounded retry; three earlier evidence reviews and all 30 sources are saved');
     failFourthReview = false;
     await page.reload();
@@ -132,25 +141,38 @@ async function action(name, menu = 'Artifact actions') {
     await page.locator('[data-library-kind="artifact"]').getByRole('button', { name: 'Evidence-kind system specification', exact: true }).click();
     const resumeIndex = report.requests.length;
     await action('Generate / resume draft');
-    const ready = (await waitForStored(value => value.jobs[0]?.state === 'ready')).jobs[0];
+    const completed = await waitForStored(value => value.jobs[0]?.state === 'ready');
+    const ready = completed.jobs[0];
     assert.equal(ready.token, saved.token); assert.deepEqual(ready.sources, saved.sources);
-    assert.equal(Object.keys(ready.sections).length, 6);
+    assert.equal(completed.metadata[0].draftSummary.completedSections, 6);
     for (let index = 0; index < 3; index++) assert.deepEqual(ready.evidenceBrief.rounds[0].completed[index], saved.evidenceBrief.rounds[0].completed[index]);
     assert.deepEqual(ready.evidenceBrief.rounds[0].completed[3].map(object => object.kind), ['narrative', 'requirement']);
     assert(!report.requests.slice(resumeIndex).some(request => ['review-0-0', 'review-0-1', 'review-0-2'].includes(request.section)));
-    const sourceIds = ready.sources.entries.map(source => source.id);
-    for (const section of Object.values(ready.sections)) for (const object of section.filter(object => object.kind !== 'section')) assert.deepEqual(object.sourceIds, sourceIds);
-    check('Reload and resume reuse every saved review; facts and constraints complete all six sections with original citations');
+    await action('Review proposal');
+    await page.getByRole('button', { name: 'Close review details', exact: true }).click();
+    const sources = page.locator('.artifact-paper').getByRole('button', { name: /^View sources for / });
+    await sources.nth(6).waitFor();
+    assert.equal(await sources.count(), 7);
+    const titles = ready.sources.entries.map(source => source.title).sort();
+    for (const button of await sources.all()) {
+      await button.click();
+      const sourceDialog = page.getByRole('dialog', { name: /^Sources — / });
+      await sourceDialog.getByText('30 of 30 sources', { exact: true }).waitFor();
+      assert.deepEqual((await sourceDialog.locator('tbody td:first-child span').allTextContents()).sort(), titles);
+      await sourceDialog.getByRole('button', { name: /^Close Sources — / }).click();
+    }
+    check('Reload and resume reuse every saved review; all six sections display the original citations');
     await action('Review proposal');
     await action('Accept proposal');
     await waitForStored(value => value.metadata[0]?.revision === 1);
     await page.reload();
     const published = await stored();
     assert.equal(published.metadata[0].revision, 1); assert.equal(published.jobs.length, 0);
-    assert(published.revisions[0].objects.some(object => object.kind === 'requirement' && object.text === 'The microphone controller shall reject corrupted audio frames.'));
     await page.getByRole('button', { name: 'Design Management', exact: true }).click();
     await page.locator('[data-library-kind="artifact"]').getByRole('button', { name: 'Evidence-kind system specification', exact: true }).click();
-    await page.screenshot({ path: path.join(root, 'completed.png') });
+    await page.getByTitle('Document view', { exact: true }).click();
+    await page.locator('.artifact-paper').getByText('The microphone controller shall reject corrupted audio frames.', { exact: true }).waitFor();
+    await capture('completed.png');
     assert.deepEqual(report.errors, []);
     check('Accepted specification and complete requirement persist after reload without renderer errors');
 
@@ -160,20 +182,24 @@ async function action(name, menu = 'Artifact actions') {
     await action('Generate systems engineering project');
     const projectDialog = page.getByRole('dialog', { name: 'Generate systems engineering project', exact: true });
     await projectDialog.getByLabel('Project name', { exact: true }).fill('Finite project completion');
-    await projectDialog.getByLabel('System', { exact: true }).fill('Microphone controller');
+    await projectDialog.getByText('Use a different system name', { exact: true }).click();
+    await projectDialog.getByLabel('System name (optional)', { exact: true }).fill('Microphone controller');
     await projectDialog.locator('label').filter({ hasText: /^Destination folder/ }).locator('select').selectOption('fixture-folder');
+    await projectDialog.getByRole('button', { name: 'Continue →', exact: true }).click();
     await projectDialog.getByRole('group', { name: 'Owning source projects', exact: true }).getByRole('checkbox').first().check();
+    await projectDialog.getByRole('button', { name: 'Configure sources →', exact: true }).click();
     await projectDialog.getByRole('group', { name: 'Source diagrams', exact: true }).getByRole('checkbox').first().check();
+    await projectDialog.getByRole('button', { name: 'Continue →', exact: true }).click();
     await projectDialog.getByRole('button', { name: 'Select all document types', exact: true }).click();
-    await projectDialog.getByRole('button', { name: 'Create systems engineering project', exact: true }).click();
-    const initialProject = (await waitForStored(value => value.metadata.some(meta => meta.title === 'Finite project completion'))).metadata.find(meta => meta.title === 'Finite project completion');
+    await projectDialog.getByRole('button', { name: 'Review project →', exact: true }).click();
     projectCompletion = true;
     await page.evaluate(() => {
       window.__nativeDateNow = Date.now; window.__generationElapsedMs = 0;
       Date.now = () => window.__nativeDateNow() + window.__generationElapsedMs;
     });
     const projectRequestStart = report.requests.length;
-    await action('Generate / resume project', 'Project actions');
+    await projectDialog.getByRole('button', { name: 'Create systems engineering project', exact: true }).click();
+    const initialProject = (await waitForStored(value => value.metadata.some(meta => meta.title === 'Finite project completion'))).metadata.find(meta => meta.title === 'Finite project completion');
     const complete = await waitForStored(value => value.metadata.find(meta => meta.id === initialProject.id)?.state === 'ready');
     const members = complete.metadata.filter(meta => meta.programId === initialProject.id);
     assert.equal(members.length, 5);
@@ -187,7 +213,7 @@ async function action(name, menu = 'Artifact actions') {
     await page.waitForTimeout(2500);
     const checkedProject = await stored();
     assert(checkedProject.metadata.filter(meta => meta.programId === initialProject.id).every(meta => meta.freshness === 'current'));
-    await page.screenshot({ path: path.join(root, 'project-complete.png') });
+    await capture('project-complete.png');
     check('Five-document project completes a simulated 36-minute run; unchanged sources remain current');
     await action('Review project proposal', 'Project actions');
     await action('Accept complete project', 'Project actions');
@@ -202,7 +228,7 @@ async function action(name, menu = 'Artifact actions') {
   } catch (error) {
     report.status = 'failed'; report.error = error.stack; console.error(error); process.exitCode = 1;
     if (page) {
-      await page.screenshot({ path: path.join(root, 'failure.png') }).catch(() => {});
+      await capture('failure.png').catch(() => {});
       report.visibleText = await page.locator('body').innerText().catch(() => 'Page unavailable');
     }
   }

@@ -74,9 +74,13 @@ test('the simplified document choices support select-all, clear and multiple arc
   for (const removed of ['Architecture scope', 'Diagram level', 'Source notes', 'Source modules and their owners', 'Shared project context']) expect(host.textContent).not.toContain(removed);
   const savedSource = localStorage.getItem('xhandle.projectData');
   await act(async () => [...host.querySelectorAll('nav button')].find(button => button.textContent.includes('Review')).click());
+  expect(fetch).not.toHaveBeenCalled();
   await act(async () => host.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
   await until(() => created.mock.calls.length === 1);
-  const { program } = await loadEngineeringProject(created.mock.calls[0][0]);
+  const id = created.mock.calls[0][0];
+  await until(() => !generationRunState(`project:${id}`).running);
+  expect(generationRunState(`project:${id}`).status).toBe('success');
+  const { program, records } = await loadEngineeringProject(id);
   expect(program.members.map(member => member.config.templateId)).toEqual(['conops']); expect(program.ownerProjects).toEqual([{ id: 'p', workspaceType: 'functional' }]);
   expect(program.config.architectureSources).toEqual([{ projectId: 'p', workspaceType: 'functional' }]);
   expect(program.config).toMatchObject({ notes: '', sources: [], projectNotes: { 'functional:p': '' } });
@@ -86,7 +90,9 @@ test('the simplified document choices support select-all, clear and multiple arc
   expect(diagram.ownerProjects).toEqual(program.ownerProjects);
   expect(captured.entries.some(source => ['project-notes', 'source-notes', 'module-object'].includes(source.sourceType))).toBe(false);
   expect(localStorage.getItem('xhandle.projectData')).toBe(savedSource);
-  expect(fetch).not.toHaveBeenCalled();
+  expect(fetch).toHaveBeenCalled();
+  expect(program.state).toBe('ready');
+  expect(records[0]).toMatchObject({ meta: { freshness: 'current', baseSourceHash: expect.any(String), revision: 0 }, job: { state: 'ready' } });
 });
 test('new project choices exclude retired types and retain the existing default selection', async () => {
   await act(async () => root.render(<EngineeringProjectDialog activeFolderId="f" onClose={() => {}} onCreated={() => {}} />));
@@ -112,7 +118,8 @@ test('the project generator creates both new requirements specification types fr
   const saved=await loadEngineeringProject(created.mock.calls[0][0]);
   expect(saved.records.map(record => record.meta.templateId)).toEqual(['system-spec', 'software-spec', 'hardware-spec']);
   expect(saved.records.every(record => record.meta.config.system === 'Allocated specifications')).toBe(true);
-  expect(fetch).not.toHaveBeenCalled();
+  await until(() => !generationRunState(`project:${saved.program.id}`).running);
+  expect(generationRunState(`project:${saved.program.id}`).status).toBe('success');
 });
 test('project generation reviews and accepts the complete set, then opens original requirements views with incoming links', async () => {
   const id = await createEngineeringProject({ name: 'Mission engineering', system: 'Mission', folderId: 'f', owners: [{ id: 'p', workspaceType: 'functional' }, { id: 'q', workspaceType: 'functional' }], sources: [], projectNotes: { 'functional:p': 'Operators review commands.', 'functional:q': 'Payload retains commands.' }, artifacts: [{ templateId: 'conops', title: 'Operations concept' }, { templateId: 'system-spec', title: 'System specification' }] });
@@ -154,6 +161,7 @@ test('creates a destination folder in the modal, selects it, and uses it for eve
   await until(() => created.mock.calls.length === 1);
   const { program, records } = await loadEngineeringProject(created.mock.calls[0][0]);
   expect(program.folderId).toBe(destination.id); expect(records.every(record => record.meta.folderId === destination.id)).toBe(true);
+  await until(() => !generationRunState(`project:${program.id}`).running);
 });
 test('folder persistence failures keep the previous destination and show the storage error', async () => {
   await act(async () => root.render(<EngineeringProjectDialog activeFolderId="f" onClose={() => {}} onCreated={() => {}} />));

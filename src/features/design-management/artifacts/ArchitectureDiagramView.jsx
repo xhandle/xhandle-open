@@ -87,13 +87,29 @@ export function ArchitectureDiagrams({ artifactId, manifest, initialDiagramId, f
     {openedEvidence && <Modal title="Supporting source" onClose={() => setOpenedEvidence(null)}><ArchitectureEvidence source={openedEvidence} manifest={manifest} objects={objects} /></Modal>}
   </section>;
 }
-export function ArchitectureEvidence({ source, manifest, objects }) {
+export function ArchitectureEvidence({ source, manifest, objects, loadDiagram }) {
   const [open, setOpen] = useState(false);
   const [supporting, setSupporting] = useState(null);
+  const [loadedDiagram, setLoadedDiagram] = useState(null);
+  const [loadingDiagram, setLoadingDiagram] = useState(false);
+  const [diagramError, setDiagramError] = useState('');
   if (!source) return <p>Source record unavailable.</p>;
-  const diagram = source.snapshot ? source : manifest?.entries?.find(entry => entry.id === source.diagramId && entry.diagramHash === source.diagramHash);
+  const diagram = source.snapshot ? source : loadedDiagram || manifest?.entries?.find(entry => entry.id === source.diagramId && entry.diagramHash === source.diagramHash && entry.snapshot);
+  const openDiagram = async () => {
+    if (diagram?.snapshot) { setOpen(true); return; }
+    setLoadingDiagram(true);
+    setDiagramError('');
+    try {
+      const saved = await loadDiagram();
+      if (!saved?.snapshot) throw new Error('The saved diagram is unavailable.');
+      setLoadedDiagram(saved);
+      setOpen(true);
+    } catch (error) { setDiagramError(error.message); }
+    finally { setLoadingDiagram(false); }
+  };
   return <>
-    {source.diagramId && <><p>{source.diagramTitle}{source.level ? ` · Level ${source.level}` : ''}{source.elementType ? ` · ${source.elementType}` : ''}</p>{diagram?.snapshot ? <button type="button" className="border rounded px-2 py-1 my-2" onClick={() => setOpen(true)}>View source diagram</button> : <p>The saved element details are shown below. The full diagram is not included in this evidence snapshot.</p>}</>}
+    {source.diagramId && <><p>{source.diagramTitle}{source.level ? ` · Level ${source.level}` : ''}{source.elementType ? ` · ${source.elementType}` : ''}</p>{diagram?.snapshot || loadDiagram ? <button type="button" className="border rounded px-2 py-1 my-2" disabled={loadingDiagram} onClick={openDiagram}>{loadingDiagram ? 'Opening diagram…' : 'View source diagram'}</button> : <p>The saved element details are shown below. The full diagram is not included in this evidence snapshot.</p>}</>}
+    {diagramError && <p role="alert">{diagramError}</p>}
     <SourceEvidenceDetails source={source} manifest={manifest} onOpenSource={setSupporting} />
     {supporting && <Modal title="Supporting source" onClose={() => setSupporting(null)}><ArchitectureEvidence source={supporting} manifest={manifest} objects={objects} /></Modal>}
     {open && <Modal title="Source diagram and element" onClose={() => setOpen(false)}><ArchitectureDiagrams manifest={{ entries: [diagram, ...(manifest?.entries || []).filter(entry => entry.id !== diagram.id && entry.diagramHash === diagram.diagramHash)] }} initialDiagramId={diagram.id} focusId={source.elementId} objects={objects} /></Modal>}

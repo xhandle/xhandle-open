@@ -11,7 +11,7 @@ import { createHazardChunkIntegrityCheck } from './hazardChunkIntegrity';
 import { HAZARD_CHUNKS } from '../code-architecture-hazard-analysis/hazardRunChunks';
 /* global BigInt */
 import { flushProjectArtifactWrites } from '../code-architecture-assurance/artifactUtils';
-import { flushProjectArchitectureWrites } from '../code-architecture-assurance/codeArchitectureStorage';
+import { ARCHITECTURE_VALIDATION_INDEX_SUFFIX, flushProjectArchitectureWrites } from '../code-architecture-assurance/codeArchitectureStorage';
 import { assertProjectHazardsSaved } from '../code-architecture-hazard-analysis/codeArchitectureHazardStore';
 import { openTransferDatabase, readTransferTransaction } from './transferDatabase';
 import { EXPORT_FALLBACKS, selectedExportCategories, analysisProjectMetadata, projectExportScope } from './projectExportScope';
@@ -150,6 +150,7 @@ function ownership(project) {
   });
   const related = new Set();
   const owns = (db, store, key, value) => {
+    if (db === 'xhandle' && store === 'copilot_baseline' && String(key).endsWith(ARCHITECTURE_VALIDATION_INDEX_SUFFIX)) return false;
     const layout = db === 'xhandle' && store === 'diagram_positions' && layouts.some(base => key === base || String(key).startsWith(`${base}:$part:`));
     const direct = layout || projectOwnsRecord(key,value,project.id,db,store) ||
       (db === 'TraceabilityDB' && store === 'Projects' && key === project.id) ||

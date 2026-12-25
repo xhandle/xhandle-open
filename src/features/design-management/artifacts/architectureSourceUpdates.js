@@ -1,4 +1,4 @@
-import { csciSoftwareArtifacts, requireCsciSelections } from './codeCsciSources';
+import { csciSoftwareArtifacts, readCodeCsciCatalog, requireCsciSelections, resolveCodeCsciSource } from './codeCsciSources';
 import { architectureSourceKey } from './architectureSources';
 import { putArtifactJob } from './artifactJobSummary';
 import { captureLiveSources, assertOwner } from './artifactSources';
@@ -7,6 +7,7 @@ import { makeArtifactJob, readArtifactStorage, writeArtifactStorage } from './ar
 import { ENGINEERING_PROJECT_TYPE } from './engineeringProjectModel';
 import { isSafetyArtifact } from './safetyArtifactTypes';
 import { requirementDerivationMode } from './requirementDerivation';
+import { requestArtifactWorker } from './requestArtifactWorker';
 
 // Update evidence selection without discarding accepted objects or historical links.
 // Invalidate old run tokens so late generation responses cannot publish old sources.
@@ -35,6 +36,18 @@ export async function updateArchitectureSources(id, selections, {scenarioSources
     return {id:newId(),programId:id,projectId:id,workspaceType:'systems-engineering',folderId:initial.folderId,title:item.title,templateId:item.templateId,templateVersion:getTemplate(item.templateId).version,revision:0,dependsOn:[],config};
   }) : [];
   if (records.length + additions.length > 24) throw new Error('Select fewer CSCIs: this project supports up to 24 artifacts. No sources were changed.');
+  if (isProgram) {
+    // Program edits defer full snapshots until generation. Validate the keys
+    // against the current saved revision before publishing the new configuration.
+    await Promise.all(selections.filter(source => source.workspaceType === 'code-architecture').map(async source => {
+      const groups = typeof Worker === 'undefined' ? await readCodeCsciCatalog(source)
+        : await requestArtifactWorker('csci-catalog', { keys: resolveCodeCsciSource(source).keys }, { onProgress });
+      const available = new Set(groups.map(group => group.key));
+      if (source.csciKeys.some(key => !available.has(key))) {
+        throw new Error('A selected CSCI is no longer available. Review the source selection before saving.');
+      }
+    }));
+  }
   const updates = await Promise.all([...records,...additions].map(async meta => {
     const assignedScope = assigned.get(meta.id);
     const item = assignedScope?.templateId === meta.templateId ? assignedScope : null;

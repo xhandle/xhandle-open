@@ -604,3 +604,44 @@ it('preserves functional input keys for bounded and streamed evidence and respec
     await expect(functionalInputKeyAsync(row,{signal:controller.signal})).rejects.toMatchObject({name:'AbortError'});
   }
 });
+
+test('saved preparation preserves exact projection, rejects stale evidence, and cancels workers', async () => {
+  const {prepareSavedFunctionalModel,hasPreparedSavedRows,immutableFunctionalRows} = require('./functionalModel');
+  const {digest} = require('./functionalDigest');
+  const createWorker = require('./createFunctionalInputWorker').default;
+  const original = global.Worker;
+  const processed = await processFunctionalModel(input, {request});
+  const expected = buildFunctionalModelRows(processed);
+  const clone = () => JSON.parse(JSON.stringify(processed));
+  const terminate = jest.fn();
+  try {
+    global.Worker = class {};
+    createWorker.mockImplementation(()=>({
+      postMessage(values) { this.onmessage({data:values.map(value=>digest(JSON.stringify(value)))}); },
+      terminate,
+    }));
+    const rows = immutableFunctionalRows(clone());
+    await prepareSavedFunctionalModel(rows);
+    expect(hasPreparedSavedRows(rows)).toBe(true);
+    expect(buildFunctionalModelRows(rows)).toEqual(expected);
+    expect(functionalModelIsReady(rows)).toBe(true);
+    expect(terminate).toHaveBeenCalled();
+    const stale = clone();
+    stale[0].codeEvidence = {files:[{content:'Changed'}]};
+    await prepareSavedFunctionalModel(immutableFunctionalRows(stale));
+    expect(hasPreparedSavedRows(stale)).toBe(false);
+    expect(functionalModelIsReady(stale)).toBe(false);
+    createWorker.mockImplementation(()=>{throw Error('Worker unavailable');});
+    const fallback = immutableFunctionalRows(clone());
+    await prepareSavedFunctionalModel(fallback);
+    expect(buildFunctionalModelRows(fallback)).toEqual(expected);
+    const controller = new AbortController();
+    createWorker.mockImplementation(()=>({postMessage:()=>controller.abort(),terminate}));
+    const cancelled = immutableFunctionalRows(clone());
+    await expect(prepareSavedFunctionalModel(cancelled,{signal:controller.signal})).rejects.toMatchObject({name:'AbortError'});
+    expect(hasPreparedSavedRows(cancelled)).toBe(false);
+  } finally {
+    global.Worker = original;
+    createWorker.mockReset();
+  }
+});

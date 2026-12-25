@@ -1,12 +1,15 @@
-import { filterCsciRows, requireCsciSelections, csciSourceRows } from './codeCsciSources';
+import { filterCsciRows, requireCsciSelections, csciSourceRows, resolveCodeCsciSource } from './codeCsciSources';
 import { CODE_ABSTRACTIONS, abstractCodeArchitecture } from './codeArchitectureAbstraction';
 import { computeDiagramArchitectureByNode } from '../../../components/diagramArchitectureIndexes';
-import { captureCodePresentation } from './codeArchitectureSnapshot';
+import { codePresentationKey, readCodePresentation } from './codeArchitectureSnapshot';
 import { buildFunctionalModelRows, functionalModelIsReady } from '../../code-architecture-context/functionalModel';
 import { semanticHash } from './artifactModel';
 import { artifactOperation } from './artifactOperation';
 import { sourceManifestSize, DOCUMENT_EVIDENCE_LIMIT } from './artifactSize';
-import { readFirstCbaRowsFromIndexedDB, codeArchitectureRowsKey } from '../../code-architecture-assurance/codeArchitectureStorage';
+import { readFirstCbaRowsFromIndexedDB } from '../../code-architecture-assurance/codeArchitectureStorage';
+import { readScopedCodeArchitecture } from './scopedCodeArchitecture';
+import { fingerprintEvidence } from './evidenceFingerprint';
+import { architectureEvidenceCache } from './architectureEvidenceCache';
 
 export const ARCHITECTURE_KINDS = { functional: 'Functional Architecture', system: 'System Architecture', logical: 'Logical Architecture', physical: 'Physical Architecture', 'code-based': 'Code-Based Architecture' };
 export const defaultArchitectureKind = (sources = []) => sources.length && sources.every(source => source.workspaceType === 'code-architecture') ? 'code-based' : 'system';
@@ -14,9 +17,16 @@ const text = value => String(value ?? '').trim();
 const array = (storage, key) => { const value = JSON.parse(storage.getItem(key) || '[]'); if (!Array.isArray(value)) throw new Error(`Cannot read ${key}.`); return value; };
 export const architectureSourceKey = source => JSON.stringify([source.workspaceType, source.projectId, source.repoId || '']);
 export function architectureCatalog(owners, storage = localStorage) {
+  const projectsByType = new Map();
   return owners.flatMap(owner => {
-    const projects = array(storage, owner.workspaceType === 'functional' ? 'xhandle.projects' : 'xhandle.codeArchitectureProjects');
-    const project = projects.find(p => String(p.id) === String(owner.id));
+    const type = owner.workspaceType;
+    if (!projectsByType.has(type)) {
+      const projects = array(storage, type === 'functional' ? 'xhandle.projects' : 'xhandle.codeArchitectureProjects');
+      const byId = new Map();
+      for (const project of projects) if (!byId.has(String(project.id))) byId.set(String(project.id), project);
+      projectsByType.set(type, byId);
+    }
+    const project = projectsByType.get(type).get(String(owner.id));
     if (!project) return [];
     const base = { projectId: String(project.id), workspaceType: owner.workspaceType, projectName: project.name || project.title || String(project.id) };
     return owner.workspaceType === 'functional' ? [{ ...base, label: `${base.projectName} — project diagram` }]
@@ -46,7 +56,16 @@ export function validateArchitectureSelection(config) {
 // Snapshot the actual saved graph, never a graph-index search result or AI redraw.
 // Legacy project nodes are name-identified in their native canvas. Legacy edges
 // without IDs use content identities, never row offsets that could retarget links.
-export function architectureDiagram(source, rows, { groups = [], manual = [], positions = [], native = null, codeNative = null } = {}) {
+export function architectureDiagram(source, rows, { groups = [], manual = [], positions = [], native = null, codeNative = null, compact = false, verifiedHash, provenance = null, onProgress, signal } = {}) {
+  let hashed = 0;
+  const fingerprint = value => {
+    let previous = 0;
+    return semanticHash(value, { onProgress: onProgress && (({ characters }) => {
+      hashed += characters - previous;
+      previous = characters;
+      onProgress({ stage: 'Fingerprinting the architecture snapshot', checkedCharacters: hashed });
+    }) });
+  };
   const scopeSuffix = source.csciKeys ? ':cscis:' + semanticHash([...source.csciKeys].sort()) : '';
   const id = `diagram:${encodeURIComponent(architectureSourceKey(source))}${source.focus ? ':scope:' + encodeURIComponent(source.focus) : ''}${source.abstraction ? ':abstraction:' + source.abstraction : ''}${scopeSuffix}`;
   const ownerProjects = [{ id: source.projectId, workspaceType: source.workspaceType }];
@@ -114,14 +133,20 @@ export function architectureDiagram(source, rows, { groups = [], manual = [], po
   if (source.workspaceType === 'code-architecture') snapshot.projectionVersion = 2;
   if (codeNative) snapshot.codeNative = codeNative;
   const snapshotNodes = new Map(snapshot.nodes.map(node => [node.id, node]));
-  const diagramHash = semanticHash(snapshot);
-  const common = { diagramId: id, diagramTitle: source.label, ownerProjects, projectId: source.projectId, workspaceType: source.workspaceType, repoId: source.repoId || null, ...(source.csciKeys ? {csciKeys:source.csciKeys} : {}), ...(source.abstraction ? { abstraction: source.abstraction } : {}), level: source.level || null, focus: source.focus || null, diagramHash };
-  const diagram = { ...common, id, sourceType: 'architecture-diagram', title: source.label, snapshot, contentHash: diagramHash };
-  const entries = [diagram, ...snapshot.nodes.map(node => ({ ...common, id: `${id}:node:${encodeURIComponent(node.id)}`, sourceType: 'architecture-element', elementType: node.group ? 'group' : 'node', elementId: node.id, title: node.label, text: node.details, contentHash: semanticHash(node), element: node })),
-    ...snapshot.edges.map(edge => ({ ...common, id: `${id}:edge:${encodeURIComponent(edge.id)}`, sourceType: 'architecture-element', elementType: 'edge', elementId: edge.id, title: edge.label || `${snapshotNodes.get(edge.from).label} → ${snapshotNodes.get(edge.to).label}`, text: edge.details, contentHash: semanticHash(edge), element: edge }))];
-  return entries;
+  const entries = diagramHash => {
+    const common = { diagramId: id, diagramTitle: source.label, ownerProjects, projectId: source.projectId, workspaceType: source.workspaceType, repoId: source.repoId || null, ...(source.csciKeys ? {csciKeys:source.csciKeys} : {}), ...(source.abstraction ? { abstraction: source.abstraction } : {}), level: source.level || null, focus: source.focus || null, diagramHash };
+    const elementHash = (kind, element) => compact ? `${diagramHash}:${semanticHash([kind, element.id])}` : fingerprint(element);
+    return [{ ...common, id, sourceType: 'architecture-diagram', title: source.label, snapshot, contentHash: diagramHash },
+      ...snapshot.nodes.map(node => ({ ...common, id: `${id}:node:${encodeURIComponent(node.id)}`, sourceType: 'architecture-element', elementType: node.group ? 'group' : 'node', elementId: node.id, title: node.label, text: node.details, contentHash: elementHash('node', node), element: node })),
+      ...snapshot.edges.map(edge => ({ ...common, id: `${id}:edge:${encodeURIComponent(edge.id)}`, sourceType: 'architecture-element', elementType: 'edge', elementId: edge.id, title: edge.label || `${snapshotNodes.get(edge.from).label} → ${snapshotNodes.get(edge.to).label}`, text: edge.details, contentHash: elementHash('edge', edge), element: edge }))];
+  };
+  if (!compact) return entries(fingerprint(snapshot));
+  if (verifiedHash) return entries(verifiedHash);
+  return fingerprintEvidence({ snapshot, provenance }, { signal, onProgress: checkedCharacters => onProgress?.({
+    stage: 'Fingerprinting the architecture snapshot', checkedCharacters,
+  }) }).then(entries);
 }
-export async function captureArchitectureSources(config, storage = localStorage, { onProgress, signal } = {}) {
+export async function captureArchitectureSources(config, storage = localStorage, { onProgress, signal, sourceSession, compact, reuseEvidence } = {}) {
   validateArchitectureSelection(config);
   const owners = config.ownerProjects || [{ id: config.projectId, workspaceType: config.workspaceType }];
   const catalog = architectureCatalog(owners, storage);
@@ -135,7 +160,7 @@ export async function captureArchitectureSources(config, storage = localStorage,
     const source = { ...descriptor, ...(selection.csciKeys ? {csciKeys:selection.csciKeys} : {}), ...(selection.abstraction ? { abstraction: selection.abstraction } : {}), level: selection.level || null, focus: selection.focus?.trim() || '' };
     if (source.abstraction) source.label += ` · ${CODE_ABSTRACTIONS[source.abstraction]}`;
     if (source.focus) source.label += ` / ${source.focus}`;
-    let rows, sourceRepo, presentation = {};
+    let rows, sourceRepo, selectionPrepared, presentation = {}, cache, positionKey, loaded, cached, provenance;
     if (source.workspaceType === 'functional') {
       const map = JSON.parse(storage.getItem('xhandle.projectData') || '{}');
       rows = map?.[source.projectId]?.responseRows;
@@ -145,33 +170,82 @@ export async function captureArchitectureSources(config, storage = localStorage,
       const suffixes = ['', ':groups:v1', ':manual:v1', ':comments:v1', ':deleted-auto-groups:v1', ':ungrouped-auto-nodes:v1', ':edge-aggregation:v1', ':edge-routing:v1', ':auto-categories:v1'];
       presentation.native = { version: 1, rows, autoCategories: map[source.projectId].diagramCategories || null, storage: Object.fromEntries(suffixes.map(suffix => [suffix, storage.getItem(prefix + suffix)]).filter(([, value]) => value !== null)) };
     } else {
-      const project = array(storage, 'xhandle.codeArchitectureProjects').find(p => String(p.id) === source.projectId);
-      const repo = project.repos.find(r => String(r.id || r.repoId) === source.repoId);
+      const { keys, repo } = resolveCodeCsciSource(source, storage);
       sourceRepo = repo;
-      const primary = codeArchitectureRowsKey(source.projectId, source.repoId);
-      const keys = [...new Set([source.repoId, repo.repoId, repo.repoName].filter(Boolean).map(key => codeArchitectureRowsKey(source.projectId, key)))];
+      const { sourceType, sourceId, branch, owner, repo: name, repoId, repoName } = repo;
+      provenance = { sourceType, sourceId, branch, owner, name, repoId, repoName };
+      const validationProvenance = { ...provenance, commitSha: repo.commitSha, snapshotId: repo.snapshotId, evidenceVersion: repo.evidenceVersion };
       let lastReported = 0;
-      const loaded = await artifactOperation('Reading saved code architecture', () => readFirstCbaRowsFromIndexedDB(keys, {
+      let lastProgress = performance.now();
+      cache = compact && source.csciKeys && sourceSession && architectureEvidenceCache(source, validationProvenance, keys[0], sourceSession, storage, signal);
+      let reference;
+      const readSelection = source.csciKeys && readScopedCodeArchitecture(source, keys[0], {
+        signal, sourceSession, provenance: validationProvenance,
+        onProgress: details => onProgress?.({
+          ...details, progressLabel: `${progressLabel} · ${details.progressLabel}`,
+        }),
+      });
+      loaded = await artifactOperation('Reading saved code architecture', () => readFirstCbaRowsFromIndexedDB(keys, {
         signal,
+        immutableEvidence: true,
+        readSelection: readSelection && (async (db, key, record) => {
+          if (cache) {
+            cached = await cache.read(db, key, record.root);
+            if (cached && reuseEvidence) {
+              reference = await cache.reference(cached);
+              if (reference) return [];
+            }
+          }
+          return readSelection(db, key, record);
+        }),
         onProgress: value => {
-          if (value < lastReported + 5 && value !== 100) return;
+          if (value < lastReported + 5 && value !== 100 && performance.now() - lastProgress < 1000) return;
           lastReported = value;
+          lastProgress = performance.now();
           onProgress?.({ stage: 'Reading saved code architecture', progressLabel: `${progressLabel} · ${Math.floor(value)}% read` });
         },
       }));
       if (!loaded.found) throw new Error(`${source.label}: saved code architecture is unavailable.`);
+      if (reference) {
+        entries.push(reference);
+        onProgress?.({ stage: 'Reusing the verified architecture fingerprint', progressLabel });
+        continue;
+      }
       rows = loaded.rows;
-      if (rows.some(row => row.lineage?.scope && ![primary, loaded.key].includes(row.lineage.scope))) throw new Error('Saved architecture contains elements from another project or repository.');
+      selectionPrepared = loaded.selected;
+      if (rows.some(row => row.lineage?.scope && row.lineage.scope !== keys[0] && row.lineage.scope !== loaded.key)) throw new Error('Saved architecture contains elements from another project or repository.');
     }
     onProgress?.({ stage: 'Preparing the selected architecture scope', progressLabel });
-    rows = filterCsciRows(source.csciKeys ? csciSourceRows(rows) : rows.filter(row => row.lineage?.status !== 'historical'), source);
+    if (source.csciKeys && !selectionPrepared) {
+      const report = (stage, percent) => onProgress?.({
+        stage, progressLabel: `${progressLabel} · ${Math.floor(percent * 100)}%`,
+      });
+      let lastReported = -Infinity;
+      const reportFunctional = (stage, percent) => {
+        if (percent < 1 && performance.now() - lastReported < 250) return;
+        lastReported = performance.now();
+        report(stage, percent);
+      };
+      rows = await csciSourceRows(rows, {
+        signal,
+        onValidationProgress: percent => reportFunctional('Validating saved Functional evidence', percent),
+        onValidationCharacters: characters => onProgress?.({
+          stage: 'Validating saved Functional evidence', progressLabel: `${progressLabel} · ${Math.floor(characters / 1048576)} Mi characters checked`,
+        }),
+        onProgress: percent => reportFunctional('Preparing saved Functional evidence', percent),
+      });
+    } else if (!selectionPrepared) rows = rows.filter(row => row.lineage?.status !== 'historical');
+    if (!selectionPrepared) rows = filterCsciRows(rows, source);
     if (source.abstraction === 'functional') {
       if (!rows.length || !rows.every(row => row.functionalModel)) {
         if (!functionalModelIsReady(rows)) throw new Error(`${source.label}: generate or refresh the Functional model in the code-based architecture project before selecting Functional here.`);
         rows = buildFunctionalModelRows(rows);
       }
     }
-    if (sourceRepo) presentation.codeNative = await captureCodePresentation(source, sourceRepo, rows, storage);
+    if (sourceRepo) {
+      positionKey = codePresentationKey(source, sourceRepo, rows);
+      presentation.codeNative = await readCodePresentation(source, positionKey, storage);
+    }
     if (source.focus) {
       const matches = value => text(value).toLowerCase() === source.focus.toLowerCase();
       rows = rows.filter(row => [row.fromFunction, row.toFunction, row.from, row.to, row.subsystem, ...['architecture', 'fromArchitecture', 'toArchitecture'].flatMap(key => ['system', 'subsystem', 'csci', 'csc', 'csu'].map(field => row[key]?.[field]))].some(matches));
@@ -181,9 +255,12 @@ export async function captureArchitectureSources(config, storage = localStorage,
       presentation = source.workspaceType === 'functional' ? { native: { version: 1, rows, autoCategories: null, storage: {} } } : { codeNative: presentation.codeNative };
     }
     onProgress?.({ stage: 'Building the architecture snapshot', progressLabel });
-    const captured = await artifactOperation('Building the architecture snapshot', () => architectureDiagram(source, rows, presentation));
+    const verifiedHash = cached && cached.positionKey === positionKey && cached.presentationHash === semanticHash(presentation.codeNative)
+      ? cached.reference.diagramHash : undefined;
+    const captured = await artifactOperation('Building the architecture snapshot', () => architectureDiagram(source, rows, { ...presentation, compact, verifiedHash, provenance, onProgress, signal }));
     for (const entry of captured) entries.push(entry);
     if (config.templateId !== 'architecture' && sourceManifestSize({ entries }) > DOCUMENT_EVIDENCE_LIMIT) throw new Error('Selected diagrams exceed the saved supporting-evidence limit. Select fewer diagrams or enter a subsystem/function scope. No diagram elements were omitted.');
+    if (cache && loaded.root && !verifiedHash) await cache.save(loaded.key, loaded.root, positionKey, captured[0]);
   }
   return entries;
 }

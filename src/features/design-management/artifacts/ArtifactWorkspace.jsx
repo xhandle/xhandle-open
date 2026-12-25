@@ -24,32 +24,49 @@ import { startGenerationRun, pauseGenerationRun, useGenerationRun } from './gene
 import ArchitectureSourcesDialog from './ArchitectureSourcesDialog';
 import { ArchitectureDiagrams } from './ArchitectureDiagramView';
 import ArchitectureSourcePicker, { ArchitectureKindSelect } from './ArchitectureSourcePicker';
-import { listEngineeringProjects, createEngineeringProject } from './engineeringProjectRepository';
+import { createEngineeringProject } from './engineeringProjectRepository';
 import ArtifactRequirementsViews from './ArtifactRequirementsViews';
 import { changeArtifactStructure } from './artifactRequirementsAdapter';
 import { MiniTable, Modal } from '../../requirements/components/RequirementsViews';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ENGINEERING_ARTIFACT_TYPES, artifactObjectText, getTemplate, mergeProposal, newId } from './artifactModel';
 import { availableProjects, readArray, sourceCatalog } from './artifactSources';
-import { acceptProposal, ARTIFACT_CHANGED, createArtifact, createBaseline, deleteArtifact, listArtifacts, listRevisions, loadArtifact, saveObjects, saveDraftObjects, startProposal } from './artifactRepository';
+import { acceptProposal, ARTIFACT_CHANGED, createArtifact, createBaseline, deleteArtifact, listRevisions, loadArtifact, loadArtifactEvidence, loadArtifactRegister, readArtifactStorage, saveObjects, saveDraftObjects, startProposal } from './artifactRepository';
 import { generateArtifact } from './artifactGeneration';
 import { exportArtifact, orderedObjects } from './artifactExport';
 import './artifacts.css';
 
 export function useArtifactWorkspace() {
   const [modules, setModules] = useState([]);
-  const [selectedId, select] = useState(null);
+  const [modulesLoaded, setModulesLoaded] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
   const [showProjectCreate, setShowProjectCreate] = useState(false);
   const [focusObjectId, setFocusObjectId] = useState(null);
   const [error, setError] = useState('');
   useEffect(() => {
-    let alive = true;
-    const refresh = () => Promise.all([listArtifacts(), listEngineeringProjects()]).then(groups => groups.flat()).then(rows => { if (alive) setModules(rows.map(m => ({ ...m, name: m.title, externalArtifact: true }))); }).catch(e => { if (alive) setError(e.message); });
+    let alive = true, reading = false, pending = false;
+    const refresh = async () => {
+      pending = true;
+      if (reading) return;
+      reading = true;
+      try {
+        do {
+          pending = false;
+          try {
+            const rows = await readArtifactStorage(db => db.getAll('metadata'));
+            if (alive) {
+              setModules(rows.filter(row => !row.deleted).map(row => ({ ...row, name: row.title, externalArtifact: true })));
+              setModulesLoaded(true);
+              setError('');
+            }
+          } catch (error) { if (alive) setError(error.message); }
+        } while (alive && pending);
+      } finally { reading = false; }
+    };
     refresh(); window.addEventListener(ARTIFACT_CHANGED, refresh);
     return () => { alive = false; window.removeEventListener(ARTIFACT_CHANGED, refresh); };
   }, []);
-  return { modules, selectedId, select, showCreate, setShowCreate, showProjectCreate, setShowProjectCreate, focusObjectId, setFocusObjectId, error, setError };
+  return { modules, modulesLoaded, showCreate, setShowCreate, showProjectCreate, setShowProjectCreate, focusObjectId, setFocusObjectId, error, setError };
 }
 export function ArtifactCreateDialog({ onClose, onCreated, activeFolderId, libraryProjects = [], matrixProject }) {
   const [catalog] = useState(() => { try { return { projects: availableProjects(), folders: readArray('xhandle:req-projects'), sources: sourceCatalog() }; } catch (e) { return { projects: [], folders: [], sources: [], error: e.message }; } });
@@ -109,6 +126,14 @@ export function ArtifactCreateDialog({ onClose, onCreated, activeFolderId, libra
   </DesignDialogForm></div>;
 }
 
+const draftRows = ({ meta, job }) => getTemplate(meta.templateId).sections.flatMap(section =>
+  job?.sections[section.id] || job?.previousSections?.[section.id] || []);
+
+function evidenceViewKey(record, draft) {
+  const job = draft ? record?.job : undefined;
+  return JSON.stringify([record?.meta.id, record?.revision?.number, job?.token, job?.version]);
+}
+
 export function ArtifactEditor({ id, onDeleted, onOpenProject, focusObjectId, focusDraft }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
@@ -126,6 +151,8 @@ export function ArtifactEditor({ id, onDeleted, onOpenProject, focusObjectId, fo
   const [edit, setEdit] = useState(null);
   const [review, setReview] = useState(false);
   const [showProposalReview, setShowProposalReview] = useState(false);
+  const [evidenceCount, setEvidenceCount] = useState(null);
+  const [expandedEvidence, setExpandedEvidence] = useState(null);
   useEffect(() => setShowProposalReview(false), [id]);
   useEffect(() => { if (focusObjectId && data) { setView(focusObjectId.startsWith(`${id}:description:`) ? 'document' : 'table'); if (typeof focusDraft === 'boolean') setReview(focusDraft); } }, [id, focusObjectId, focusDraft, !!data]);
   const [history, setHistory] = useState([]);
@@ -140,14 +167,52 @@ export function ArtifactEditor({ id, onDeleted, onOpenProject, focusObjectId, fo
   const deleting = useRef(false);
   const loadSequence = useRef(0);
   const initialViewId = useRef(null);
-  const reload = useCallback(async () => { const sequence = ++loadSequence.current; const next = await loadArtifact(id, update => { if (alive.current && sequence === loadSequence.current) setLoadProgress(update); }); if (next.meta.programId) next.project = { program: (await listEngineeringProjects()).find(program => program.id === next.meta.programId) }; if (alive.current && sequence === loadSequence.current) { if (initialViewId.current !== id) { initialViewId.current = id; setDiagramFocus(null); setView(next.meta.templateId === 'architecture' ? 'diagram' : next.meta.templateId === 'hazard-tracking-list' ? 'table' : 'outline'); } setData(next); } }, [id]);
+  const lastRead = useRef(null);
+  const registerRead = useRef(null);
+  const reload = useCallback(async () => {
+    const sequence = ++loadSequence.current;
+    const next = await loadArtifact(id, ({ percent, stage }) => {
+      if (alive.current && sequence === loadSequence.current) setLoadProgress({ progress: percent, label: stage });
+    }, { editor: true, previous: lastRead.current?.meta.id === id ? lastRead.current : undefined });
+    if (!alive.current || sequence !== loadSequence.current) return;
+    if (initialViewId.current !== id) {
+      initialViewId.current = id;
+      setDiagramFocus(null);
+      const deferred = next.revision?.sources?.deferred || next.job?.sources?.deferred;
+      setView(next.meta.templateId === 'architecture' && (!deferred || (!next.revision && next.job)) ? 'diagram' : next.meta.templateId === 'hazard-tracking-list' ? 'table' : 'outline');
+    }
+    lastRead.current = next;
+    setData(next);
+  }, [id]);
   useEffect(() => {
     alive.current = true;
-    reload().catch(e => setError(e.message));
-    const refresh = () => { if (!deleting.current) reload().catch(e => { if (alive.current) setError(e.message); }); };
+    let pending = false, reading = false, active = true;
+    const read = async () => {
+      if (reading || !active) return;
+      reading = true;
+      try {
+        do {
+          pending = false;
+          await reload();
+        } while (pending && active);
+      } catch (error) { if (active) setError(error.message); }
+      finally { reading = false; }
+    };
+    const refresh = event => {
+      const change = event?.detail;
+      if (deleting.current || (change?.artifactId && change.artifactId !== id) ||
+          (change?.checkpoint && !change.sections && change.state === 'generating' && lastRead.current?.job?.state === 'generating')) return;
+      pending = true;
+      void read();
+    };
+    refresh();
     window.addEventListener(ARTIFACT_CHANGED, refresh);
-    return () => { alive.current = false; window.removeEventListener(ARTIFACT_CHANGED, refresh); };
-  }, [reload]);
+    return () => {
+      active = false;
+      alive.current = false;
+      window.removeEventListener(ARTIFACT_CHANGED, refresh);
+    };
+  }, [id, reload]);
   const action = async fn => { setBusy(true); setError(''); try { await fn(); if (alive.current) await reload(); } catch (e) { if (alive.current) setError(e.message); } finally { if (alive.current) setBusy(false); } };
   const generate = (restart = false) => action(() => startGenerationRun(runKey, async options => {
     if (restart) await startProposal(id, data.meta.revision);
@@ -157,20 +222,48 @@ export function ArtifactEditor({ id, onDeleted, onOpenProject, focusObjectId, fo
     if (!data) return null;
   const { meta, revision, job, baselines } = data;
   const objects = revision?.objects || [];
-  const proposal = job ? getTemplate(meta.templateId).sections.flatMap(s => job.sections[s.id] || job.previousSections?.[s.id] || []) : [];
+  const proposal = draftRows(data);
   const completeProposal = job?.state === 'ready' && !meta.sourceUpdatePending;
-  const citedDraftSources = new Set(proposal.flatMap(object => object.sourceIds));
   const draftEvidence = (job?.sources.entries || []).filter(source => source.sourceType !== 'project');
-  const uncitedDraftCount = draftEvidence.filter(source => !citedDraftSources.has(source.id)).length;
   const proposedObjects = completeProposal ? mergeProposal(objects, proposal) : proposal;
-  const showDraft = !!job && (review || (!revision && proposal.length > 0));
+  const savedDiagram = meta.templateId === 'architecture' && job && (job.sources.deferred || job.sources.entries.some(source => source.sourceType === 'architecture-diagram' && source.snapshot));
+  const showDraft = !!job && (review || (!revision && (proposal.length > 0 || savedDiagram)));
   const shown = showDraft ? proposedObjects : objects;
   const ordered = orderedObjects(shown);
   const sources = (showDraft ? job?.sources : revision?.sources)?.entries || [];
-    return { meta, revision, job, baselines, objects, proposal, completeProposal, draftEvidence, uncitedDraftCount, proposedObjects, showDraft, shown, ordered, sources };
+    return { meta, revision, job, baselines, objects, proposal, completeProposal, draftEvidence, proposedObjects, showDraft, shown, ordered, sources };
   }, [data, review]);
   const traceDraft = presentation?.showDraft || false;
   const traceReady = projectTrace?.data === data && projectTrace?.draft === traceDraft;
+  const selectedManifest = traceDraft ? presentation?.job?.sources : presentation?.revision?.sources;
+  const manifestRevision = traceDraft ? undefined : presentation?.revision?.number;
+  const isDeferred = !!selectedManifest?.deferred;
+  useEffect(() => {
+    if (!showProposalReview || !presentation?.job?.sources?.deferred) return;
+    let active = true;
+    setEvidenceCount(null);
+    loadArtifactRegister(id).then(register => {
+      if (active && register) setEvidenceCount({ hash: register.hash, entries: register.entries.filter(source => source.sourceType !== 'project') });
+    }, error => { if (active) setError(error.message); });
+    return () => { active = false; };
+  }, [id, showProposalReview, presentation?.job?.sources?.deferred, presentation?.job?.sources?.hash]);
+  const evidenceKey = evidenceViewKey(data, traceDraft);
+  const evidenceView = isDeferred && (view === 'TRACE' ||
+    (presentation?.meta.templateId === 'architecture' && ['diagram', 'document'].includes(view)));
+  const openedEvidence = expandedEvidence?.key === evidenceKey ? expandedEvidence : null;
+  useEffect(() => {
+    if (!evidenceView || openedEvidence) return;
+    let active = true;
+    loadArtifact(id).then(async record => {
+      if (!active) return;
+      if (evidenceViewKey(record, traceDraft) !== evidenceKey) { await reload(); return; }
+      const accepted = record.revision?.objects || [];
+      const rows = traceDraft ? draftRows(record) : accepted;
+      setExpandedEvidence({ key: evidenceKey, manifest: traceDraft ? record.job?.sources : record.revision?.sources,
+        objects: traceDraft && record.job?.state === 'ready' && !record.meta.sourceUpdatePending ? mergeProposal(accepted, rows) : rows });
+    }).catch(error => { if (active) setError(error.message); });
+    return () => { active = false; };
+  }, [id, evidenceView, evidenceKey, openedEvidence, reload, traceDraft, traceAttempt]);
   useEffect(() => {
     if (view !== 'TRACE' || !data?.meta.programId || traceReady) return;
     const controller = new AbortController();
@@ -184,17 +277,80 @@ export function ArtifactEditor({ id, onDeleted, onOpenProject, focusObjectId, fo
     return () => controller.abort();
   }, [data, view, traceDraft, traceReady, traceAttempt]);
   if (!presentation) return <div className="artifact-editor">{error ? <p role="alert">{error}</p> : <TablePreparationProgress {...loadProgress} />}</div>;
-  const { meta, revision, job, baselines, objects, proposal, completeProposal, draftEvidence, uncitedDraftCount, proposedObjects, showDraft, shown, ordered, sources } = presentation;
+  const { meta, revision, job, baselines, objects, proposal, completeProposal, proposedObjects, showDraft, shown, ordered, sources } = presentation;
+  const draftEvidence = job?.sources?.deferred ? evidenceCount?.hash === job.sources.hash ? evidenceCount.entries : null : presentation.draftEvidence;
+  const citedDraftIds = new Set(proposal.flatMap(object => object.sourceIds));
+  const uncitedDraftCount = draftEvidence?.filter(source => !citedDraftIds.has(source.id)).length;
+  const partialParts = meta.draftSummary?.partialParts ?? savedPartCount(job);
   const historical = history.find(r => String(r.number) === compare);
   const sourceLabel = sourceId => sources.find(e => e.id === sourceId)?.title || 'Unavailable supporting source';
   const draftingScope = meta.templateId !== 'architecture' && architectureDraftingGuidance(meta.config);
-  const manifest = showDraft ? job?.sources : revision?.sources;
-  const editingDisabled = busy || data.project?.program?.state === 'generating' || job?.state === 'generating' || (!revision && !showDraft);
-  const descriptionSections = view === 'document' && meta.templateId === 'architecture' ? architectureEditableSections(meta, manifest, shown) : [];
+  const manifest = evidenceView ? openedEvidence?.manifest || selectedManifest : selectedManifest;
+  const evidenceObjects = (evidenceView && openedEvidence?.objects) || shown;
+  const architectureLoading = meta.templateId === 'architecture' && evidenceView && !openedEvidence;
+  const diagramFromSources = meta.templateId === 'architecture' && showDraft && !shown.length &&
+    (isDeferred || manifest?.entries.some(source => source.sourceType === 'architecture-diagram' && source.snapshot));
+  const loadRegister = () => {
+    const key = JSON.stringify([id, manifestRevision, selectedManifest?.hash]);
+    if (registerRead.current?.key === key) return registerRead.current.promise;
+    const promise = loadArtifactRegister(id, manifestRevision).catch(error => {
+      if (registerRead.current?.promise === promise) registerRead.current = null;
+      throw error;
+    });
+    registerRead.current = { key, promise };
+    return promise;
+  };
+  const sourceActions = object => !isDeferred ? {} : {
+    loadSources: async () => {
+      const register = await loadRegister();
+      const indexed = new Map(register.entries.map(entry => [entry.id, entry]));
+      const historical = new Map((object.sourceEvidence || []).map(entry => [entry.id, entry]));
+      return object.sourceIds.map(sourceId => ({ ...indexed.get(sourceId), ...historical.get(sourceId), id: sourceId,
+        title: historical.get(sourceId)?.title || indexed.get(sourceId)?.title || sourceId }));
+    },
+    loadSource: async summary => {
+      const source = await loadArtifactEvidence(id, manifestRevision, { position: summary.evidencePosition, objectId: object.id,
+        sourceId: summary.id, expectedHash: selectedManifest.hash });
+      const registerEntries = (await loadRegister()).entries;
+      const diagram = source?.diagramId && source.diagramId !== source.id
+        ? registerEntries.find(entry => entry.id === source.diagramId && entry.diagramHash === source.diagramHash) : null;
+      return { source, manifest: { ...manifest, entries: registerEntries }, ...(diagram && { loadDiagram: () => loadArtifactEvidence(id, manifestRevision,
+        { position: diagram.evidencePosition, sourceId: diagram.id, expectedHash: selectedManifest.hash }) }) };
+    },
+  };
+  const editingDisabled = busy || data.project?.program?.state === 'generating' || job?.state === 'generating' || (!revision && !showDraft) || diagramFromSources;
+  const descriptionSections = view === 'document' && meta.templateId === 'architecture' ? architectureEditableSections(meta, manifest, evidenceObjects) : [];
   const editableDescriptions = descriptionSections.flatMap(section => [section.object, ...section.paragraphs.map(paragraph => paragraph.object)]);
-  const saveShown = rows => showDraft ? saveDraftObjects(id, job, rows) : saveObjects(id, meta.revision, rows);
+  const exactRows = record => {
+    if (!showDraft) return record.revision?.objects || [];
+    const rows = draftRows(record);
+    return completeProposal ? mergeProposal(record.revision?.objects || [], rows) : rows;
+  };
+  const saveShown = async rows => {
+    if (isDeferred) {
+      const byId = new Map(exactRows(await loadArtifact(id)).map(object => [object.id, object]));
+      rows = rows.map(row => byId.has(row.id) ? { ...row, sourceEvidence: byId.get(row.id).sourceEvidence } : row);
+    }
+    return showDraft ? saveDraftObjects(id, job, rows) : saveObjects(id, meta.revision, rows);
+  };
+  const exportCurrent = async format => {
+    const current = revision.sources?.deferred ? (await loadArtifact(id)).revision : revision;
+    if (current.number !== revision.number) throw new Error('The revision changed. Reopen the document to export it.');
+    return exportArtifact(format, meta, current, baselines, format === 'json' ? await listRevisions(id, current) : undefined);
+  };
   const openEdit = (object, field) => {
     if (!object || editingDisabled) return;
+    if (isDeferred) {
+      void action(async () => {
+        const full = await loadArtifact(id);
+        if (full.meta.revision !== meta.revision || (showDraft && (full.job?.token !== job.token || full.job.version !== job.version))) throw new Error('The document changed. Reopen it before editing.');
+        const baseObjects = exactRows(full);
+        const original = baseObjects.find(row => row.id === object.id) || object;
+        setEdit({ object: { ...original, sourceIds: original.sourceIds || [] }, base: meta.revision, baseObjects,
+          job: showDraft ? job : null, manifest: showDraft ? full.job.sources : full.revision.sources, field });
+      });
+      return;
+    }
     if (meta.templateId === 'hazard-tracking-list' && object.hazardTrackingRow) {
       const attributes = projectHazardTrackingFields(object.attributes);
       object = { ...object, attributes: Object.fromEntries(HAZARD_TRACKING_COLUMNS.map(column => [column, attributes[column] || ''])) };
@@ -222,7 +378,7 @@ export function ArtifactEditor({ id, onDeleted, onOpenProject, focusObjectId, fo
       {!meta.programId && !isSafetyArtifact(meta.templateId) && <button disabled={busy} onClick={() => { closeActions(); setShowSources(true); }}>Source diagrams</button>}
     </DesignActionGroup>}
     {revision && <DesignActionGroup label="Export">
-      {([['docx', 'Export as Word'], ['pdf', 'Export as PDF'], ['md', 'Export as Markdown'], ...(meta.templateId === 'hazard-tracking-list' ? [['csv', 'Export as CSV table']] : []), ['json', 'Download backup (JSON)']]).map(([format, label]) => <button key={format} disabled={busy} onClick={() => { closeActions(); action(async () => exportArtifact(format, meta, revision, baselines, format === 'json' ? await listRevisions(id) : undefined)); }}>{label}</button>)}
+      {([['docx', 'Export as Word'], ['pdf', 'Export as PDF'], ['md', 'Export as Markdown'], ...(meta.templateId === 'hazard-tracking-list' ? [['csv', 'Export as CSV table']] : []), ['json', 'Download backup (JSON)']]).map(([format, label]) => <button key={format} disabled={busy} onClick={() => { closeActions(); action(() => exportCurrent(format)); }}>{label}</button>)}
     </DesignActionGroup>}
     {view === 'diagram' && diagramExport && <DesignActionGroup label="Diagram">
       <button disabled={diagramExport.disabled || busy} onClick={() => { closeActions(); diagramExport.run(); }}>{diagramExport.label}</button>
@@ -238,20 +394,20 @@ export function ArtifactEditor({ id, onDeleted, onOpenProject, focusObjectId, fo
       </>}
     </ArtifactActionsPopover></header>
     <div className="artifact-status">
-    {job && !completeProposal && <p className="artifact-generation-summary" role="status">{progress || (meta.templateId === 'hazard-tracking-list' ? (job.sections.s2 ? 'Hazard table saved' : 'Hazard table pending') : `${Object.keys(job.sections).length} of ${getTemplate(meta.templateId).sections.length} sections saved${savedPartCount(job) ? ` · ${savedPartCount(job)} partial parts saved` : ''}`)}</p>}
+    {job && !completeProposal && <p className="artifact-generation-summary" role="status">{progress || (meta.templateId === 'hazard-tracking-list' ? (job.sections.s2 ? 'Hazard table saved' : 'Hazard table pending') : `${Object.keys(job.sections).length} of ${getTemplate(meta.templateId).sections.length} sections saved${partialParts ? ` · ${partialParts} partial parts saved` : ''}`)}</p>}
     {job?.sourceChanges && <p className="artifact-generation-summary">Source update: {job.sourceChanges.added.length} added · {job.sourceChanges.modified.length} modified · {job.sourceChanges.removed.length} removed. {job.sourceChanges.reusedSections.length} sections reused; {job.sourceChanges.impactedSections.length} marked for update.</p>}
     {meta.sourceUpdatePending && <p className="artifact-warning">Source changes saved. Previous work is retained while the update is prepared.</p>}
     {showDraft && job?.previousSections && !completeProposal && <p className="artifact-warning">Previous draft sections remain visible while affected sections are updated. They are historical until reconciliation completes.</p>}
-    {showDraft && !completeProposal && <p className="artifact-warning">Partial draft preview — {Object.keys(job.sections).length} of {getTemplate(meta.templateId).sections.length} sections saved. Resume generation to finish the proposal. Saved sections will be reused.</p>}
+    {showDraft && !completeProposal && !diagramFromSources && <p className="artifact-warning">Partial draft preview — {Object.keys(job.sections).length} of {getTemplate(meta.templateId).sections.length} sections saved. Resume generation to finish the proposal. Saved sections will be reused.</p>}
     {draftingScope && <p className="text-sm">Drafting at {draftingScope.levels.join(', ')} level. Lower-level implementation detail stays in the linked source evidence; the draft focuses on responsibilities and interfaces at the selected level.</p>}
     {meta.description && <details><summary>Description</summary><p className="artifact-body">{meta.description}</p></details>}
     {completeProposal && job?.reviewWarning && !run.error && <p className="artifact-warning" role="alert">{job.reviewWarning}</p>}
     {(error || run.error || (!completeProposal && job?.error)) && <p className="artifact-error" role="alert">{error || run.error || job.error}</p>}{meta.freshnessError && <p className="artifact-warning">{meta.freshnessError}</p>}{meta.manualReviewRequired > 0 && <p className="artifact-warning">{meta.manualReviewRequired} manual objects retain earlier source evidence. Review their supporting sources before baselining.</p>}
-    {!shown.length && <div className="artifact-empty"><h3>{meta.templateId === 'hazard-tracking-list' ? 'Your hazard table starts here' : 'Your document starts here'}</h3><p>{meta.templateId === 'hazard-tracking-list' ? 'Generate the table from saved hazard analysis.' : 'Generate the draft, inspect its sources and unresolved questions, and edit saved objects by double-clicking them.'}</p></div>}
+    {!shown.length && !diagramFromSources && <div className="artifact-empty"><h3>{meta.templateId === 'hazard-tracking-list' ? 'Your hazard table starts here' : 'Your document starts here'}</h3><p>{meta.templateId === 'hazard-tracking-list' ? 'Generate the table from saved hazard analysis.' : 'Generate the draft, inspect its sources and unresolved questions, and edit saved objects by double-clicking them.'}</p></div>}
     </div>
-    <ArtifactRequirementsViews projectLoading={!!meta.programId && !traceReady} projectProgress={traceProgress} projectError={traceError} onRetryProject={() => setTraceAttempt(attempt => attempt + 1)} project={traceReady ? projectTrace.project : undefined} draft={showDraft} focusObjectId={focusObjectId} meta={meta} revision={revision} objects={shown} manifest={showDraft ? job?.sources : revision?.sources} view={view} setView={setView} editableDescriptions={editableDescriptions} disabled={editingDisabled}
+    <ArtifactRequirementsViews projectLoading={(!!meta.programId && !traceReady) || (evidenceView && !openedEvidence)} projectProgress={meta.programId ? traceProgress : { progress: 0, label: 'Opening saved traceability…' }} projectError={traceError} onRetryProject={() => setTraceAttempt(attempt => attempt + 1)} project={traceReady ? projectTrace.project : undefined} draft={showDraft} focusObjectId={focusObjectId} meta={meta} revision={revision} objects={view === 'TRACE' ? evidenceObjects : shown} manifest={manifest} view={view} setView={setView} editableDescriptions={editableDescriptions} disabled={editingDisabled}
       fileActions={revision && !showDraft ? [
-        ...([['docx', 'Export as Word'], ['pdf', 'Export as PDF'], ['md', 'Export as Markdown'], ...(meta.templateId === 'hazard-tracking-list' ? [['csv', 'Export as CSV table']] : []), ['json', 'Download backup (JSON)']]).map(([format, label]) => ({ label, disabled: busy, onSelect: () => action(async () => exportArtifact(format, meta, revision, baselines, format === 'json' ? await listRevisions(id) : undefined)) })),
+        ...([['docx', 'Export as Word'], ['pdf', 'Export as PDF'], ['md', 'Export as Markdown'], ...(meta.templateId === 'hazard-tracking-list' ? [['csv', 'Export as CSV table']] : []), ['json', 'Download backup (JSON)']]).map(([format, label]) => ({ label, disabled: busy, onSelect: () => action(() => exportCurrent(format)) })),
         { label: 'Create baseline…', disabled: busy, onSelect: () => setShowBaseline(true) },
       ] : []}
       extraActions={[
@@ -274,18 +430,18 @@ export function ArtifactEditor({ id, onDeleted, onOpenProject, focusObjectId, fo
           if (next !== shown) return saveShown(next);
         });
       }}
-      diagram={meta.templateId === 'architecture' && shown.length ? <ArchitectureDiagrams artifactId={meta.id} onExportActionChange={setDiagramExport} manifest={showDraft ? job?.sources : revision?.sources} kind={meta.config.architectureKind} initialDiagramId={diagramFocus?.diagramId} focusId={diagramFocus?.elementId} objects={shown} /> : null}
-      document={view === 'document' && (meta.templateId === 'architecture' && shown.length ? <ArchitectureDocument meta={meta} manifest={showDraft ? job?.sources : revision?.sources} objects={shown} draft={showDraft} onOpenDiagram={reference => { setDiagramFocus(reference || null); setView('diagram'); }} /> : !!shown.length && (<ArtifactDocumentLayout sections={[...ordered.filter(o => o.kind === 'section'), { id: 'artifact-source-register', title: 'Source register' }]}><article className="artifact-paper"><div className="artifact-cover"><p>{showDraft ? (completeProposal ? 'PROPOSED UPDATE' : 'PARTIAL DRAFT') : 'ENGINEERING WORKING DOCUMENT'}</p><h1>{meta.title}</h1>{meta.description && <p className="artifact-body">{meta.description}</p>}<p>{meta.config.system}{meta.config.subsystem ? ` / ${meta.config.subsystem}` : ''}</p>{meta.config.endpointA && <p>{meta.config.endpointA} ↔ {meta.config.endpointB}</p>}<p>Revision {meta.revision} · {new Date(meta.updatedAt).toLocaleDateString()}</p></div>{ordered.map(o => <section key={o.id} id={o.id} data-artifact-object-id={o.id} tabIndex={0} className={`artifact-object ${o.kind === 'gap' ? 'artifact-gap' : ''}`}>{o.kind === 'section' ? <><h2 data-object-field="Title">{o.title}</h2>{o.text && <p data-object-field="Description" className="artifact-body">{o.text}</p>}</> : <><div className="artifact-object-title"><h3 data-object-field="Title">{o.title}</h3>{<button aria-label={`Edit ${o.title}`} disabled={editingDisabled} onClick={() => openEdit(o)}>Edit</button>}</div><p data-object-field="Description" className="artifact-body">{artifactObjectText(o)}</p>{o.content?.type === 'image' && <img src={o.content.image?.dataUrl} alt={o.content.image?.name || o.title} className="max-w-full" />}{o.content?.type === 'table' && <MiniTable cells={o.content.table?.cells} />}<small>{o.kind === 'gap' ? 'Evidence gap' : o.kind}{o.attributes?.['Safety Significant'] === 'Yes' ? ' · Safety significant' : o.attributes?.['Safety Significant'] === 'Needs review' ? ' · Safety significance needs review' : ''}{o.manual ? ' · Manually edited' : ''}</small>{o.manual && o.evidenceHash && o.evidenceHash !== (showDraft ? job?.sources.hash : revision?.sourceHash) && <p className="artifact-warning">This manual object retains evidence from an earlier revision. Review it against the changed sources.</p>}{!!o.sourceIds.length && <ArtifactSourcesButton label={o.title || 'this statement'} sources={o.sourceIds.map(sourceId => (o.sourceEvidence || []).find(source => source.id === sourceId) || sources.find(source => source.id === sourceId) || { id: sourceId, title: sourceLabel(sourceId), unavailable: true })} manifest={showDraft ? job?.sources : revision?.sources} objects={shown} />}</>}</section>)}<h2 id="artifact-source-register">Source register <ArtifactSourcesButton label="document" sources={sources} manifest={showDraft ? job?.sources : revision?.sources} objects={shown} /></h2></article></ArtifactDocumentLayout>))} />
+      diagram={meta.templateId === 'architecture' && (shown.length || diagramFromSources) ? architectureLoading ? <p role="status">Opening saved diagrams…</p> : <ArchitectureDiagrams artifactId={meta.id} onExportActionChange={setDiagramExport} manifest={manifest} kind={meta.config.architectureKind} initialDiagramId={diagramFocus?.diagramId} focusId={diagramFocus?.elementId} objects={evidenceObjects} /> : null}
+      document={view === 'document' && (meta.templateId === 'architecture' && shown.length ? architectureLoading ? <p role="status">Opening saved diagrams…</p> : <ArchitectureDocument meta={meta} manifest={manifest} objects={evidenceObjects} partial={showDraft && !completeProposal} onOpenDiagram={reference => { setDiagramFocus(reference || null); setView('diagram'); }} /> : !!shown.length && (<ArtifactDocumentLayout sections={ordered.filter(o => o.kind === 'section')}><article className="artifact-paper"><div className="artifact-cover"><p>{showDraft && !completeProposal ? 'PARTIAL DRAFT' : 'ENGINEERING DOCUMENT'}</p><h1>{meta.title}</h1>{meta.description && <p className="artifact-body">{meta.description}</p>}<p>{meta.config.system}{meta.config.subsystem ? ` / ${meta.config.subsystem}` : ''}</p>{meta.config.endpointA && <p>{meta.config.endpointA} ↔ {meta.config.endpointB}</p>}<p>Revision {meta.revision} · {new Date(meta.updatedAt).toLocaleDateString()}</p></div>{ordered.map(o => <section key={o.id} id={o.id} data-artifact-object-id={o.id} tabIndex={0} className={`artifact-object ${o.kind === 'gap' ? 'artifact-gap' : ''}`}>{o.kind === 'section' ? <><h2 data-object-field="Title">{o.title}</h2>{o.text && <p data-object-field="Description" className="artifact-body">{o.text}</p>}</> : <><div className="artifact-object-title"><h3 data-object-field="Title">{o.title}</h3>{<button aria-label={`Edit ${o.title}`} disabled={editingDisabled} onClick={() => openEdit(o)}>Edit</button>}</div><p data-object-field="Description" className="artifact-body">{artifactObjectText(o)}</p>{o.content?.type === 'image' && <img src={o.content.image?.dataUrl} alt={o.content.image?.name || o.title} className="max-w-full" />}{o.content?.type === 'table' && <MiniTable cells={o.content.table?.cells} />}<small>{o.kind === 'gap' ? 'Evidence gap' : o.kind}{o.attributes?.['Safety Significant'] === 'Yes' ? ' · Safety significant' : o.attributes?.['Safety Significant'] === 'Needs review' ? ' · Safety significance needs review' : ''}{o.manual ? ' · Manually edited' : ''}</small>{o.manual && o.evidenceHash && o.evidenceHash !== (showDraft ? job?.sources.hash : revision?.sourceHash) && <p className="artifact-warning">This manual object retains evidence from an earlier revision. Review it against the changed sources.</p>}{!!o.sourceIds.length && <ArtifactSourcesButton label={o.title || 'this statement'} sources={o.sourceIds.map(sourceId => (o.sourceEvidence || []).find(source => source.id === sourceId) || sources.find(source => source.id === sourceId) || { id: sourceId, title: sourceLabel(sourceId), unavailable: true })} manifest={manifest} objects={shown} {...sourceActions(o)} />}</>}</section>)}</article></ArtifactDocumentLayout>))} />
     {showProposalReview && completeProposal && <Modal title="Document proposal review" onClose={() => setShowProposalReview(false)} footer={<div className="artifact-actions">
         <button onClick={() => setShowProposalReview(false)}>Close review details</button>
         {meta.programId ? <button disabled={busy || !!edit} onClick={() => { setShowProposalReview(false); onOpenProject?.(meta.programId); }}>Review project and traceability</button> : <>
-          <button disabled={busy || !!edit} onClick={() => { setShowProposalReview(false); setReview(true); setView('document'); }}>View document and source register</button>
+          <button disabled={busy || !!edit} onClick={() => { setShowProposalReview(false); setReview(true); setView('document'); }}>View document</button>
           {review && <button className="primary" disabled={busy || !!edit} onClick={() => action(async () => { await acceptProposal(id, meta.revision, job.token); setReview(false); setShowProposalReview(false); })}>Accept proposal</button>}
         </>}
       </div>}>
         <h2>Review {meta.title}</h2>
         <p>Acceptance creates a document revision. Requirement statuses and review flags are preserved; acceptance does not approve engineering claims.</p>
-        {job.evidenceBrief && <p className="artifact-warning">Drafted from a condensed evidence review. {draftEvidence.length - uncitedDraftCount} of {draftEvidence.length} sources are cited; {uncitedDraftCount} are not cited. Review the full source register for omitted requirements and constraints before accepting. A citation alone does not establish complete coverage.</p>}
+        {job.hasEvidenceBrief && <p className="artifact-warning">Drafted from a condensed evidence review. {draftEvidence ? `${draftEvidence.length - uncitedDraftCount} of ${draftEvidence.length} sources are cited; ${uncitedDraftCount} are not cited.` : 'Opening source coverage…'} Review omitted requirements and constraints before accepting. A citation alone does not establish complete coverage.</p>}
         <ArtifactComparison before={!revision && job.previousSections ? Object.values(job.previousSections).flat() : objects} after={proposedObjects} />
         <p>Manually edited objects are preserved.</p>
         {error && <p className="artifact-error" role="alert">{error}</p>}

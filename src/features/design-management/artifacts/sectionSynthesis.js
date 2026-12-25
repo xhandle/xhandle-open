@@ -2,6 +2,7 @@ import { deduplicateFacts } from './generationBrief';
 import { semanticHash } from './artifactModel';
 import { SECTION_PARTS } from './artifactContentGuidance';
 import { splitGenerationPart } from './generationSourceBatches';
+import { runIndependent } from './generationWork';
 import { pauseError } from './generationRecovery';
 import { candidateConsolidationPlan, mergeIdenticalCandidates, reviewedCandidates } from './consolidationCandidates';
 
@@ -21,7 +22,7 @@ function materialize(meta, section, candidates, reviewRequired = false) {
 // A complete oversized response is useful draft work, not a failed section.
 // Save every validated candidate, then request a concise synthesis of those
 // candidates. Only the final concise set becomes document content.
-export async function generateConciseSection(args, { saved, sourceHash, generate, checkpoint, onProgress }) {
+export async function generateConciseSection(args, { saved, sourceHash, generate, checkpoint, onProgress, width = 1 }) {
   const { meta, section, signal } = args;
   let state = saved;
   const persist = async patch => { state = { ...state, version: 1, sourceHash, ...patch }; await checkpoint(state); };
@@ -70,17 +71,20 @@ export async function generateConciseSection(args, { saved, sourceHash, generate
     const { inputs, citations, byId, groups } = candidateConsolidationPlan(state.candidates);
     const before = state.candidates;
     onProgress(`Consolidating ${state.candidates.length} candidate statements for ${section.title}…`, { stage: 'synthesizing', synthesisRound: state.round + 1 });
-    for (let index = 0; index < groups.length; index++) {
-      if (signal?.aborted) throw pauseError();
-      if (state.completed[index]) continue;
+    const { round, stagnantPasses } = state;
+    const completed = { ...state.completed };
+    const pending = groups.map((_, index) => index).filter(index => !completed[index]);
+    await runIndependent(pending, width, async index => {
       const rows = await generate({ ...args, sources: { ...inputs, entries: groups[index] }, citationMap: citations,
         task: 'section-consolidation', retainOverflow: true,
-        part: { id: `consolidation-${state.round}-${index}`, title: `Consolidate candidate statements ${index + 1} of ${groups.length}`, targetItems: Math.max(1, Math.min(state.stagnantPasses ? 4 : 8, Math.ceil(groups[index].length / 3))), focus: 'Consolidate the supplied candidate statements for this same section. Merge repetitive explanations and requirements with the same protective action. Preserve distinct requirements, recorded numeric criteria, every relevant citation and unresolved gaps. Cite EVERY candidate statement covered by each merged result using its supplied short source ID. If a candidate is distinct, retain it separately; never omit it to reach the target. Do not create an item for every source or repeat other sections. Draft statements are proposals, not new engineering evidence. Use the smallest complete set of concise statements.' },
+        part: { id: `consolidation-${round}-${index}`, title: `Consolidate candidate statements ${index + 1} of ${groups.length}`, targetItems: Math.max(1, Math.min(stagnantPasses ? 4 : 8, Math.ceil(groups[index].length / 3))), focus: 'Consolidate the supplied candidate statements for this same section. Merge repetitive explanations and requirements with the same protective action. Preserve distinct requirements, recorded numeric criteria, every relevant citation and unresolved gaps. Cite EVERY candidate statement covered by each merged result using its supplied short source ID. If a candidate is distinct, retain it separately; never omit it to reach the target. Do not create an item for every source or repeat other sections. Draft statements are proposals, not new engineering evidence. Use the smallest complete set of concise statements.' },
       });
       const { omitted } = reviewedCandidates(rows, groups[index], byId);
-      await persist({ completed: { ...state.completed, [index]: [...facts(rows), ...omitted] } });
-    }
-    const completed = state.completed;
+      return { index, candidates: [...facts(rows), ...omitted] };
+    }, async ({ index, candidates }) => {
+      completed[index] = candidates;
+      await persist({ completed: { ...completed } });
+    }, signal);
     const candidates = mergeIdenticalCandidates(groups.flatMap((_, index) => completed[index]));
     const shrinking = candidates.length < before.length;
     const finished = (!shrinking && state.stagnantPasses >= 1) || state.round >= 2 || candidates.length <= 60;

@@ -9,6 +9,7 @@ try {
 jest.mock('lucide-react', () => jest.requireActual('lucide-react/dist/cjs/lucide-react.js'));
 
 jest.mock('./features/design-management/artifacts/createArtifactWorker', () => ({ __esModule: true, default: jest.fn(() => { throw new Error('Provide an artifact worker mock for this DOM test.'); }) }));
+jest.mock('./features/design-management/artifacts/createCsciCatalogWorker', () => ({ __esModule: true, default: jest.fn(() => { throw new Error('Provide a CSCI catalog worker mock for this DOM test.'); }) }));
 
 // Browser worker construction is exercised by the disposable Electron diagnostic.
 jest.mock("./features/code-architecture-hazard-analysis/createHazardRowsWorker", () => ({__esModule:true,default:()=>{throw new Error("Provide a worker mock for this DOM test.");}}));
@@ -24,3 +25,4 @@ if (!global.CompressionStream) global.CompressionStream = require('stream/web').
 if (!global.DecompressionStream) global.DecompressionStream = require('stream/web').DecompressionStream;
 if (!global.TextDecoder) global.TextDecoder = require('util').TextDecoder;
 jest.mock('./features/code-architecture-hazard-analysis/createHazardGroupWorker',()=>({__esModule:true,default:jest.fn(()=>{throw new Error('Provide a grouping worker mock for this DOM test.');})}));
+jest.mock('./features/code-architecture-context/createFunctionalInputWorker', () => ({__esModule:true,default:jest.fn()}));

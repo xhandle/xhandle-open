@@ -1,7 +1,7 @@
+import { artifactJsonBlob } from './artifactJsonBlob';
 import { diagramWithPresentation, listArchitecturePresentations } from './architecturePresentation';
 import { architectureDescriptionObjects } from './architectureDescription';
 import { architecturePages } from './architecturePages';
-import { readableValue } from '../../requirements/components/readableValues';
 import { architectureImage, architectureSVG } from './architectureGraph';
 import { artifactObjectText } from './artifactModel';
 import { hazardTrackingMarkdown, hazardTrackingCSV, hazardTrackingWord, hazardTrackingPDF } from './hazardTrackingExport';
@@ -31,7 +31,7 @@ export function portableArtifact(meta, revision, baselines = [], revisions = [re
   return { format: 'xhandle-design-artifact', schemaVersion: 1, metadata: meta, revision, revisions, baselines };
 }
 const supportingNames = (object, revision) => (object.sourceIds || []).map(id => (object.sourceEvidence || []).find(source => source.id === id)?.title || revision.sources.entries.find(source => source.id === id)?.title || 'Unavailable supporting source').join('; ');
-const sourceDescription = source => [source.text, source.artifactTitle && `Source document: ${source.artifactTitle}`, source.revision && `Revision ${source.revision}`, source.diagramTitle && `Diagram: ${source.diagramTitle}`, ...Object.entries(source.attributes || {}).map(([key, value]) => `${key}: ${readableValue(value)}`)].filter(Boolean).join(' — ');
+export const artifactEvidenceLabel = object => object.kind === 'gap' || object.evidenceIssue ? 'Evidence gap' : '';
 const safetyLabel = object => object.attributes?.['Safety Significant'] === 'Yes' ? 'Safety significant' : object.attributes?.['Safety Significant'] === 'Needs review' ? 'Safety significance needs review' : '';
 function documentObjects(meta, revision) {
   if (meta.templateId !== 'architecture') return orderedObjects(revision.objects);
@@ -42,7 +42,7 @@ function documentObjects(meta, revision) {
 export function artifactMarkdown(meta, revision, diagramImages = {}) {
   if (meta.templateId === 'hazard-tracking-list') return hazardTrackingMarkdown(meta, revision);
   const diagrams = meta.templateId === 'architecture' ? revision.sources.entries.filter(e => e.sourceType === 'architecture-diagram').flatMap(architecturePages) : [];
-  return [`# ${meta.title}`, ...(meta.description ? [meta.description] : []), `Revision ${revision.number} · Working engineering document`, ...diagrams.map(diagram => { const image = diagramImages[diagram.id] || (diagram.workspaceType !== 'functional' ? `data:image/svg+xml,${encodeURIComponent(architectureSVG(diagram))}` : null); return image ? `![${diagram.title.replace(/[[\]]/g, '')}](${image})` : `Diagram: ${diagram.title} (saved diagram included in the portable JSON snapshot)`; }), ...documentObjects(meta, revision).flatMap(o => [...(o.title ? [`${o.kind === 'section' ? '##' : '###'} ${o.title}`] : []), artifactObjectText(o), ...(safetyLabel(o) ? [safetyLabel(o)] : []), o.sourceIds.length ? `Sources: ${supportingNames(o, revision)}${o.manual ? ' (evidence retained with manual object; see portable JSON for the exact snapshot)' : ''}` : '']), '## Source register', ...revision.sources.entries.map(e => `- ${e.title || 'Untitled source'}${sourceDescription(e) ? ` — ${sourceDescription(e)}` : ''}`)].join('\n\n');
+  return [`# ${meta.title}`, ...(meta.description ? [meta.description] : []), `Revision ${revision.number} · Working engineering document`, ...diagrams.map(diagram => { const image = diagramImages[diagram.id] || (diagram.workspaceType !== 'functional' ? `data:image/svg+xml,${encodeURIComponent(architectureSVG(diagram))}` : null); return image ? `![${diagram.title.replace(/[[\]]/g, '')}](${image})` : `Diagram: ${diagram.title} (saved diagram included in the portable JSON snapshot)`; }), ...documentObjects(meta, revision).flatMap(o => [...(o.title ? [`${o.kind === 'section' ? '##' : '###'} ${o.title}`] : []), ...(artifactEvidenceLabel(o) ? [artifactEvidenceLabel(o)] : []), artifactObjectText(o), ...(safetyLabel(o) ? [safetyLabel(o)] : []), o.sourceIds.length ? `Sources: ${supportingNames(o, revision)}${o.manual ? ' (evidence retained with manual object; see portable JSON for the exact snapshot)' : ''}` : ''])].join('\n\n');
 }
 export async function exportArtifact(format, meta, revision, baselines = [], revisions = [revision]) {
   if (!revision) throw new Error('Accept a proposal before exporting.');
@@ -52,7 +52,7 @@ export async function exportArtifact(format, meta, revision, baselines = [], rev
   if (tracking && format === 'csv') blob = new Blob([hazardTrackingCSV(revision.objects)], { type: 'text/csv;charset=utf-8' });
   if (tracking && format === 'docx') blob = await hazardTrackingWord(meta, revision);
   if (tracking && format === 'pdf') blob = await hazardTrackingPDF(meta, revision);
-  if (format === 'json') blob = new Blob([JSON.stringify({ ...portableArtifact(meta, revision, baselines, revisions), presentations: await listArchitecturePresentations(meta.id) }, null, 2)], { type: 'application/json' });
+  if (format === 'json') blob = artifactJsonBlob({ ...portableArtifact(meta, revision, baselines, revisions), presentations: await listArchitecturePresentations(meta.id) });
   if (format === 'md') {
     const images = {};
     if (meta.templateId === 'architecture') for (const diagram of revision.sources.entries.filter(e => e.sourceType === 'architecture-diagram').flatMap(architecturePages)) {
@@ -70,12 +70,11 @@ export async function exportArtifact(format, meta, revision, baselines = [], rev
     }
     for (const o of documentObjects(meta, revision)) {
       if (o.title) paragraphs.push(new Paragraph({ text: o.title, heading: o.kind === 'section' ? HeadingLevel.HEADING_1 : HeadingLevel.HEADING_2 }));
+      if (artifactEvidenceLabel(o)) paragraphs.push(new Paragraph(artifactEvidenceLabel(o)));
       artifactObjectText(o).split('\n').forEach(text => paragraphs.push(new Paragraph(text)));
       if (safetyLabel(o)) paragraphs.push(new Paragraph(safetyLabel(o)));
       if (o.sourceIds.length) paragraphs.push(new Paragraph({ children: [new TextRun({ text: `Sources: ${supportingNames(o, revision)}${o.manual ? ' — evidence retained with manual object' : ''}`, italics: true, size: 18 })] }));
     }
-    paragraphs.push(new Paragraph({ text: 'Source register', heading: HeadingLevel.HEADING_1 }));
-    revision.sources.entries.forEach(e => paragraphs.push(new Paragraph(`${e.title || 'Untitled source'}${sourceDescription(e) ? ` — ${sourceDescription(e)}` : ''}`)));
     blob = await Packer.toBlob(new Document({ sections: [{ children: paragraphs }] }));
   }
   if (!tracking && format === 'pdf') {
@@ -94,8 +93,13 @@ export async function exportArtifact(format, meta, revision, baselines = [], rev
       const image = await architectureImage(await diagramWithPresentation(meta.id, diagram)), scale = Math.min(170 / image.width, 210 / image.height);
       pdf.addPage(); y = 24; line(diagram.title, 14); pdf.addImage(image.data, 'PNG', 20, y, image.width * scale, image.height * scale); pdf.addPage(); y = 24;
     }
-    documentObjects(meta, revision).forEach(o => { if (o.title) line(o.title, o.kind === 'section' ? 16 : 12); if (o.text || o.evidenceIssue || o.hazardTrackingRow) line(artifactObjectText(o)); if (safetyLabel(o)) line(safetyLabel(o), 8); if (o.sourceIds.length) line(`Sources: ${supportingNames(o, revision)}${o.manual ? ' — evidence retained with manual object' : ''}`, 8); });
-    line('Source register', 16); revision.sources.entries.forEach(e => line(`${e.title || 'Untitled source'}${sourceDescription(e) ? ` — ${sourceDescription(e)}` : ''}`, 8));
+    for (const o of documentObjects(meta, revision)) {
+      if (o.title) line(o.title, o.kind === 'section' ? 16 : 12);
+      if (artifactEvidenceLabel(o)) line(artifactEvidenceLabel(o), 8);
+      if (o.text || o.evidenceIssue || o.hazardTrackingRow) line(artifactObjectText(o));
+      if (safetyLabel(o)) line(safetyLabel(o), 8);
+      if (o.sourceIds.length) line(`Sources: ${supportingNames(o, revision)}${o.manual ? ' — evidence retained with manual object' : ''}`, 8);
+    }
     for (let i = 1; i <= pdf.getNumberOfPages(); i++) { pdf.setPage(i); pdf.setFontSize(8); pdf.text(`${i} / ${pdf.getNumberOfPages()}`, 180, 290); }
     blob = pdf.output('blob');
   }

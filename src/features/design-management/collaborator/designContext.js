@@ -1,3 +1,4 @@
+import { readStoredArtifact } from '../artifacts/artifactRecordStorage';
 import { readArtifactStorage } from '../artifacts/artifactRepository';
 import { loadFolders, loadRequirements } from '../../requirements/actions/requirementsState';
 import { listSysMLV2Models, loadSysMLV2Model } from '../SysMLV2Modeler/sysmlV2Store';
@@ -80,8 +81,8 @@ export async function readDesignTarget(target) {
     const tx = db.transaction(['metadata', 'jobs', 'revisions']);
     const meta = await tx.objectStore('metadata').get(target.id);
     if (!meta || meta.deleted || !meta.templateId) throw Error('The design document no longer exists.');
-    const job = await tx.objectStore('jobs').get(target.id);
-    const revision = meta.revision ? await tx.objectStore('revisions').get(`${meta.id}:${meta.revision}`) : null;
+    const job = await readStoredArtifact(tx.objectStore('jobs'), target.id);
+    const revision = meta.revision ? await readStoredArtifact(tx.objectStore('revisions'), `${meta.id}:${meta.revision}`) : null;
     const program = meta.programId ? await tx.objectStore('metadata').get(meta.programId) : null;
     await tx.done;
     if (target.draft && !job) throw Error('This saved draft is no longer available.');

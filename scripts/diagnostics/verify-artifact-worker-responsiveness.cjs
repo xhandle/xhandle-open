@@ -41,7 +41,11 @@ app.whenReady().then(async () => {
       const started = performance.now();
       try {
         const value = await new Promise((resolve, reject) => {
-          thread.onmessage = ({ data }) => data.error ? reject(new Error(data.error.message)) : resolve(data.result);
+          thread.onmessage = ({ data }) => {
+            if (data.progress) return;
+            if (data.error) reject(new Error(data.error.message));
+            else resolve(data.result);
+          };
           thread.onerror = event => reject(new Error(event.message));
           thread.postMessage({ operation, payload });
         });

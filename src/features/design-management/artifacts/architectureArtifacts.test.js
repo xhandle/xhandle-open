@@ -160,9 +160,14 @@ test('code-based architecture reads published project/repository storage, exclud
   const codeRows = [{ ...rows[0], traceId: 'code:call', fromNodeId: 'symbol:sense', toNodeId: 'symbol:brake', fromFile: 'sense.cpp', lineage: { scope: 'cba:p:repo' } }, { ...rows[1], lineage: { status: 'historical' } }];
   await writeCbaRowsToIndexedDB('cba:p:repo', codeRows);
   const snapshot = await captureLiveSources(codeConfig);
+  expect(snapshot.hash).toMatch(/^evidence-v3:/);
   expect(snapshot.entries[0].snapshot.edges.map(edge => edge.id)).toEqual(['code:call']);
   expect(snapshot.entries.find(source => source.elementId === 'symbol:sense').element.files).toEqual(['sense.cpp']);
   expect(snapshot.entries[0].ownerProjects).toEqual([{ id: 'p', workspaceType: 'code-architecture' }]);
+  const legacy = await captureLiveSources(codeConfig, localStorage, { expectedHash: 'legacy-saved-hash' });
+  expect(legacy.hash).not.toMatch(/^evidence-v3:/);
+  expect(legacy.entries[0].snapshot).toEqual(snapshot.entries[0].snapshot);
+  expect((await captureLiveSources(codeConfig, localStorage, { expectedHash: legacy.hash })).hash).toBe(legacy.hash);
   await writeCbaRowsToIndexedDB('cba:p:repo', [{ ...codeRows[0], lineage: { scope: 'cba:foreign:repo' } }]);
   await expect(captureLiveSources(codeConfig)).rejects.toThrow('another project');
 });
@@ -371,30 +376,62 @@ test('adding a code architecture preserves the selected CSCI and existing projec
   expect(running.members[0].id).toBe(artifactId);
 });
 
-test('CSCI summaries checkpoint individually and resume without repeating completed summaries', async () => {
+test('CSCI summary batches checkpoint validated items and resume without repeating them', async () => {
   await writeCbaRowsToIndexedDB('cba:p:repo', allocatedRows);
   const scoped = { ...codeConfigFor('csci'), architectureSources: [{ ...codeSelection('csci'), csciKeys: [JSON.stringify(['Motion', 'App']), JSON.stringify(['Actuation', 'App'])] }] };
   const id = await createArtifact(scoped);
   const initial = await loadArtifact(id);
   const originalHash = initial.job.sources.hash;
   const controller = new AbortController();
-  const first = jest.fn(async ({ sources }) => {
-    if (first.mock.calls.length === 2) { controller.abort(); throw new DOMException('Paused', 'AbortError'); }
-    return { objects: [{ key: 'summary', kind: 'narrative', title: 'Motion software', text: 'Interprets observations and prepares commands.', sourceIds: [sources.entries[0].id] }] };
-  });
-  await generateArtifact(id, { request: first, signal: controller.signal }).catch(() => {});
+  const first = jest.fn(async ({ sources }) => ({ objects: [{ key: 'summary', kind: 'narrative', title: 'Motion software', text: 'Interprets observations and prepares commands.', sourceIds: [sources.entries[0].id] }] }));
+  await expect(generateArtifact(id, { request: first, signal: controller.signal, onProgress: (message, details) => {
+    if (details.stage === 'saving') controller.abort();
+  } })).rejects.toMatchObject({ name: 'AbortError' });
   const partial = await loadArtifact(id);
-  expect(Object.keys(partial.job.architectureSummaries)).toHaveLength(1);
-  const remaining = jest.fn(async ({ sources }) => ({ objects: [{ key: 'summary', kind: 'gap', title: 'Unknown interface meaning', text: 'The saved command does not establish its payload contract.', sourceIds: [sources.entries[0].id] }] }));
+  expect(first).toHaveBeenCalledTimes(1);
+  expect(first.mock.calls[0][0].sources.entries).toHaveLength(3);
+  const savedIds = Object.keys(partial.job.architectureSummaries);
+  expect(savedIds).toHaveLength(1);
+  const remaining = jest.fn(async ({ sources }) => ({ objects: sources.entries.toReversed().map((source, index) => ({
+    key: `summary-${index}`, kind: 'gap', title: 'Unknown interface meaning', text: 'The saved source does not establish its contract.', sourceIds: [source.id],
+  })) }));
   await generateArtifact(id, { request: remaining });
   const result = await loadArtifact(id);
-  expect(remaining).toHaveBeenCalledTimes(2);
+  expect(remaining).toHaveBeenCalledTimes(1);
+  expect(remaining.mock.calls[0][0].sources.entries.map(source => source.id)).not.toContain(savedIds[0]);
   expect(result.job.state).toBe('ready');
   expect(result.job.sources.hash).toBe(originalHash);
   const summaries = result.job.sections.s1.filter(o => o.architectureSummary);
   expect(summaries).toHaveLength(3);
   expect(summaries.some(o => o.summaryStatus === 'unresolved')).toBe(true);
   expect(summaries.every(o => o.sourceEvidence.length === 1)).toBe(true);
+});
+
+test('a malformed CSCI citation keeps the saved diagram and allows other annotations to finish', async () => {
+  await writeCbaRowsToIndexedDB('cba:p:repo', allocatedRows);
+  const scoped = { ...codeConfigFor('csci'), architectureSources: [{ ...codeSelection('csci'), csciKeys: [JSON.stringify(['Motion', 'App']), JSON.stringify(['Actuation', 'App'])] }] };
+  const id = await createArtifact(scoped);
+  const { job: initial } = await loadArtifact(id);
+  const prompts = [];
+  const fetch = global.fetch;
+  global.fetch = jest.fn(async (_url, { body }) => {
+    const prompt = JSON.parse(JSON.parse(body).messages[1].content);
+    prompts.push(prompt);
+    const objects = prompt.sources.toReversed().map(source => ({ key: source.id, kind: 'narrative', title: 'Generated summary', text: 'Recorded software responsibility.',
+      sourceIds: source.elementType === 'edge' ? [{ id: source.id }] : [source.id] }));
+    return { ok: true, text: async () => JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ objects }) } }] }) };
+  });
+  try { await generateArtifact(id); } finally { global.fetch = fetch; }
+  const { job } = await loadArtifact(id);
+  const edge = initial.sources.entries.find(source => source.elementType === 'edge' && job.architectureSummaries[source.id] === null);
+  expect(prompts.map(prompt => prompt.sources.length)).toEqual([3, 1, 1]);
+  expect(prompts[0].sources.map(source => source.id)).toEqual(['S1', 'S2', 'S3']);
+  expect(prompts.slice(1).every(prompt => prompt.sources[0].elementType === 'edge')).toBe(true);
+  expect(prompts[2].formatCorrection).toContain('sourceIds must be an array');
+  expect(job.state).toBe('ready');
+  expect(job.sources).toEqual(initial.sources);
+  expect(job.sections.s1.find(object => object.sourceIds.includes(edge.id))).toMatchObject({ title: edge.title, text: edge.text, sourceEvidence: [edge] });
+  expect(job.sections.s1.filter(object => object.architectureSummary)).toHaveLength(2);
 });
 
 test('updating narrative sources retains code snapshots above the old evidence limit', async () => {

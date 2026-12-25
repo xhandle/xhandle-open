@@ -14,6 +14,7 @@ import { saveFolders } from '../../requirements/actions/requirementsState';
 import { CREATABLE_ARTIFACT_TEMPLATES as ARTIFACT_TEMPLATES, getTemplate, newId } from './artifactModel';
 import { availableProjects, ownerKey, readArray } from './artifactSources';
 import { createEngineeringProject } from './engineeringProjectRepository';
+import { startEngineeringProjectGeneration } from './engineeringProjectGeneration';
 import { requirementDerivationMode, requirementPrerequisites, upstreamRequirementTemplate } from './requirementDerivation';
 
 const makeDocument = template => ({ key: newId(), templateId: template.id, title: template.name, subsystem: '', endpointA: '', endpointB: '' });
@@ -92,8 +93,12 @@ export default function EngineeringProjectDialog({ activeFolderId, onClose, onCr
     setBusy(true); setError('');
     try {
       const id = await save.run({ title: 'Saving engineering project', name }, onProgress =>
-        createEngineeringProject({ name, system: systemName, folderId, owners, architectureSources, artifacts, traceabilityProfile }, { onProgress }));
-      if (id) { onCreated(id); onClose(); }
+        createEngineeringProject({ name, system: systemName, folderId, owners, architectureSources, artifacts, traceabilityProfile }, { onProgress, deferSourceCapture: true }));
+      if (id) {
+        startEngineeringProjectGeneration(id, name.trim());
+        onCreated(id);
+        onClose();
+      }
     }
     catch (error) { setError(error.message); } finally { setBusy(false); }
   };
@@ -152,7 +157,7 @@ export default function EngineeringProjectDialog({ activeFolderId, onClose, onCr
       <div className="setup-review-summary"><div><small>PROJECT</small><strong>{name || 'Not named yet'}</strong>{system.trim() && systemName !== name.trim() && <span>System: {systemName}</span>}</div><div><small>DESTINATION</small><strong>{folderDestinations(catalog.folders, libraryProjects).find(folder => folder.id === folderId)?.path || 'Choose a folder'}</strong></div></div>
       <h4>{documentCount} documents selected</h4><div className="selection-table-wrap"><table className="selection-table" aria-label="Documents to create"><thead><tr><th scope="col">Document</th><th scope="col">Scope</th></tr></thead><tbody>{plannedDocuments.map((item,index) => <tr key={item.key || index}><td>{item.title || getTemplate(item.templateId).name}</td><td>{item.csciScope ? JSON.parse(item.csciScope.csciKeys[0]).join(' / ') : getTemplate(item.templateId).name}</td></tr>)}</tbody></table></div>
       {documentCount > 24 && <p role="alert" className="artifact-error">Select fewer CSCIs or documents. A project supports up to 24 artifacts.</p>}
-      <p className="setup-review-note">Creation saves the project setup. Document generation starts when you choose to run it.</p>
+      <p className="setup-review-note">Creating the project starts document generation. Follow its progress in Activities.</p>
     </section>
   </DesignDialogForm></div>;
 }

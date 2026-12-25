@@ -1,3 +1,4 @@
+import { ARCHITECTURE_VALIDATION_INDEX_SUFFIX } from '../features/code-architecture-assurance/codeArchitectureStorage';
 import {streamLocalBackup} from './streamLocalBackup';
 import { ARTIFACT_DB, ARTIFACT_STORES, openArtifactDatabase } from '../features/design-management/artifacts/artifactRepository';
 import { openDB } from "idb";
@@ -72,6 +73,7 @@ const KNOWN_DB_CONFIGS = [
   {
     name: "xhandle",
     version: 4,
+    includeRecord: (store, key) => store !== "copilot_baseline" || !String(key).endsWith(ARCHITECTURE_VALIDATION_INDEX_SUFFIX),
     stores: {
       code_index: { keyPath: "key" },
       copilot_baseline: { keyPath: "key" },
@@ -393,6 +395,7 @@ async function restoreKnownDb(config, snapshotDb) {
     await store.clear();
     const storeSnapshot = snapshotDb.stores[storeName];
     for (const record of storeSnapshot.records || []) {
+      if (config.includeRecord?.(storeName, record.value?.key ?? record.key) === false) continue;
       if (store.keyPath != null) {
         await store.put(record.value);
       } else {

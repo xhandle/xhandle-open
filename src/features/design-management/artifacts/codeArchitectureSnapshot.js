@@ -1,11 +1,18 @@
 import { openCbaIndexedDB } from '../../code-architecture-assurance/codeArchitectureStorage';
 import { functionalDiagramStorageKey } from '../../../components/functionalDiagramIdentity';
 
-export async function captureCodePresentation(source, repo, rows, storage) {
+export function codePresentationKey(source, repo, rows) {
   const scope = JSON.stringify([source.projectId, repo.sourceType || '', repo.sourceId || repo.repoId || source.repoId, repo.branch || 'main']);
   // FunctionalDecompositionTable currently uses its default repo/branch props
   // for the CSU canvas; Functional has a repository-scoped layout identity.
-  const key = source.abstraction === 'functional' ? functionalDiagramStorageKey(scope, rows) : 'diagram:github:repo:main';
+  return source.abstraction === 'functional' ? functionalDiagramStorageKey(scope, rows) : 'diagram:github:repo:main';
+}
+
+export function captureCodePresentation(source, repo, rows, storage) {
+  return readCodePresentation(source, codePresentationKey(source, repo, rows), storage);
+}
+
+export async function readCodePresentation(source, key, storage) {
   const positionKey = source.abstraction === 'functional' ? `${key}:function-spacing-v3` : key;
   const db = await openCbaIndexedDB();
   let positions = [];

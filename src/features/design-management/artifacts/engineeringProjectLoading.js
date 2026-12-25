@@ -1,3 +1,4 @@
+import { readStoredArtifact } from './artifactRecordStorage';
 import { openArtifactDatabase } from './artifactRepository';
 import { artifactJobSummary } from './artifactJobSummary';
 import { engineeringProjectTrace, ENGINEERING_PROJECT_TYPE } from './engineeringProjectModel';
@@ -18,7 +19,7 @@ export async function readProjectOverview(id, onProgress) {
       let meta = await store.get(member.id);
       if (!meta || meta.deleted) throw new Error('A project document is missing. Reload the project.');
       if (meta.draftSummary === undefined) {
-        meta = { ...meta, draftSummary: artifactJobSummary(await tx.objectStore('jobs').get(member.id)) };
+        meta = { ...meta, draftSummary: artifactJobSummary(await readStoredArtifact(tx.objectStore('jobs'), member.id, ['sections', 'sectionParts'])) };
         await store.put(meta);
       }
       records.push({ meta });
@@ -43,8 +44,8 @@ export async function readProjectTrace(id, onProgress, sourceNodeId, draft) {
     for (const member of program.members) {
       const meta = await tx.objectStore('metadata').get(member.id);
       if (!meta || meta.deleted) throw new Error('A project document is missing. Reload the project.');
-      const revision = meta.revision ? await tx.objectStore('revisions').get(`${meta.id}:${meta.revision}`) : null;
-      const job = includeDraft ? await tx.objectStore('jobs').get(member.id) : null;
+      const revision = meta.revision ? await readStoredArtifact(tx.objectStore('revisions'), `${meta.id}:${meta.revision}`, ['objects'], { citedOnly: true }) : null;
+      const job = includeDraft ? await readStoredArtifact(tx.objectStore('jobs'), member.id, ['sections'], { citedOnly: true }) : null;
       records.push({ meta, revision, job });
       report(onProgress, Math.floor(records.length / program.members.length * 80), `Read ${records.length} of ${program.members.length} documents`);
     }
@@ -54,8 +55,21 @@ export async function readProjectTrace(id, onProgress, sourceNodeId, draft) {
     if (sourceNodeId) {
       const source = graph.nodes.find(node => node.id === sourceNodeId)?.evidence;
       if (!source) throw new Error('This source changed. Reopen traceability to review the current source.');
-      const entries = records.flatMap(record => (record.job?.state === 'ready' ? record.job.sources : record.revision?.sources)?.entries || [])
-        .filter(entry => (entry.id === source.diagramId || entry.diagramId === source.diagramId) && entry.diagramHash === source.diagramHash);
+      const entries = [];
+      if (source.diagramId) {
+        const sources = db.transaction(['jobs', 'revisions']);
+        for (const record of records) {
+          const draft = record.job?.state === 'ready';
+          const rows = draft ? Object.values(record.job.sections).flat() : record.revision?.objects || [];
+          if (!rows.some(row => row.sourceEvidence?.some(entry => [entry, ...(entry.architectureEvidence || [])].some(evidence => evidence.diagramId === source.diagramId && evidence.diagramHash === source.diagramHash)))) continue;
+          const saved = await readStoredArtifact(sources.objectStore(draft ? 'jobs' : 'revisions'),
+            draft ? record.meta.id : record.revision.id, ['sources']);
+          entries.push(...(saved?.sources?.entries || []).filter(entry =>
+            (entry.id === source.diagramId || entry.diagramId === source.diagramId) && entry.diagramHash === source.diagramHash));
+          if (entries.some(entry => entry.snapshot)) break;
+        }
+        await sources.done;
+      }
       report(onProgress, 100, 'Source ready');
       return { source, manifest: { entries } };
     }
