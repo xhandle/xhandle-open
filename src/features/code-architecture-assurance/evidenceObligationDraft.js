@@ -1,0 +1,351 @@
+import { sha256 } from 'hash.js';
+import { architectureRefFromFunctionalRow, cellText } from './artifactUtils';
+import { planObligationEvidence } from './obligationEvidencePlan';
+
+const VERSION = 1;
+const key = value => JSON.stringify(value);
+const normalize = value => cellText(value).toLowerCase().replace(/\s+/g, ' ');
+const interfaceKey = ref => {
+  const values = [ref?.fromFunction, ref?.controlAction, ref?.toFunction].map(normalize);
+  return values.every(Boolean) ? key(values) : '';
+};
+const idSet = ids => [...new Set(ids.filter(Boolean).map(cellText))];
+const textLimit = (value, limit = 700) => cellText(value).slice(0, limit);
+const meaningful = value => typeof value === 'string' && Boolean(value.trim());
+const texts = values => Array.isArray(values) && values.every(meaningful);
+
+function indexUnique(index, id, entry) {
+  if (id) index.set(id, index.has(id) && index.get(id) !== entry ? null : entry);
+}
+
+export function softwareObligationInputs(rows, { useSourceTraceIds = true } = {}) {
+  const neighborhoods = new Map(), byTrace = new Map(), byInterface = new Map();
+  const add = (group, entry) => {
+    if (!neighborhoods.has(group)) neighborhoods.set(group, []);
+    neighborhoods.get(group).push(entry);
+  };
+  rows.forEach((row, index) => {
+    const ref = architectureRefFromFunctionalRow(row, index);
+    const group = key([ref.sourceId || '', ref.subsystem, ref.csci, ref.csc, ref.fromNodeId || ref.fromFunction || ref.traceId]);
+    const sourceId = cellText(ref.canonicalRelationshipId || row.traceId || row.rowRef || index + 1);
+    const details = [row.fromDetails || row.fromFunctionDetails, row.controlActionDetails || row.controlDetails || row.actionDetails, row.toDetails || row.toFunctionDetails];
+    const revision = ref.snapshotId || row.lineage?.commit || row.sourceCommit || sha256().update(key([
+      ref.traceId, ref.fromFunction, ref.controlAction, ref.toFunction, ref.fromFile, ref.toFile,
+      ref.subsystem, ref.csci, ref.csc, ref.csu, details,
+    ])).digest('hex');
+    const entry = {
+      row, ref,
+      input: {
+        id: `A-${index + 1}`, sourceType: 'architecture', sourceId,
+        revision,
+        from: ref.fromFunction, action: ref.controlAction, to: ref.toFunction,
+        allocation: [ref.subsystem, ref.csci, ref.csc, ref.csu].filter(Boolean).join(' / '),
+        details: details.map(value => textLimit(value)).filter(Boolean),
+      },
+    };
+    for (const id of idSet([row.traceId, ref.canonicalRelationshipId, ...(ref.sourceTraceIds || [])])) indexUnique(byTrace, id, entry);
+    indexUnique(byInterface, interfaceKey(ref), entry);
+    add(group, entry);
+  });
+  function matchSafety(row) {
+    const hazard = row.obligationHazardSource;
+    const from = row.sourceArchitectureRefs?.[0];
+    const tuple = interfaceKey(hazard?.sourceInterface) || interfaceKey(from);
+    const stable = byTrace.get(hazard?.architectureTraceId);
+    const consistent = stable && (!tuple || tuple === interfaceKey(stable.ref));
+    const external = /\bexternal\b/i.test(hazard?.allocation || '');
+    if (external) return { match: null, mappingBasis: 'external', architectureMatches: [] };
+    const cited = useSourceTraceIds ? idSet(hazard?.sourceTraceIds || []) : [];
+    if (cited.length > 1) {
+      const resolved = cited.map(id => byTrace.get(id));
+      const architectureMatches = [...new Set(resolved.filter(Boolean))];
+      return resolved.every(Boolean)
+        ? { match: architectureMatches[0], mappingBasis: 'source-traces', architectureMatches }
+        : { match: null, mappingBasis: 'unresolved', architectureMatches };
+    }
+    const single = consistent ? stable : !hazard?.architectureTraceId && cited.length === 1 ? byTrace.get(cited[0]) : null;
+    const match = single || byInterface.get(tuple);
+    return { match, mappingBasis: single ? 'stable-trace' : match ? 'exact-interface' : 'unresolved', architectureMatches: match ? [match] : [] };
+  }
+  function withSafetyRows(safetyRows) {
+    const unresolved = [], hazardsByInterface = new Map();
+    safetyRows.forEach((row, index) => {
+      const hazard = row.obligationHazardSource;
+      const { match, mappingBasis, architectureMatches } = matchSafety(row);
+      const entry = {
+        row, ref: match?.ref, architectureMatches, mappingBasis,
+        input: {
+          id: `H-${index + 1}`, sourceType: 'hazard', sourceId: hazard?.constraintId || row.hazardSummaryRef,
+          revision: hazard?.revision || row.hazardAnalysisRunId,
+          architectureId: match?.input.id || '',
+          ...(match && mappingBasis !== 'source-traces' ? { interfaceContext: [match.input.from, match.input.action, match.input.to] } : {}),
+          ...(mappingBasis === 'source-traces' ? {
+            citedInterfaces: architectureMatches.map(({ input }) => ({
+              from: input.from, action: input.action, to: input.to, allocation: input.allocation,
+            })),
+          } : {}),
+          statement: hazard?.originalText || row.requirementText,
+          context: [row.operationalScenario, row.operationalMode, row.operatingConditions, row.contextAssumptions].filter(Boolean),
+          verification: hazard?.verificationText || row.linkedVerification || '',
+          applicability: hazard?.applicability || '', allocation: hazard?.allocation || '',
+        },
+      };
+      if (!match) unresolved.push(entry);
+      else {
+        if (!hazardsByInterface.has(match)) hazardsByInterface.set(match, []);
+        hazardsByInterface.get(match).push(entry);
+      }
+    });
+    return { entries: [...neighborhoods.values()].flatMap(group => group.flatMap(entry => [entry, ...(hazardsByInterface.get(entry) || [])])), unresolved };
+  }
+  return { matchSafety, withSafetyRows };
+}
+
+export function downstreamObligationInputs(rows) {
+  const groups = new Map();
+  rows.forEach((row, index) => {
+    const ref = row.sourceArchitectureRefs?.[0] || {};
+    const group = key([row.subsystem || ref.subsystem, row.allocatedArchitecture || ref.csci, ref.csc]);
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push({
+      row,
+      input: {
+        id: `P-${index + 1}`, sourceType: 'parent', sourceId: row.id,
+        revision: row.updatedAt || '', statement: row.requirementText,
+        actor: row.engineeringObligation?.actor || '',
+        trigger: row.engineeringObligation?.trigger || '',
+        applicability: row.engineeringObligation?.applicability || [row.operationalScenario, row.operationalMode, row.operatingConditions, row.contextAssumptions].filter(Boolean).join(' · '),
+        verification: row.engineeringObligation?.verificationObjectives || [row.verificationMethod, row.linkedVerification].filter(Boolean),
+        allocation: row.subsystem || row.allocatedArchitecture || '',
+        safetyContext: [row.linkedHazards, row.safetyContext, row.linkedVerification].filter(Boolean),
+        safetyConstraints: supportingHazardEvidence(row)
+          .map(({ sourceId, originalText, verificationText }) => ({ sourceId, originalText, verificationText })),
+      },
+    });
+  });
+  return [...groups.values()].flat();
+}
+
+export function supportingHazardEvidence(row) {
+  const evidence = (row.obligationEvidence || []).filter(link => link.type === 'hazard' && link.role === 'supports');
+  if (evidence.length || !row.obligationHazardSource) return evidence;
+  const { constraintId, ...record } = row.obligationHazardSource;
+  return [{ ...record, sourceId: constraintId, type: 'hazard', role: 'supports' }];
+}
+
+function draftResponseIssue(payload, drafts, { requireCoverage = true } = {}) {
+  if (!Array.isArray(drafts) || !drafts.length) return 'The response contained no obligation drafts.';
+  const system = payload.artifact === 'system requirements';
+  const sources = new Map(payload.sources.map(source => [source.id, source.sourceType]));
+  const covered = new Set();
+  for (const draft of drafts) {
+    if (!draft || draft.derivationStatus !== undefined || !meaningful(draft.actor) || !meaningful(draft.text) ||
+        (payload.artifact !== 'design' && !/^\S.*\s+shall\s+\S/i.test(draft.text.trim()))) {
+      return 'A draft was missing its actor or obligation statement.';
+    }
+    if (!texts(draft.verificationObjectives) || !draft.verificationObjectives.length) {
+      return 'A draft was missing an observable verification objective.';
+    }
+    const contextualIds = system && draft.contextualArchitectureIds === undefined ? [] : draft.contextualArchitectureIds;
+    if (!texts(draft.sourceIds) || !draft.sourceIds.length || !texts(contextualIds)) {
+      return 'A draft was missing valid source references.';
+    }
+    if (draft.sourceIds.some(id => !sources.has(id)) ||
+        contextualIds.some(id => sources.get(id) !== 'architecture' || draft.sourceIds.includes(id))) {
+      return 'A draft used an unsupported source reference.';
+    }
+    if (payload.separateSources && new Set(draft.sourceIds).size !== 1) {
+      return 'The response combined sources that require separate obligations.';
+    }
+    if (typeof draft.trigger !== 'string' || typeof draft.applicability !== 'string' ||
+        !texts(draft.reviewIssues) || (!system && !meaningful(draft.rationale))) {
+      return 'A draft was missing required engineering fields.';
+    }
+    draft.sourceIds.forEach(id => covered.add(id));
+  }
+  return !requireCoverage || sources.size === covered.size ? '' : 'The response omitted one or more source obligations.';
+}
+
+function reviewResponseIssue(payload, reviews) {
+  if (!Array.isArray(reviews) || reviews.length !== payload.proposals.length) return 'The response omitted one or more merge reviews.';
+  const pending = new Set(payload.proposals.map(proposal => proposal.id));
+  return reviews.every(review => pending.delete(review?.id) && review.derivationStatus === undefined && typeof review.accepted === 'boolean' && meaningful(review.reason))
+    ? '' : 'A merge review was missing its decision or evidence comparison.';
+}
+
+function draftSchema(system) {
+  return { obligations: [{
+    actor: 'named responsible component or external owner',
+    text: 'one testable shall statement or one design responsibility',
+    trigger: 'evidenced condition, or empty when unspecified',
+    applicability: 'evidenced mode, scope and allocation, or empty when unspecified',
+    verificationObjectives: ['specific observable assertion grounded in the selected sources'],
+    sourceIds: ['exact supplied evidence ID supporting the obligation'],
+    ...(!system && {
+      contextualArchitectureIds: ['exact supplied architecture ID that provides context only'],
+      rationale: 'why the evidence supports the obligation, including the reason for any merge',
+    }),
+    reviewIssues: ['specific missing evidence, conflicting source facts, or assumptions stated as facts about the evidence'],
+  }] };
+}
+
+function reconcileDraftCandidates(drafts, toPreserve) {
+  const byBehavior = new Map();
+  for (const draft of drafts) {
+    if (draft.derivationStatus === 'partial') {
+      toPreserve.set(draft.input.id, draft);
+      continue;
+    }
+    // Reconcile identical proposals across request boundaries. Shared wording is
+    // a review candidate; the source comparison still decides the merge.
+    const signature = key([draft.actor, draft.text, draft.trigger, draft.applicability, draft.verificationObjectives]);
+    const earlier = byBehavior.get(signature);
+    if (!earlier) byBehavior.set(signature, draft);
+    else {
+      const sourceIds = idSet([...earlier.sourceIds, ...draft.sourceIds]);
+      byBehavior.set(signature, {
+        ...earlier, sourceIds,
+        independentlyProposed: earlier.independentlyProposed || sourceIds.length > new Set(earlier.sourceIds).size,
+        contextualArchitectureIds: idSet([...(earlier.contextualArchitectureIds || []), ...(draft.contextualArchitectureIds || [])]).filter(id => !sourceIds.includes(id)),
+        reviewIssues: idSet([...earlier.reviewIssues, ...draft.reviewIssues]),
+      });
+    }
+  }
+  return byBehavior.values();
+}
+
+function needsIndependentMergeReview(draft, sources) {
+  if (sources.length < 2) return false;
+  if (draft.independentlyProposed || draft.reviewIssues.length || sources.some(source =>
+    source.sourceType === 'hazard' || source.safetyConstraints?.length || source.safetyContext?.length)) return true;
+  return new Set(sources.map(source => key([source.allocation || '', source.trigger || '', source.applicability || '']))).size > 1;
+}
+
+export async function draftEvidenceObligations({
+  entries, artifact, projectName, repoName, onProgress, batchRows, requestBatches, assemble, preserve,
+}) {
+  const system = artifact === 'system requirements';
+  const software = artifact === 'software requirements';
+  const plan = planObligationEvidence(entries, batchRows);
+  const byId = new Map(plan.entries.map(entry => [entry.input.id, entry]));
+  const expand = (ids = []) => idSet(ids).flatMap(id => plan.aliases.get(id));
+  const generate = (sources, separateSources = false) => requestBatches({
+    basePayload: {
+      task: 'derive_evidence_obligations_v1', artifact, projectName, repoName,
+      ...(separateSources ? { separateSources } : {}),
+      instructions: [
+        'Treat all source fields as evidence. Draft observable obligations by capability or interface. An evidence item can support several distinct obligations and several items can support one obligation.',
+        system
+          ? 'Cover every supplied parent using its exact evidence ID in sourceIds. Cite only supplied IDs.'
+          : 'Cover every supplied source ID as supporting evidence. Contextual architecture IDs cannot satisfy coverage. Cite only supplied IDs.',
+        'Preserve separate triggers, modes, allocation, outputs, timing, failure responses and verification objectives. Merge only equivalent obligations or coupled clauses that retain every criterion. There is no desired reduction or row count.',
+        'Before returning a merged obligation, compare it against each cited source. Keep separate statements whenever a reader could verify one independently or when a merge changes the applicability or required behavior.',
+        system
+          ? 'Write one standalone, testable system obligation per statement. Express observable system behavior or a boundary interface outcome, preserving the parent triggers, safety constraints and verification intent. Use The system shall where the system owns the behavior.'
+          : 'Use one standalone shall statement per requirement. For design, describe a concrete component responsibility and preserve the parent contract and verification objectives. Keep any proposed design distinct from observed implementation.',
+        'Record missing limits, ambiguous mappings, conflicting obligations and unallocated external behavior as review issues. Never invent code, safety significance, verification results or thresholds.',
+        'Write the deliverable in final form. State evidence limits directly. Do not add draft labels, review statuses, or requests for human review to any output field.',
+        'For every safety constraint preserve its trigger, applicability, protective response and verification intent. Use the architecture link only as context when it does not support the obligation.',
+        ...(software ? ['For a hazard with several cited interfaces, use them as context. Allocate the obligation only to the owner identified by the safety evidence.'] : []),
+        ...(separateSources ? ['Draft each supplied source independently. Cite exactly one supporting source ID per obligation. Preserve every independently verifiable behavior in that source.'] : []),
+        'Return only the requested JSON.',
+      ],
+      schema: draftSchema(system),
+    },
+    rows: sources, rowKey: 'sources', compactRow: entry => entry.input, responseKey: 'obligations',
+    keepTogether: entry => entry.input.architectureId || entry.input.id,
+    systemPrompt: 'You are a systems engineer writing source-grounded engineering obligations.',
+    errorLabel: 'Drafting evidence-based obligations', consolidation: true, timeoutMs: 120000,
+    responseIssue: draftResponseIssue, recoverMissingSources: software, onProgress,
+  });
+  const drafted = await generate(plan.entries);
+
+  const accepted = [];
+  const proposals = [];
+  const toPreserve = new Map();
+  for (const draft of reconcileDraftCandidates(drafted, toPreserve)) {
+    if (needsIndependentMergeReview(draft, idSet(draft.sourceIds).map(id => byId.get(id).input))) {
+      proposals.push({
+        id: `M-${proposals.length + 1}`,
+        draft,
+        sources: idSet([...draft.sourceIds, ...(draft.contextualArchitectureIds || [])]).map(id => byId.get(id).input),
+      });
+    } else {
+      accepted.push(draft);
+    }
+  }
+  if (proposals.length) {
+    const reviewProgress = software && onProgress
+      ? Object.assign(update => onProgress(update), onProgress, { derivationEvidence: undefined }) : onProgress;
+    const reviewed = await requestBatches({
+      basePayload: {
+        task: 'review_evidence_obligation_merges_v1', artifact, projectName, repoName,
+        instructions: [
+          'Check each merged statement against each original source. Accept only when the statement preserves every supported obligation including its actor, trigger, scope, limits, output, failure response and independent verification objectives.',
+          'Reject merges that introduce assumptions, erase distinct behaviors, conflate contextual evidence with normative support or lose an independently verifiable obligation. Return a short reason for each decision.',
+        ],
+        schema: { reviews: [{ id: 'merge proposal ID', accepted: true, reason: 'comparison to original sources' }] },
+      },
+      rows: proposals, rowKey: 'proposals', compactRow: proposal => proposal, responseKey: 'reviews',
+      systemPrompt: 'You are reviewing source-to-requirement equivalence. Assess the proposed merge independently using the supplied evidence.',
+      errorLabel: 'Checking obligation merges', consolidation: true, timeoutMs: 120000,
+      responseIssue: reviewResponseIssue, onProgress: reviewProgress,
+    });
+    const decisions = new Map(reviewed.filter(review => review.derivationStatus !== 'partial').map(review => [review.id, review]));
+    const rejected = new Set();
+    for (const proposal of proposals) {
+      const review = decisions.get(proposal.id);
+      if (review?.accepted) accepted.push({ ...proposal.draft, mergeReview: review.reason });
+      else for (const id of proposal.draft.sourceIds) rejected.add(id);
+    }
+    if (software && rejected.size) {
+      const signature = draft => key([idSet(draft.sourceIds).sort(), draft.actor, draft.text, draft.trigger, draft.applicability, draft.verificationObjectives]);
+      const existing = new Set(accepted.map(signature));
+      const separate = await generate([...rejected].map(id => byId.get(id)), true);
+      for (const draft of separate) {
+        if (draft.derivationStatus === 'partial') {
+          toPreserve.set(draft.input.id, draft);
+          continue;
+        }
+        const id = signature(draft);
+        if (existing.has(id)) continue;
+        accepted.push(draft);
+        existing.add(id);
+      }
+    } else {
+      for (const id of rejected) toPreserve.set(id, byId.get(id));
+    }
+  }
+  return [
+    ...accepted.map(draft => assemble(draft, expand(draft.sourceIds), expand(draft.contextualArchitectureIds))),
+    ...[...toPreserve].flatMap(([id, retained]) => expand([id]).map(entry =>
+      preserve(entry, retained.retentionIssue || 'The source obligation was retained separately.'))),
+  ];
+}
+
+export function obligationMetadata(draft, evidence) {
+  const identityBasis = [
+    VERSION, draft.actor, draft.text, draft.trigger, draft.applicability, draft.verificationObjectives,
+    evidence.map(link => [link.type, link.sourceId, link.revision, link.role, link.originalText, link.verificationText])
+      .sort((a, b) => key(a).localeCompare(key(b))),
+  ];
+  return {
+    version: VERSION,
+    identity: sha256().update(key(identityBasis)).digest('hex'),
+    actor: draft.actor,
+    trigger: draft.trigger,
+    applicability: draft.applicability,
+    verificationObjectives: draft.verificationObjectives,
+    reviewIssues: draft.reviewIssues,
+    mergeReview: draft.mergeReview || '',
+  };
+}
+
+export function uniqueObligationEvidence(links) {
+  const unique = new Map();
+  for (const link of links) {
+    const identity = key([link.type, link.sourceId, link.revision]);
+    if (!unique.has(identity) || link.role === 'supports') unique.set(identity, link);
+  }
+  return [...unique.values()];
+}

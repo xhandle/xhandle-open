@@ -1,14 +1,15 @@
 import {resolveSoftwareHazardSource} from './softwareHazardSource';
-import {deriveSoftwareRequirements} from './artifactAI';
+import { DERIVE_BY_KIND } from './artifactAI';
 import {saveArtifactRowsAsync} from './artifactUtils';
 import React,{act} from 'react';
 import {createRoot} from 'react-dom/client';
 import BoundedEngineeringArtifactPanel from './BoundedEngineeringArtifactPanel';
 import {openBoundedArtifactStore} from './boundedSoftwareRequirements';
 global.IS_REACT_ACT_ENVIRONMENT=true;
-jest.mock('./artifactAI',()=>({deriveSoftwareRequirements:jest.fn()}));
+jest.mock('./artifactAI',()=>({DERIVE_BY_KIND:{'software-requirements':jest.fn()}}));
+const deriveSoftwareRequirements = DERIVE_BY_KIND['software-requirements'];
 jest.mock('./artifactUtils',()=>({...jest.requireActual('./artifactUtils'),saveArtifactRowsAsync:jest.fn(async()=>{})}));
-jest.mock('./EngineeringArtifactTable',()=>({rows})=><div>{rows.map(row=><span key={row.id}>{row.id}</span>)}</div>);
+jest.mock('./EngineeringArtifactTable',()=>({rows,toolbarControls})=><div data-testid="table">{toolbarControls}{rows.map(row=><span key={row.id}>{row.id}</span>)}</div>);
 jest.mock('./softwareHazardSource',()=>({resolveSoftwareHazardSource:jest.fn(async()=>null)}));
 jest.mock('./boundedSoftwareRequirements',()=>({openBoundedArtifactStore:jest.fn(),notifyBoundedArtifact:jest.fn()}));
 beforeEach(()=>{resolveSoftwareHazardSource.mockResolvedValue(null);saveArtifactRowsAsync.mockResolvedValue();});
@@ -20,6 +21,8 @@ test('a pending page never exposes stale requirement choices or saves to the pre
  const host=document.createElement('div');document.body.appendChild(host);const root=createRoot(host);
  try{
   await act(async()=>root.render(<BoundedEngineeringArtifactPanel saved={saved} kind="software-requirements" cbaRows={[]} repo={{id:'synthetic-repo'}}/>));
+  expect(host.querySelector('h2')).toBeNull();
+  expect(host.querySelector('[data-testid="table"] [aria-label="Search all saved requirements"]')).not.toBeNull();
   const select=()=>host.querySelector('[aria-label="Requirement to edit"]');expect([...select().options].map(option=>option.value)).toEqual(['','SWR-1']);
   await act(async()=>[...host.querySelectorAll('button')].find(button=>button.textContent==='Next requirements page').click());
   expect([...select().options].map(option=>option.value)).toEqual(['']);expect(host.textContent).not.toContain('SWR-1');expect(store.editCells).not.toHaveBeenCalled();
@@ -39,7 +42,8 @@ test('switching to an ordinary HARA source uses the existing software derivation
  try{
   await act(async()=>root.render(<BoundedEngineeringArtifactPanel saved={saved} kind="software-requirements" cbaRows={[]} repo={{id:'synthetic-repo'}}/>));
   await act(async()=>[...host.querySelectorAll('button')].find(button=>button.textContent==='Derive current requirements').click());
-  expect(deriveSoftwareRequirements).toHaveBeenCalledWith(expect.objectContaining({hazardAnalysis:hazard}));
+  expect(deriveSoftwareRequirements).toHaveBeenCalledWith(expect.objectContaining({hazardAnalysis:hazard,
+   onProgress:expect.objectContaining({requestCheckpoint:expect.any(Function)})}));
   expect(saveArtifactRowsAsync).toHaveBeenCalledWith('software-requirements','synthetic-project','synthetic-repo',ordinary);
  }finally{act(()=>root.unmount());host.remove();}
 });

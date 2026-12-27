@@ -1,10 +1,15 @@
 import { getClaudeWorkflowDispatcher } from '../code-architecture-context/claudeWorkflowDispatch';
 import { settingsFromAuth } from '../code-architecture-context/codeAnalysisRun';
 import { mapAnalysisWork, checkWorkAbort } from '../code-architecture-context/functionalWorkScheduler';
+import { waitForAnalysisRetry } from '../code-architecture-context/functionalAnalysisResponse';
+import { evidencePromptBytes, evidenceRequestInputBudget, evidenceRowsForOutput, evidenceSplitPoint } from '../code-architecture-context/evidenceRequestBudget';
+import { runScenarioPool } from '../code-architecture-hazard-analysis/scenarioStpaPool';
 import { hasCompleteRequirementCoverage } from '../code-architecture-transfer/requirementCoverage';
+import { draftEvidenceObligations, softwareObligationInputs, downstreamObligationInputs, obligationMetadata, supportingHazardEvidence, uniqueObligationEvidence } from './evidenceObligationDraft';
 import { softwareRequirementSource } from './softwareRequirementSource';
 import { backendURL, buildAIAuthOpts } from "../../components/backendConfig";
 import { ORGANIZATION_CONTEXT_HEADER } from '../../lib/organizationPromptPolicy';
+import { resultEvidenceText } from '../../lib/generatedResultPresentation';
 import {
   ARTIFACT_KINDS,
 } from "./artifactDefinitions";
@@ -17,6 +22,7 @@ import {
   compactList,
   createBaseArtifactRow,
   createFunctionalRowLookup,
+  dedupeArchitectureRefs,
   makeId,
   sourceFilesFromRefs,
   splitIds,
@@ -69,35 +75,11 @@ async function deriveWithEvidence(derive, args = {}) {
 }
 
 const ASSURANCE_MODEL = "gpt-4o-mini";
-const ASSURANCE_AI_COOLDOWN_MS = 120000;
 const ASSURANCE_TRANSIENT_STATUSES = new Set([408, 409, 425, 429, 500, 502, 503, 504]);
 const ASSURANCE_TRANSIENT_RETRY_DELAYS_MS = [1000, 2500, 5000];
-let assuranceAIUnavailableUntil = 0;
-let assuranceAIUnavailableReason = "";
-
-function isAssuranceAIUnavailable() {
-  return Date.now() < assuranceAIUnavailableUntil;
-}
 
 function isAssuranceTransientStatus(status) {
   return ASSURANCE_TRANSIENT_STATUSES.has(status);
-}
-
-function waitForAssuranceRetry(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function markAssuranceAIUnavailable(error) {
-  if (!isAssuranceTransientStatus(error?.status)) return;
-  assuranceAIUnavailableUntil = Date.now() + ASSURANCE_AI_COOLDOWN_MS;
-  assuranceAIUnavailableReason = error?.message || "AI service temporarily unavailable.";
-}
-
-function assuranceUnavailableError(errorLabel) {
-  const error = new Error(`${errorLabel} skipped because the AI service is temporarily unavailable. ${assuranceAIUnavailableReason}`.trim());
-  error.status = 503;
-  error.assuranceAIUnavailable = true;
-  return error;
 }
 
 function extractJson(text) {
@@ -112,35 +94,44 @@ function extractJson(text) {
 
 async function callAssuranceModel(payload, options) {
   const checkpoint = options.onProgress?.requestCheckpoint;
-  if (!checkpoint) return callAssuranceModelUncached(payload, options);
-  const headers = buildAIAuthOpts().headers || {};
-  const basis = { payload, systemPrompt: options.systemPrompt, model: ASSURANCE_MODEL,
-    provider: headers['x-ai-provider'] || '', selectedModel: headers['x-ai-model'] || '', effort: headers['x-ai-effort'] || '' };
-  return checkpoint(basis, () => callAssuranceModelUncached(payload, options), raw => {
+  const acceptsResponse = raw => {
     try {
-      const parsed = extractJson(raw);
-      const rows = parsed[options.responseKey || 'requirements'];
-      if (!hasCompleteRequirementCoverage(payload, rows, options.responseKey || 'requirements')) return false;
-      return Array.isArray(rows) && rows.length > 0 && rows.every(row =>
-        ['requirementText', 'categoryName', 'description', 'designElementName'].some(key => typeof row?.[key] === 'string' && row[key].trim()));
+      const responseKey = options.responseKey || 'requirements';
+      const rows = extractJson(raw)[responseKey];
+      if (options.responseIssue) return !options.responseIssue(payload, rows, { requireCoverage: !options.recoverMissingSources });
+      return hasCompleteRequirementCoverage(payload, rows, responseKey) && rows.every(row => hasGeneratedContent(row, responseKey));
     }
     catch { return false; }
-  });
+  };
+  const generate = async () => {
+    try {
+      const raw = await callAssuranceModelUncached(payload, options);
+      return options.splitOn && !acceptsResponse(raw) && options.splitOn(new SyntaxError()) ? SUBDIVIDED_EVIDENCE_REQUEST : raw;
+    } catch (error) {
+      if (options.splitOn?.(error)) return SUBDIVIDED_EVIDENCE_REQUEST;
+      throw error;
+    }
+  };
+  if (!checkpoint) return generate();
+  const headers = buildAIAuthOpts().headers || {};
+  const basis = { payload, systemPrompt: options.systemPrompt, model: ASSURANCE_MODEL,
+    provider: headers['x-ai-provider'] || '', selectedModel: headers['x-ai-model'] || '', effort: headers['x-ai-effort'] || '',
+    ...(options.maxTokens ? { maxTokens: options.maxTokens, evidencePartitions: 1 } : {}) };
+  return checkpoint(basis, generate, raw => (options.splitOn && isSubdivision(raw)) || acceptsResponse(raw));
 }
+
+const SUBDIVIDED_EVIDENCE_REQUEST = Object.freeze({ subdivided: true });
+const isSubdivision = response => response?.subdivided === true;
 
 async function callAssuranceModelUncached(payload, {
   systemPrompt,
   onProgress,
   errorLabel,
   retryDelays = [],
-  markTransientUnavailable = true,
-  respectUnavailable = true,
   timeoutMs = 300000,
+  maxTokens,
+  onThrottle,
 }) {
-  if (respectUnavailable && isAssuranceAIUnavailable()) {
-    throw assuranceUnavailableError(errorLabel);
-  }
-
   const requestBody = JSON.stringify({
     model: ASSURANCE_MODEL,
     xhandleModelLocked: true,
@@ -150,6 +141,7 @@ async function callAssuranceModelUncached(payload, {
       { role: "user", content: JSON.stringify(payload) },
     ],
     temperature: 0.2,
+    ...(maxTokens ? { max_tokens: maxTokens } : {}),
   });
 
   const dispatcher = getClaudeWorkflowDispatcher(settingsFromAuth(buildAIAuthOpts()).provider);
@@ -179,41 +171,51 @@ async function callAssuranceModelUncached(payload, {
           request(),
           new Promise((_, reject) => { timer = setTimeout(() => {
             controller.abort();
-            reject(new Error(`${errorLabel} request timed out. Continuing with recoverable fallback results.`));
+            reject(Object.assign(new Error(`${errorLabel} request timed out.`), { code: 'ASSURANCE_TIMEOUT' }));
           }, timeoutMs); }),
         ]) : request());
       } finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); }
       return { ...result, payload: result.data, detail: result.text };
     };
     const { response, data, text } = await (dispatcher
-      ? dispatcher({ prompt: requestBody, maxTokens: 7000, signal,
-        onStatus: message => onProgress?.({ phase: errorLabel, message }) }, perform)
+      ? dispatcher({ prompt: requestBody, maxTokens: maxTokens || 7000, signal,
+        onStatus: message => {
+          onThrottle?.(message);
+          onProgress?.({ phase: errorLabel, message });
+        } }, perform)
       : perform());
-    if (response.ok) return data.answer || data.content || data.message || data.choices?.[0]?.message?.content || "";
+    if (response.ok) {
+      if (['length', 'max_tokens', 'model_context_window_exceeded'].includes(data.choices?.[0]?.finish_reason)) {
+        throw Object.assign(new Error(`${errorLabel} reached its output limit.`), { code: 'ASSURANCE_OUTPUT_LIMIT' });
+      }
+      return data.answer || data.content || data.message || data.choices?.[0]?.message?.content || "";
+    }
 
     const error = new Error(response.status === 401 ? "No AI key is configured for Collaborator." : `${errorLabel} failed (${response.status}): ${text}`);
     error.status = response.status;
     error.responseText = text;
+    if (response.status === 429 || response.status === 503) onThrottle?.('Provider overloaded or rate limited.');
 
     const retryDelay = retryDelays[attempt];
     if (isAssuranceTransientStatus(error.status) && retryDelay != null) {
       console.warn(`⚠️ ${errorLabel} request returned ${error.status}; retrying in ${retryDelay}ms.`);
-      if (!dispatcher || (error.status !== 429 && error.status < 500)) await waitForAssuranceRetry(retryDelay);
+      if (!dispatcher || (error.status !== 429 && error.status < 500)) await waitForAnalysisRetry(retryDelay, signal);
       continue;
     }
 
-    if (markTransientUnavailable) markAssuranceAIUnavailable(error);
     throw error;
   }
 
   throw new Error(`${errorLabel} failed before a response was received.`);
 }
 
-const ASSURANCE_SINGLE_PROMPT_MAX_CHARS = 80000;
-const ASSURANCE_CHUNK_PROMPT_MAX_CHARS = 60000;
+const ASSURANCE_BATCH_MAX_BYTES = 48000;
+const ASSURANCE_BATCH_MAX_ROWS = 12;
+const ASSURANCE_SMALL_BATCH_ROWS = 5;
+export const SOFTWARE_HAZARD_EVIDENCE_BYTES = 8 * 1024 * 1024;
+const OBLIGATION_OUTPUT_TOKENS = 8000;
 const SOFTWARE_TRANSIENT_SPLIT_MIN_CHARS = 8000;
 const SOFTWARE_TRANSIENT_MAX_SPLIT_DEPTH = 2;
-const ASSURANCE_PROMPT_BATCH_SIZE = 5;
 
 function shouldSplitFailedChunk(error) {
   const message = `${error?.message || ""} ${error?.responseText || ""}`.toLowerCase();
@@ -240,8 +242,8 @@ function truncateForPrompt(value, maxChars = 120) {
 
 function compactFunctionalRowForPrompt(row = {}, index, maxChars = 120) {
   return {
-    rowRef: truncateForPrompt(row.rowRef || index + 1, 32),
-    traceId: truncateForPrompt(row.traceId, 64),
+    rowRef: cellText(row.rowRef || index + 1),
+    traceId: cellText(row.traceId),
     fromFunction: truncateForPrompt(row.from || row.fromFunction, maxChars),
     controlAction: truncateForPrompt(row.action || row.controlAction, maxChars),
     toFunction: truncateForPrompt(row.to || row.toFunction, maxChars),
@@ -257,11 +259,11 @@ function compactArtifactRowForPrompt(row = {}, index, maxChars = 120) {
   const refs = Array.isArray(row.sourceArchitectureRefs) ? row.sourceArchitectureRefs : [];
   const ref = refs[0] || {};
   return {
-    id: truncateForPrompt(row.id || index + 1, 48),
+    id: cellText(row.id || index + 1),
     text: truncateForPrompt(row.requirementText || row.description || row.designElementName, maxChars),
-    parentSwRequirement: truncateForPrompt(row.parentSwRequirement, maxChars),
-    parentSystemRequirement: truncateForPrompt(row.parentSystemRequirement, maxChars),
-    parentRequirement: truncateForPrompt(row.parentRequirement, maxChars),
+    parentSwRequirement: cellText(row.parentSwRequirement),
+    parentSystemRequirement: cellText(row.parentSystemRequirement),
+    parentRequirement: cellText(row.parentRequirement),
     derivedFromFunction: truncateForPrompt(row.derivedFromFunction, maxChars),
     derivedFromInterface: truncateForPrompt(row.derivedFromInterface, maxChars),
     subsystem: truncateForPrompt(row.subsystem, 64),
@@ -291,20 +293,20 @@ function compactArtifactRowForPrompt(row = {}, index, maxChars = 120) {
 
 function compactRequirementTextRowForPrompt(row = {}, index, maxChars = 220) {
   return {
-    id: truncateForPrompt(row.id || index + 1, 48),
+    id: cellText(row.id || index + 1),
     requirementText: truncateForPrompt(row.requirementText || row.description || row.designElementName, maxChars),
   };
 }
 
 function compactRequirementCategoryForPrompt(row = {}, index, maxChars = 160) {
   return {
-    id: truncateForPrompt(row.id || index + 1, 48),
+    id: cellText(row.id || index + 1),
     categoryName: truncateForPrompt(row.categoryName || row.name, maxChars),
     categoryDescription: truncateForPrompt(row.categoryDescription || row.description, maxChars),
     requirementIntent: truncateForPrompt(row.requirementIntent || row.text, maxChars),
-    parentSwRequirement: truncateForPrompt(row.parentSwRequirement, maxChars),
-    parentSystemRequirement: truncateForPrompt(row.parentSystemRequirement, maxChars),
-    parentRequirement: truncateForPrompt(row.parentRequirement, maxChars),
+    parentSwRequirement: cellText(row.parentSwRequirement),
+    parentSystemRequirement: cellText(row.parentSystemRequirement),
+    parentRequirement: cellText(row.parentRequirement),
     subsystem: truncateForPrompt(row.subsystem, 64),
     allocatedFunction: truncateForPrompt(row.allocatedFunction, maxChars),
     allocatedArchitecture: truncateForPrompt(row.allocatedArchitecture, maxChars),
@@ -313,165 +315,22 @@ function compactRequirementCategoryForPrompt(row = {}, index, maxChars = 160) {
   };
 }
 
-function compactRowsForPrompt(rows = [], compactRow) {
-  const rowCharBudgets = [160, 120, 80, 48, 32];
-  for (const maxChars of rowCharBudgets) {
-    const compactRows = rows.map((row, index) => compactRow(row, index, maxChars));
-    const json = JSON.stringify(compactRows);
-    if (json.length <= 240000 || maxChars === rowCharBudgets[rowCharBudgets.length - 1]) {
-      return compactRows;
-    }
-  }
-  return rows.map((row, index) => compactRow(row, index, 32));
+const promptEncoder = typeof TextEncoder === 'undefined' ? null : new TextEncoder();
+const utf8Bytes = text => promptEncoder?.encode(text).byteLength ?? 3 * text.length;
+const promptBytes = value => utf8Bytes(JSON.stringify(value));
+const requestBudgetFailure = error => error.code === 'ASSURANCE_OUTPUT_LIMIT' || error.status === 413 ||
+  (error.status === 400 && /token|context|too large|payload|reduce the length/i.test(error.message));
+
+function obligationDraftFailure(error) {
+  if (error.code === 'ASSURANCE_OUTPUT_LIMIT') return 'The provider reached its output limit.';
+  if (error.code === 'ASSURANCE_TIMEOUT') return 'The provider request timed out.';
+  if (error.code === 'ASSURANCE_RESPONSE_CONTRACT') return error.message;
+  if (requestBudgetFailure(error)) return 'The evidence exceeded the provider request limit.';
+  if (Number.isInteger(error.status)) return `The provider returned HTTP ${error.status}.`;
+  return 'The provider request failed before a usable response was received.';
 }
 
-function assurancePayloadLength(basePayload, rowKey, rows, compactRow) {
-  return JSON.stringify({
-    ...basePayload,
-    [rowKey]: compactRowsForPrompt(rows, compactRow),
-  }).length;
-}
-
-function chunkAssuranceRowsForPrompt(
-  rows = [],
-  basePayload,
-  rowKey,
-  compactRow,
-  maxChars = ASSURANCE_CHUNK_PROMPT_MAX_CHARS
-) {
-  const chunks = [];
-  let current = [];
-  let start = 0;
-
-  rows.forEach((row, index) => {
-    const candidate = [...current, row];
-    if (current.length && assurancePayloadLength(basePayload, rowKey, candidate, compactRow) > maxChars) {
-      chunks.push({ start, rows: current });
-      current = [row];
-      start = index;
-    } else {
-      current = candidate;
-    }
-  });
-
-  if (current.length) chunks.push({ start, rows: current });
-  return chunks;
-}
-
-function chunkRowsByCount(rows = [], batchSize = ASSURANCE_PROMPT_BATCH_SIZE) {
-  const chunks = [];
-  const safeBatchSize = Math.max(1, batchSize);
-  for (let start = 0; start < rows.length; start += safeBatchSize) {
-    chunks.push({ start, rows: rows.slice(start, start + safeBatchSize) });
-  }
-  return chunks;
-}
-
-async function requestAssuranceChunk({
-  basePayload,
-  rowKey,
-  chunk,
-  compactRow,
-  responseKey,
-  systemPrompt,
-  errorLabel,
-  retryTransient = false,
-  adaptiveTransientSplit = false,
-  markTransientUnavailable = true,
-  respectUnavailable = true,
-  logPromptResponse = false,
-  splitDepth = 0,
-  onProgress = null,
-}) {
-  const payload = {
-    ...basePayload,
-    rowStart: chunk.start + 1,
-    rowEnd: chunk.start + chunk.rows.length,
-    rowCount: chunk.rows.length,
-    [rowKey]: compactRowsForPrompt(chunk.rows, compactRow),
-  };
-  const payloadLength = JSON.stringify(payload).length;
-
-  // Never retain prompts or result bodies in the renderer console.
-  if (logPromptResponse) {
-    console.info(`[xHandle AI] ${errorLabel} prompt rows ${chunk.start + 1}-${chunk.start + chunk.rows.length}`, {
-      rowCount: chunk.rows.length,
-      promptChars: payloadLength,
-    });
-  }
-
-  try {
-    const raw = await callAssuranceModel(payload, {
-        responseKey,
-        onProgress,
-      systemPrompt,
-      errorLabel,
-      retryDelays: retryTransient ? ASSURANCE_TRANSIENT_RETRY_DELAYS_MS : [],
-      markTransientUnavailable,
-      respectUnavailable,
-    });
-    if (logPromptResponse) {
-      console.info(`[xHandle AI] ${errorLabel} response rows ${chunk.start + 1}-${chunk.start + chunk.rows.length}`, { responseChars: typeof raw === "string" ? raw.length : 0 });
-    }
-    const parsed = extractJson(raw);
-    const rowsForChunk = Array.isArray(parsed[responseKey]) ? parsed[responseKey] : [];
-    const complete = rowsForChunk.length === chunk.rows.length && rowsForChunk.every(row => hasGeneratedContent(row, responseKey));
-    if (!complete) recordDerivationFailure(onProgress, errorLabel, new Error('AI returned missing or empty rows.'));
-    return chunk.rows.map((_, index) => hasGeneratedContent(rowsForChunk[index], responseKey)
-      ? rowsForChunk[index] : { derivationStatus: 'local-fallback' });
-  } catch (err) {
-    if (err?.code === 'REQUIREMENT_CHECKPOINT_FAILED' || err?.name === 'AbortError' || onProgress?.signal?.aborted) throw err;
-    const splitForSize = shouldSplitFailedChunk(err);
-    const splitForTransientLoad = adaptiveTransientSplit && shouldSplitTransientChunk(err, payloadLength, splitDepth);
-    if (chunk.rows.length > 1 && (splitForSize || splitForTransientLoad)) {
-      const mid = Math.ceil(chunk.rows.length / 2);
-      const first = { start: chunk.start, rows: chunk.rows.slice(0, mid) };
-      const second = { start: chunk.start + mid, rows: chunk.rows.slice(mid) };
-      const reason = splitForSize ? "prompt was too large" : "service rejected a large chunk after retries";
-      console.warn(`⚠️ ${errorLabel} ${reason} for chunk starting at row ${chunk.start + 1} (${payloadLength} chars); retrying as ${first.rows.length} and ${second.rows.length} row sub-chunks.`, err);
-      const firstRows = await requestAssuranceChunk({
-        onProgress,
-        basePayload,
-        rowKey,
-        chunk: first,
-        compactRow,
-        responseKey,
-        systemPrompt,
-        errorLabel,
-        retryTransient,
-        adaptiveTransientSplit,
-        markTransientUnavailable,
-        respectUnavailable,
-        logPromptResponse,
-        splitDepth: splitDepth + 1,
-      });
-      const secondRows = await requestAssuranceChunk({
-        onProgress,
-        basePayload,
-        rowKey,
-        chunk: second,
-        compactRow,
-        responseKey,
-        systemPrompt,
-        errorLabel,
-        retryTransient,
-        adaptiveTransientSplit,
-        markTransientUnavailable,
-        respectUnavailable,
-        logPromptResponse,
-        splitDepth: splitDepth + 1,
-      });
-      return [...firstRows, ...secondRows];
-    }
-
-    if (adaptiveTransientSplit && markTransientUnavailable) markAssuranceAIUnavailable(err);
-    console.warn(`⚠️ ${errorLabel} failed for chunk starting at row ${chunk.start + 1}; using local fallback rows for that chunk.`, err);
-    recordDerivationFailure(onProgress, errorLabel, err);
-    return chunk.rows.map(() => ({ derivationStatus: 'local-fallback' }));
-  }
-}
-
-async function requestAssuranceRows({
+async function requestAssuranceBatches({
   basePayload,
   rowKey,
   rows,
@@ -479,156 +338,204 @@ async function requestAssuranceRows({
   responseKey = "requirements",
   systemPrompt,
   errorLabel,
-  singlePromptMaxChars = ASSURANCE_SINGLE_PROMPT_MAX_CHARS,
-  chunkPromptMaxChars = ASSURANCE_CHUNK_PROMPT_MAX_CHARS,
-  retryTransient = false,
-  adaptiveTransientSplit = false,
-  markTransientUnavailable = true,
-  respectUnavailable = true,
-  fixedBatchSize = null,
-  logPromptResponse = false,
+  consolidation = false,
+  includeRange = true,
+  timeoutMs,
   onProgress = null,
+  responseIssue,
+  recoverMissingSources = false,
+  keepTogether,
+  evidenceBudget = false,
+  systemEvidence = false,
 }) {
-  if (respectUnavailable && isAssuranceAIUnavailable()) {
-    console.warn(`⚠️ ${errorLabel} skipped; using local fallback rows while the AI service is temporarily unavailable.`);
-    recordDerivationFailure(onProgress, errorLabel, assuranceUnavailableError(errorLabel));
-    return rows.map(() => ({ derivationStatus: 'local-fallback' }));
-  }
-  const singlePromptLength = fixedBatchSize ? 0 : assurancePayloadLength(basePayload, rowKey, rows, compactRow);
-  const chunks = fixedBatchSize
-    ? chunkRowsByCount(rows, fixedBatchSize)
-    : (singlePromptLength <= singlePromptMaxChars
-      ? [{ start: 0, rows }]
-      : chunkAssuranceRowsForPrompt(rows, basePayload, rowKey, compactRow, chunkPromptMaxChars));
+  if (!rows.length) return [];
+  const settings = settingsFromAuth(buildAIAuthOpts());
+  const maxTokens = evidenceBudget ? OBLIGATION_OUTPUT_TOKENS : undefined;
+  const maxBytes = evidenceBudget ? evidenceRequestInputBudget(maxTokens, settings) : ASSURANCE_BATCH_MAX_BYTES;
+  // Reserve a quarter of the output for reasoning and longer obligations.
+  const maxRows = evidenceBudget && !systemEvidence
+    ? evidenceRowsForOutput(maxTokens * 0.75, responseKey === 'reviews' ? 90 : 200) : ASSURANCE_BATCH_MAX_ROWS;
+  const validationSplitMinimum = responseIssue ? 1 : ASSURANCE_SMALL_BATCH_ROWS;
+  const measure = evidenceBudget ? evidencePromptBytes : utf8Bytes;
+  const bytesOf = value => measure(JSON.stringify(value));
+  const targetKey = ['targetCategoryCount', 'targetRowCount'].find(key => Number.isFinite(basePayload[key]));
+  const targetPerRow = targetKey ? Math.min(1, basePayload[targetKey] / rows.length) : 0;
+  const payloadFor = ({ start, rows, indices }) => ({
+    ...basePayload,
+    ...(targetKey ? { [targetKey]: Math.max(1, Math.ceil(rows.length * targetPerRow)) } : {}),
+    ...(consolidation ? { chunkStart: start + 1, chunkSize: rows.length } : {}),
+    ...(includeRange ? { rowStart: start + 1, rowEnd: indices ? indices.at(-1) + 1 : start + rows.length, rowCount: rows.length } : {}),
+    [rowKey]: rows,
+  });
 
-  if (chunks.length > 1) {
-    const chunkDescription = fixedBatchSize ? `${fixedBatchSize}-row prompt batches` : "bulk prompt chunks";
-    console.warn(`⚠️ ${errorLabel} input is large; using ${chunks.length} ${chunkDescription} instead of one prompt.`);
+  // Project each source once and pack contiguous rows. Account for the largest
+  // possible range values and the shared instructions in every request.
+  const overhead = bytesOf(payloadFor({ start: rows.length, rows: [] })) + bytesOf(systemPrompt) + 48;
+  const chunks = [];
+  let chunk = { start: 0, rows: [] };
+  let bytes = overhead;
+  const fits = (count, size) => chunk.rows.length + count <= maxRows && bytes + size <= maxBytes;
+  function begin(index) {
+    if (chunk.rows.length) {
+      chunks.push(chunk);
+      chunk = { start: index, rows: [] };
+      bytes = overhead;
+    }
   }
+  for (let start = 0; start < rows.length;) {
+    const groupId = keepTogether?.(rows[start]);
+    let end = start + 1;
+    while (groupId && end < rows.length && end - start < maxRows && keepTogether(rows[end]) === groupId) end++;
+    const group = rows.slice(start, end).map((row, index) => {
+      const compact = compactRow(row, start + index, 160);
+      return { compact, size: bytesOf(compact) + 3 };
+    });
+    const groupBytes = group.reduce((total, row) => total + row.size, 0);
+    if (overhead + groupBytes <= maxBytes && !fits(group.length, groupBytes)) begin(start);
+    for (const [index, { compact, size }] of group.entries()) {
+      if (!fits(1, size)) begin(start + index);
+      chunk.rows.push(compact);
+      bytes += size;
+    }
+    start = end;
+  }
+  if (chunk.rows.length) chunks.push(chunk);
 
-  const generatedRows = [];
+  let rowLimit = maxRows;
   let completed = 0;
-  const adaptive = Boolean(getClaudeWorkflowDispatcher(settingsFromAuth(buildAIAuthOpts()).provider));
-  await mapAnalysisWork(chunks, async (chunk, _index, signal) => {
+  async function requestSmallerChunks({ start, rows: inputs, indices }, progress, onThrottle) {
+    let middle = evidenceSplitPoint(inputs.length);
+    if (evidenceBudget && keepTogether) {
+      const group = index => keepTogether(rows[indices?.[index] ?? start + index]);
+      const original = middle;
+      for (let offset = 0; offset <= Math.floor(inputs.length / 4); offset++) {
+        const boundary = [original - offset, original + offset].find(i => i > 0 && i < inputs.length && group(i - 1) !== group(i));
+        if (boundary !== undefined) { middle = boundary; break; }
+      }
+    }
+    const left = await requestChunk({ start, rows: inputs.slice(0, middle), indices: indices?.slice(0, middle) }, progress, onThrottle);
+    const right = await requestChunk({
+      start: indices?.[middle] ?? start + middle, rows: inputs.slice(middle), indices: indices?.slice(middle),
+    }, progress, onThrottle);
+    return [...left, ...right];
+  }
+
+  async function requestChunk(chunk, progress, onThrottle) {
+    checkWorkAbort(progress.signal);
+    const { start, rows: inputs, indices } = chunk;
+    if (inputs.length > rowLimit) return requestSmallerChunks(chunk, progress, onThrottle);
+    const end = indices ? indices.at(-1) + 1 : start + inputs.length;
+    const payload = payloadFor(chunk);
+    const serializedPrompt = JSON.stringify(payload);
+    try {
+      if (measure(serializedPrompt) + bytesOf(systemPrompt) > maxBytes) {
+        throw Object.assign(new Error('Assurance evidence exceeds the request budget.'), { status: 413 });
+      }
+      console.info(`[xHandle AI] ${errorLabel} prompt rows ${start + 1}-${end}`, { rowCount: inputs.length, promptChars: serializedPrompt.length });
+      const raw = await callAssuranceModel(payload, {
+        responseKey,
+        systemPrompt,
+        errorLabel,
+        timeoutMs,
+        onProgress: progress,
+        responseIssue,
+        recoverMissingSources,
+        maxTokens,
+        onThrottle,
+        splitOn: evidenceBudget && inputs.length > 1
+          ? error => requestBudgetFailure(error) || (inputs.length > validationSplitMinimum && error instanceof SyntaxError)
+          : undefined,
+        retryDelays: ASSURANCE_TRANSIENT_RETRY_DELAYS_MS,
+      });
+      checkWorkAbort(progress.signal);
+      if (evidenceBudget && inputs.length > 1 && isSubdivision(raw)) {
+        progress({ phase: errorLabel, completed, total: rows.length, message: `${errorLabel}: processing smaller batches` });
+        return requestSmallerChunks(chunk, progress, onThrottle);
+      }
+      console.info(`[xHandle AI] ${errorLabel} response rows ${start + 1}-${end}`, { responseChars: typeof raw === 'string' ? raw.length : 0 });
+      let generated;
+      try {
+        generated = extractJson(raw)?.[responseKey];
+      } catch {
+        throw Object.assign(new SyntaxError('The response did not contain valid JSON.'), { code: 'ASSURANCE_RESPONSE_CONTRACT' });
+      }
+      if (responseIssue) {
+        const issue = responseIssue(payload, generated, { requireCoverage: !recoverMissingSources });
+        if (issue) throw Object.assign(new SyntaxError(issue), { code: 'ASSURANCE_RESPONSE_CONTRACT' });
+        if (recoverMissingSources) {
+          const covered = new Set(generated.flatMap(draft => draft.sourceIds));
+          const missing = inputs.flatMap((input, index) => covered.has(input.id) ? [] : [{ input, index: indices?.[index] ?? start + index }]);
+          if (missing.length) {
+            const recovered = await requestChunk({
+              start: missing[0].index, rows: missing.map(({input}) => input), indices: missing.map(({index}) => index),
+            }, progress, onThrottle);
+            return [...generated, ...recovered];
+          }
+        }
+        return generated;
+      }
+      const hasContent = row => hasGeneratedContent(row, responseKey);
+      const valid = Array.isArray(generated) && generated.length > 0 && generated.every(hasContent);
+      if (inputs.length > ASSURANCE_SMALL_BATCH_ROWS && (!valid || !hasCompleteRequirementCoverage(payload, generated, responseKey))) {
+        throw new SyntaxError('AI returned incomplete batch coverage.');
+      }
+      if (consolidation) {
+        if (!valid) throw new Error('AI returned empty or invalid consolidation rows.');
+        return generated;
+      }
+      const complete = valid && generated.length === inputs.length;
+      if (!complete) recordDerivationFailure(progress, errorLabel, new Error('AI returned missing or empty rows.'));
+      return inputs.map((_, index) => hasContent(generated?.[index])
+        ? generated[index] : { derivationStatus: 'local-fallback' });
+    } catch (error) {
+      if (error?.code === 'REQUIREMENT_CHECKPOINT_FAILED' || error?.name === 'AbortError' || progress.signal.aborted) throw error;
+      if (inputs.length > 1 && requestBudgetFailure(error)) {
+        if (!evidenceBudget) rowLimit = Math.min(rowLimit, evidenceSplitPoint(inputs.length));
+        progress({ phase: errorLabel, completed, total: rows.length, message: `${errorLabel}: retrying in smaller batches` });
+        return requestSmallerChunks(chunk, progress, onThrottle);
+      }
+      if (inputs.length > validationSplitMinimum && error instanceof SyntaxError) {
+        return requestSmallerChunks(chunk, progress, onThrottle);
+      }
+      const reason = responseIssue ? obligationDraftFailure(error) : '';
+      console.warn(`[xHandle AI] ${errorLabel} failed for rows ${start + 1}-${end}.`, reason || error);
+      recordDerivationFailure(progress, errorLabel, reason ? new Error(reason) : error);
+      return inputs.map((_, index) => {
+        if (!consolidation) return { derivationStatus: 'local-fallback' };
+        const original = rows[indices?.[index] ?? start + index];
+        return { ...original, derivationStatus: original.derivationStatus || 'partial', ...(reason ? { retentionIssue: reason } : {}) };
+      });
+    }
+  }
+
+  const adaptive = Boolean(getClaudeWorkflowDispatcher(settings.provider));
+  const process = async (chunk, signal, onThrottle) => {
     const progress = value => onProgress?.(value);
     Object.assign(progress, onProgress, { signal });
-    const rowsForChunk = await requestAssuranceChunk({
-      onProgress: progress,
-      basePayload,
-      rowKey,
-      chunk,
-      compactRow,
-      responseKey,
-      systemPrompt,
-      errorLabel,
-      retryTransient,
-      adaptiveTransientSplit,
-      markTransientUnavailable,
-      respectUnavailable,
-      logPromptResponse,
-    });
-    chunk.rows.forEach((_, index) => {
-      generatedRows[chunk.start + index] = rowsForChunk[index] || {};
-    });
+    const generated = await requestChunk(chunk, progress, onThrottle);
     completed += chunk.rows.length;
     onProgress?.({
       phase: errorLabel,
-      completed: Math.min(rows.length, completed),
+      completed,
       total: rows.length,
-      message: `${errorLabel}: rows ${chunk.start + 1}-${chunk.start + chunk.rows.length} of ${rows.length}`,
+      message: `${errorLabel}: ${completed} of ${rows.length} rows processed`,
     });
-  }, { concurrency: adaptive ? 6 : 1, signal: onProgress?.signal });
-
-  return generatedRows;
-}
-
-async function requestAssuranceConsolidationRows({
-  basePayload,
-  rowKey,
-  rows,
-  compactRow,
-  responseKey = "requirements",
-  systemPrompt,
-  errorLabel,
-  fixedBatchSize = null,
-  logPromptResponse = false,
-  retryTransient = false,
-  markTransientUnavailable = true,
-  respectUnavailable = true,
-  onProgress = null,
-}) {
-  if (respectUnavailable && isAssuranceAIUnavailable()) {
-    console.warn(`⚠️ ${errorLabel} consolidation skipped; keeping local first-pass rows while the AI service is temporarily unavailable.`);
-    recordDerivationFailure(onProgress, errorLabel, assuranceUnavailableError(errorLabel));
-    return rows.map(row => ({ ...row, derivationStatus: row.derivationStatus || 'partial' }));
+    return generated;
+  };
+  if (evidenceBudget) {
+    const signal = onProgress?.signal || new AbortController().signal;
+    const results = new Array(chunks.length);
+    const errors = await runScenarioPool(chunks.map((_, index) => index), async (index, capacity) => {
+      results[index] = await process(chunks[index], signal, capacity);
+    }, signal, undefined, adaptive ? 6 : 4);
+    if (errors.size) throw errors.values().next().value;
+    checkWorkAbort(signal);
+    return results.flat();
   }
-  const chunks = fixedBatchSize
-    ? chunkRowsByCount(rows, fixedBatchSize)
-    : chunkAssuranceRowsForPrompt(
-      rows,
-      basePayload,
-      rowKey,
-      compactRow,
-      ASSURANCE_CHUNK_PROMPT_MAX_CHARS
-    );
-
-  if (chunks.length > 1) {
-    const chunkDescription = fixedBatchSize ? `${fixedBatchSize}-row prompt batches` : "abstraction chunks";
-    console.warn(`⚠️ ${errorLabel} consolidation input is large; using ${chunks.length} ${chunkDescription}.`);
-  }
-
-  const generatedRows = [];
-  for (const chunk of chunks) {
-    const payload = {
-      ...basePayload,
-      chunkStart: chunk.start + 1,
-      chunkSize: chunk.rows.length,
-      rowStart: chunk.start + 1,
-      rowEnd: chunk.start + chunk.rows.length,
-      rowCount: chunk.rows.length,
-      [rowKey]: compactRowsForPrompt(chunk.rows, compactRow),
-    };
-
-    if (logPromptResponse) {
-      console.info(`[xHandle AI] ${errorLabel} prompt rows ${chunk.start + 1}-${chunk.start + chunk.rows.length}`, {
-        rowCount: chunk.rows.length,
-      });
-    }
-
-    try {
-      const raw = await callAssuranceModel(payload, {
-        responseKey,
-        onProgress,
-        systemPrompt,
-        errorLabel,
-        retryDelays: retryTransient ? ASSURANCE_TRANSIENT_RETRY_DELAYS_MS : [],
-        markTransientUnavailable,
-        respectUnavailable,
-      });
-      if (logPromptResponse) {
-        console.info(`[xHandle AI] ${errorLabel} response rows ${chunk.start + 1}-${chunk.start + chunk.rows.length}`, { responseChars: typeof raw === "string" ? raw.length : 0 });
-      }
-      const parsed = extractJson(raw);
-      const rowsForChunk = Array.isArray(parsed[responseKey]) ? parsed[responseKey] : [];
-      if (!rowsForChunk.length || !rowsForChunk.every(row => hasGeneratedContent(row, responseKey))) {
-        throw new Error('AI returned empty or invalid consolidation rows.');
-      }
-      generatedRows.push(...rowsForChunk);
-    } catch (err) {
-    if (err?.code === 'REQUIREMENT_CHECKPOINT_FAILED' || err?.name === 'AbortError' || onProgress?.signal?.aborted) throw err;
-      console.warn(`⚠️ ${errorLabel} consolidation failed for chunk starting at row ${chunk.start + 1}; keeping first-pass rows for that chunk.`, err);
-      recordDerivationFailure(onProgress, errorLabel, err);
-      generatedRows.push(...chunk.rows.map(row => ({ ...row, derivationStatus: row.derivationStatus || 'partial' })));
-    }
-    onProgress?.({
-      phase: errorLabel,
-      completed: Math.min(rows.length, chunk.start + chunk.rows.length),
-      total: rows.length,
-      message: `${errorLabel}: rows ${chunk.start + 1}-${chunk.start + chunk.rows.length} of ${rows.length}`,
-    });
-  }
-
-  return generatedRows;
+  const batches = await mapAnalysisWork(chunks, (chunk, _index, signal) => process(chunk, signal), {
+    concurrency: adaptive ? 6 : 1, signal: onProgress?.signal,
+  });
+  return batches.flat();
 }
 
 function isSafetyLinkedRow(row = {}) {
@@ -695,8 +602,12 @@ function getSheetCellText(cell) {
   return cellText(cell);
 }
 
-function summaryRowsFromHazardAnalysis(hazardAnalysis = null) {
+function assertHazardRequirementsReady(hazardAnalysis) {
   if(['incomplete','reviewing'].includes(hazardAnalysis?.runState) || hazardAnalysis?.finalSavePending) throw new Error('Complete and save the hazard analysis, including its automatic review, before using it to derive software requirements.');
+}
+
+function summaryRowsFromHazardAnalysis(hazardAnalysis = null) {
+  assertHazardRequirementsReady(hazardAnalysis);
   const summary = hazardAnalysis?.generatedSheets?.Summary || hazardAnalysis?.analysisResult?.Summary;
   if (!Array.isArray(summary) || !Array.isArray(summary[0])) {
     const records = Array.isArray(hazardAnalysis?.summaryRows) ? hazardAnalysis.summaryRows : [];
@@ -778,22 +689,32 @@ function isSafetySignificantHazardRow(row = {}) {
   return /^yes$/i.test(tag);
 }
 
-function hazardSafetyRequirementRows(hazardAnalysis = null) {
+function hazardObligationEligible(row, hazardAnalysis, includeStpaObligations) {
+  if (isSafetySignificantHazardRow(row)) return true;
+  return includeStpaObligations && /stpa/i.test(hazardAnalysis?.hazardMethod || '') &&
+    Boolean(pickField(row, ['Derived Safety Constraint ID', 'DSC ID', 'Safety Constraint ID']));
+}
+
+function hazardSafetyRequirementRows(hazardAnalysis = null, { includeStpaObligations = false } = {}) {
   const rows = summaryRowsFromHazardAnalysis(hazardAnalysis);
   return rows.flatMap((row, index) => {
     if (/^no$/i.test(pickField(row, ["Guide Phrase Applicable"]))) return [];
-    if (!isSafetySignificantHazardRow(row)) return [];
+    const constraintId = pickField(row, ['Derived Safety Constraint ID', 'DSC ID', 'Safety Constraint ID']);
+    const safetySignificant = isSafetySignificantHazardRow(row);
+    if (!hazardObligationEligible(row, hazardAnalysis, includeStpaObligations)) return [];
     if (/^(HARA|FHA)$/i.test(hazardAnalysis?.hazardMethod || '') &&
         ( /needs review|not generated/i.test(pickField(row, ['Safety Significance Rationale'])) || (pickField(row, ['Safety Classification']) && !pickField(row, ['Safety Significance Rationale'])))) return [];
-    const requirement = normalizeSafetyRequirementText(pickField(row, [
+    const originalText = pickField(row, [
       "Software Safety Requirement",
+      "Derived Safety Constraint / Requirement (Proposed)",
       "Safety Requirement",
       "Safety Requirements/Constraints",
       "Safety Goal",
       "System Requirement",
       "Consolidated Requirement",
       "Requirement",
-    ]));
+    ]);
+    const requirement = normalizeSafetyRequirementText(originalText);
     if (!requirement || /needs review|not generated/i.test(requirement)) return [];
     // A HARA goal is not itself a software allocation. New CBA results explicitly carry this column.
     if (/^HARA$/i.test(hazardAnalysis?.hazardMethod || "") &&
@@ -808,13 +729,13 @@ function hazardSafetyRequirementRows(hazardAnalysis = null) {
     const hazardText = pickField(row, ["Hazard", "Hazards", "Hazardous Event", "Mishap", "Loss", "Losses"]);
     const mitigation = pickField(row, ["Mitigation Strategy", "Controls / Mitigations", "Controls", "Safety Goal", "Safety Constraint"]);
     const severity = pickField(row, ["Software Criticality Index", "ASIL", "Severity Category", "Severity"]);
-    const verification = pickField(row, ["Verification", "Verification Method", "LOR Tasks"]);
+    const verification = pickField(row, ["Verification", "Verification Method / Acceptance Intent", "Verification Method", "LOR Tasks"]);
     return [createBaseArtifactRow(ARTIFACT_KINDS.SOFTWARE, {
       id: `SWR-SAFE-${String(index + 1).padStart(3, "0")}`,
       requirementText: requirement,
       derivedFromFunction: pickField(row, ["Function", "Function (From)", "Item / Function"]),
       derivedFromInterface: pickField(row, ["Control Action", "Unsafe Control Action", "Unsafe Control Actions", "Functional Degradation / Loss", "Malfunction"]),
-      requirementType: "Safety-Related",
+      requirementType: safetySignificant ? "Safety-Related" : "Functional",
       priority: /ASIL\s+D|SwCI\s*1|Catastrophic|Critical/i.test(severity) ? "High" : "Medium",
       rationale: pickField(row, ["Rationale"]) || "Derived from code architecture hazard analysis.",
       linkedSourceCode: pickField(row, ["Related Source File(s)", "Source Line Ranges"]),
@@ -841,6 +762,27 @@ function hazardSafetyRequirementRows(hazardAnalysis = null) {
       hazardRowIndex: row.rowIndex,
       hazardSummaryRef: hazardRef,
       parentHazard: hazardText,
+      ...(includeStpaObligations ? { obligationHazardSource: {
+        constraintId: constraintId || hazardRef,
+        originalText,
+        revision: compactList([hazardAnalysis?.id, hazardAnalysis?.__xhandlePagedHazard?.revision || hazardAnalysis?.updatedAt]),
+        architectureTraceId: pickField(row, ['Trace ID']),
+        sourceTraceIds: splitIds(pickField(row, ['Source Trace IDs'])),
+        originalArchitectureRow: pickField(row, ['Architecture Row Ref', 'Source Records (Header = 1)', 'Source CSV Record Numbers (Header = 1)']),
+        sourceInterface: {
+          fromFunction: pickField(row, ['Function (From) [Source]', 'Function (From)']),
+          controlAction: pickField(row, ['Control Action [Source]', 'Control Action']),
+          toFunction: pickField(row, ['Function (To) [Source]', 'Function (To)']),
+        },
+        verificationId: pickField(row, ['Verification ID', 'Proposed Verification ID']),
+        verificationText: verification,
+        hazardId: pickField(row, ['Hazard IDs', 'Hazard ID']),
+        safetySignificance: safetySignificanceTagForHazardRow(row),
+        safetySignificanceRationale: pickField(row, ['Safety Significance Rationale']),
+        classification: pickField(row, ['Safety Classification', 'Assessment Basis']),
+        applicability: pickField(row, ['Safety Applicability', 'Applicability']),
+        allocation: pickField(row, ['Proposed Allocation', 'Requirement Allocation']),
+      } } : {}),
       source: "hazard-derived",
     }, index)];
   });
@@ -980,10 +922,8 @@ async function repairCodeEchoSoftwareRequirements({ rows = [], cbaRows = [], pro
   });
 
   const systemPrompt = "You are a senior software requirements engineer. Rewrite implementation-level software requirement drafts into black-box, testable software behavior requirements. Return only valid JSON matching the requested schema.";
-  const repairedByIndex = new Map();
-  for (let start = 0; start < repairItems.length; start += ASSURANCE_PROMPT_BATCH_SIZE) {
-    const batch = repairItems.slice(start, start + ASSURANCE_PROMPT_BATCH_SIZE);
-    const payload = {
+  const rewritten = await requestAssuranceBatches({
+    basePayload: {
       task: "rewrite_code_echo_software_requirements",
       projectName,
       repoName,
@@ -1005,53 +945,40 @@ async function repairCodeEchoSoftwareRequirements({ rows = [], cbaRows = [], pro
           sourceTraceId: "same sourceTraceId as input",
         }],
       },
-      requirements: batch.map(({ row, sourceRow, index }) => ({
-        id: row.id,
-        sourceTraceId: row.sourceTraceId,
-        draftRequirementText: row.requirementText,
-        derivedFromFunction: row.derivedFromFunction,
-        derivedFromInterface: row.derivedFromInterface,
-        functionalRow: compactFunctionalRowForPrompt(sourceRow, index, 220),
-      })),
-    };
-
-    try {
-      const raw = await callAssuranceModel(payload, {
-        onProgress,
-        systemPrompt,
-        errorLabel: "Software requirements rewrite",
-        timeoutMs: 120000,
-        retryDelays: ASSURANCE_TRANSIENT_RETRY_DELAYS_MS,
-        markTransientUnavailable: false,
-        respectUnavailable: false,
-      });
-      const parsed = extractJson(raw);
-      const repairedRows = Array.isArray(parsed.requirements) ? parsed.requirements : [];
-      batch.forEach(({ row, index, sourceRow }, batchIndex) => {
-        const repaired = normalizeSoftwareRow({
-          ...row,
-          ...repairedRows[batchIndex],
-          id: row.id,
-          sourceTraceId: row.sourceTraceId,
-          linkedSourceCode: row.linkedSourceCode,
-        }, index, cbaRows);
-        repairedByIndex.set(index, looksLikeCodeEchoSoftwareRequirement(repaired, sourceRow) ? cleanCodeEchoSoftwareRequirement(row) : repaired);
-      });
-    } catch (error) {
-    if (error?.code === 'REQUIREMENT_CHECKPOINT_FAILED' || error?.name === 'AbortError' || onProgress?.signal?.aborted) throw error;
-      console.warn(`[xHandle AI] Software requirements rewrite rows ${start + 1}-${start + batch.length}/${repairItems.length} failed; keeping original AI rows.`, error);
-      batch.forEach(({ row, index }) => repairedByIndex.set(index, cleanCodeEchoSoftwareRequirement(row)));
+    },
+    rowKey: 'requirements',
+    rows: repairItems,
+    compactRow: ({ row, sourceRow, index }) => ({
+      id: row.id,
+      sourceTraceId: row.sourceTraceId,
+      draftRequirementText: row.requirementText,
+      derivedFromFunction: row.derivedFromFunction,
+      derivedFromInterface: row.derivedFromInterface,
+      functionalRow: compactFunctionalRowForPrompt(sourceRow, index, 220),
+    }),
+    systemPrompt,
+    errorLabel: 'Software requirements rewrite',
+    includeRange: false,
+    timeoutMs: 120000,
+    onProgress,
+  });
+  const result = rows.slice();
+  repairItems.forEach(({ row, index, sourceRow }, batchIndex) => {
+    const raw = rewritten[batchIndex];
+    if (raw.derivationStatus === 'local-fallback') {
+      result[index] = cleanCodeEchoSoftwareRequirement(row);
+      return;
     }
-
-    onProgress?.({
-      phase: "Software requirements rewrite",
-      completed: Math.min(repairItems.length, start + batch.length),
-      total: repairItems.length,
-      message: `Software requirement rewrite: rows ${start + 1}-${start + batch.length} of ${repairItems.length}`,
-    });
-  }
-
-  return rows.map((row, index) => repairedByIndex.get(index) || row);
+    const repaired = normalizeSoftwareRow({
+      ...row,
+      ...raw,
+      id: row.id,
+      sourceTraceId: row.sourceTraceId,
+      linkedSourceCode: row.linkedSourceCode,
+    }, index, cbaRows);
+    result[index] = looksLikeCodeEchoSoftwareRequirement(repaired, sourceRow) ? cleanCodeEchoSoftwareRequirement(row) : repaired;
+  });
+  return result;
 }
 
 function generatedIdFor(prefix, rawId, index) {
@@ -1378,7 +1305,6 @@ function normalizeSystemRow(raw = {}, index, sourceRows = []) {
     requirementText,
     derivedFrom: cellText(raw.derivedFrom) || "Software Requirements",
     parentSwRequirement: compactList(parentTokens),
-    rationale: cellText(raw.rationale) || "AI-derived from linked software requirements.",
     verificationMethod: cellText(raw.verificationMethod) || "Analysis",
     traceLinks: parentTokens.map((id) => ({ targetType: "software-requirement", targetId: id, relationship: "consolidates" })),
     sourceArchitectureRefs: architectureRefs,
@@ -1519,7 +1445,6 @@ function fallbackSystemRequirement(row = {}, index = 0) {
     requirementText: systemRequirementTextFromIntent(capability, isSafetyLinkedRow(row)),
     derivedFrom: "Software Requirements",
     parentSwRequirement: parentId,
-    rationale: "Locally derived as a higher-level system obligation from the linked software requirement.",
     verificationMethod: "Analysis",
     traceLinks: parentId ? [{ targetType: "software-requirement", targetId: parentId, relationship: "consolidates" }] : [],
     sourceArchitectureRefs: architectureRefs,
@@ -1583,7 +1508,6 @@ function fallbackSystemRequirementFromSafetySw(row = {}, index = 0) {
     requirementText: safetySystemRequirementText({ ...row, ...safetyContext, sourceArchitectureRefs: architectureRefs }),
     derivedFrom: "Software Safety Requirement",
     parentSwRequirement: row.id,
-    rationale: cellText(row.rationale) || "Derived to preserve coverage of a software safety requirement.",
     verificationMethod: cellText(row.linkedVerification) || "Analysis",
     traceLinks: [{ targetType: "software-requirement", targetId: row.id, relationship: "consolidates-safety-requirement" }],
     sourceArchitectureRefs: architectureRefs,
@@ -1812,11 +1736,6 @@ async function requestRequirementCategories({
   const compactSourceRow = targetKind === ARTIFACT_KINDS.SYSTEM
     ? compactRequirementTextRowForPrompt
     : compactArtifactRowForPrompt;
-  if (isAssuranceAIUnavailable()) {
-    console.warn(`⚠️ ${targetLabel} category AI skipped; using local requirement categories while the AI service is temporarily unavailable.`);
-    recordDerivationFailure(onProgress, `${targetLabel} categories`, assuranceUnavailableError(targetLabel));
-    return locallyCategorizeRequirementRows(sourceRows, targetKind, targetCount);
-  }
   const categorySchema = {
     categories: [{
       id: `${categoryPrefixForTarget(targetKind)}-001`,
@@ -1847,7 +1766,7 @@ async function requestRequirementCategories({
       "The requirementIntent must summarize what the grouped source requirements collectively require, including supported triggers, inputs, outputs, data fields, rates, latencies, constraints, or safety conditions when they are present in the source rows.",
       "Do not make requirementIntent a comma-separated inventory of source actions. Collapse action lists into one abstract capability such as repository contribution governance, validated data exchange, build readiness validation, or access control workflow.",
       "Do not create one category per source row unless the source row is truly unrelated to every other row.",
-      `Aim for approximately ${targetCount} categories.`,
+      "Aim for approximately targetCategoryCount categories for the supplied batch.",
       `Every source requirement id must appear in exactly one ${parentField} value across the returned categories.`,
       "Keep safety-related source rows represented; safety rows may be grouped with related non-safety rows only when the safety intent remains explicit.",
       "Return only valid JSON matching the requested schema.",
@@ -1855,7 +1774,8 @@ async function requestRequirementCategories({
     schema: categorySchema,
   };
 
-  const drafted = await requestAssuranceConsolidationRows({
+  const drafted = await requestAssuranceBatches({
+    consolidation: true,
     basePayload: draftPayload,
     rowKey: "sourceRequirements",
     rows: sourceRows,
@@ -1863,11 +1783,6 @@ async function requestRequirementCategories({
     responseKey: "categories",
     systemPrompt: `You are a senior systems engineer categorizing ${sourceLabel} for reverse-engineering ${targetLabel}. Create conceptual categories that reduce complexity while preserving parent requirement traceability. Return only valid JSON matching the requested schema.`,
     errorLabel: `${targetLabel} category scan`,
-    fixedBatchSize: ASSURANCE_PROMPT_BATCH_SIZE,
-    logPromptResponse: true,
-    retryTransient: true,
-    markTransientUnavailable: false,
-    respectUnavailable: false,
     onProgress,
   });
 
@@ -1894,14 +1809,15 @@ async function requestRequirementCategories({
       "Split a category only when it combines unrelated obligations that would produce unclear upper-level artifacts.",
       "Improve category names and requirementIntent so the next derivation can produce readable, domain-specific requirements rather than generic consolidation text.",
       "Reject comma-separated action inventories. A reviewed category should have one synthesized capability intent, not a list of source row labels.",
-      `Keep approximately ${targetCount} categories unless there is a strong traceability reason to differ.`,
+      "Keep approximately targetCategoryCount categories for the supplied batch unless traceability requires a different count.",
       `Every source requirement id already present in the draft categories must remain covered in ${parentField}.`,
       "Return only valid JSON matching the requested schema.",
     ],
     schema: categorySchema,
   };
 
-  const reviewed = await requestAssuranceConsolidationRows({
+  const reviewed = await requestAssuranceBatches({
+    consolidation: true,
     basePayload: reviewPayload,
     rowKey: "draftCategories",
     rows: coveredDrafts,
@@ -1909,11 +1825,6 @@ async function requestRequirementCategories({
     responseKey: "categories",
     systemPrompt: `You are a senior systems engineer reviewing requirement categories before deriving ${targetLabel}. Improve category boundaries, merge duplicates, and preserve traceability. Return only valid JSON matching the requested schema.`,
     errorLabel: `${targetLabel} category review`,
-    fixedBatchSize: ASSURANCE_PROMPT_BATCH_SIZE,
-    logPromptResponse: true,
-    retryTransient: true,
-    markTransientUnavailable: false,
-    respectUnavailable: false,
     onProgress,
   });
 
@@ -2139,7 +2050,6 @@ function locallyConsolidateSystemRows(rows = [], targetCount = 1) {
       requirementText: systemRequirementTextFromIntent(capability, group.some(isSafetyLinkedRow)),
       derivedFrom: "Software Requirements",
       parentSwRequirement,
-      rationale: "Second-pass local consolidation of related software-derived system requirement candidates.",
       verificationMethod: compactList(group.map((row) => row.verificationMethod)) || "Analysis",
       traceLinks: splitIds(parentSwRequirement).map((id) => ({ targetType: "software-requirement", targetId: id, relationship: "consolidates" })),
       sourceArchitectureRefs: architectureRefs,
@@ -2210,9 +2120,6 @@ async function consolidateSystemRequirementRows(firstPassRows = [], softwareRequ
   if (firstPassRows.length <= 2) return firstPassRows;
   const ratio = 0.5;
   const targetCount = options.targetCount || Math.max(1, Math.ceil(firstPassRows.length * ratio));
-  if (isAssuranceAIUnavailable()) {
-    return ensureUniqueGeneratedIds(enforceMaxRows(firstPassRows, targetCount, locallyConsolidateSystemRows), "SYS");
-  }
   const basePayload = {
     task: "consolidate_system_requirements_to_higher_abstraction",
     projectName,
@@ -2240,12 +2147,12 @@ async function consolidateSystemRequirementRows(firstPassRows = [], softwareRequ
         requirementText: "The system shall automatically reduce longitudinal speed when the predicted time-to-collision with a forward obstacle is below the configured emergency braking threshold and no driver braking input is detected.",
         derivedFrom: "Software Requirements",
         parentSwRequirement: "SWR-001, SWR-002, SWR-003",
-        rationale: "Why these candidate rows form one higher-level system requirement",
         verificationMethod: "Analysis | Test | Inspection | Demonstration",
       }],
     },
   };
-  const generated = await requestAssuranceConsolidationRows({
+  const generated = await requestAssuranceBatches({
+    consolidation: true,
     basePayload,
     rowKey: "candidateSystemRequirements",
     rows: firstPassRows,
@@ -2253,11 +2160,6 @@ async function consolidateSystemRequirementRows(firstPassRows = [], softwareRequ
     responseKey: "requirements",
     systemPrompt: "You are a senior systems engineer performing second-pass consolidation. Reduce candidate system requirements into fewer, more abstract system capabilities while preserving all parent software requirement traceability. Produce readable, testable requirement sentences with concrete domain behavior and no generic filler. Return only valid JSON matching the requested schema.",
     errorLabel: "System requirements abstraction pass",
-    fixedBatchSize: ASSURANCE_PROMPT_BATCH_SIZE,
-    logPromptResponse: true,
-    retryTransient: true,
-    markTransientUnavailable: false,
-    respectUnavailable: false,
     onProgress: options.onProgress,
   });
   const normalized = generated
@@ -2284,9 +2186,6 @@ async function consolidateSubsystemRequirementRows(firstPassRows = [], systemReq
   if (firstPassRows.length <= 2) return firstPassRows;
   const ratio = 0.5;
   const targetCount = options.targetCount || Math.max(1, Math.ceil(firstPassRows.length * ratio));
-  if (isAssuranceAIUnavailable()) {
-    return ensureUniqueGeneratedIds(enforceMaxRows(firstPassRows, targetCount, locallyConsolidateSubsystemRows), "SUB");
-  }
   const basePayload = {
     task: "consolidate_subsystem_requirements_to_higher_abstraction",
     projectName,
@@ -2321,7 +2220,8 @@ async function consolidateSubsystemRequirementRows(firstPassRows = [], systemReq
       }],
     },
   };
-  const generated = await requestAssuranceConsolidationRows({
+  const generated = await requestAssuranceBatches({
+    consolidation: true,
     basePayload,
     rowKey: "candidateSubsystemRequirements",
     rows: firstPassRows,
@@ -2329,11 +2229,6 @@ async function consolidateSubsystemRequirementRows(firstPassRows = [], systemReq
     responseKey: "requirements",
     systemPrompt: "You are a senior subsystem requirements engineer performing second-pass consolidation. Reduce candidate subsystem requirements into fewer, more abstract allocated subsystem responsibilities while preserving all parent system requirement traceability. Produce readable, testable allocation sentences with concrete domain behavior and no generic filler. Return only valid JSON matching the requested schema.",
     errorLabel: "Subsystem requirements abstraction pass",
-    fixedBatchSize: ASSURANCE_PROMPT_BATCH_SIZE,
-    logPromptResponse: true,
-    retryTransient: true,
-    markTransientUnavailable: false,
-    respectUnavailable: false,
     onProgress: options.onProgress,
   });
   const normalized = generated
@@ -2360,9 +2255,6 @@ async function consolidateDesignElementRows(firstPassRows = [], subsystemRequire
   if (firstPassRows.length <= 2) return firstPassRows;
   const ratio = 0.4;
   const targetCount = options.targetCount || Math.max(1, Math.ceil(firstPassRows.length * ratio));
-  if (isAssuranceAIUnavailable()) {
-    return ensureUniqueGeneratedIds(enforceMaxRows(firstPassRows, targetCount, locallyConsolidateDesignRows), "DES");
-  }
   const basePayload = {
     task: "consolidate_design_elements_to_higher_abstraction",
     projectName,
@@ -2399,7 +2291,8 @@ async function consolidateDesignElementRows(firstPassRows = [], subsystemRequire
       }],
     },
   };
-  const generated = await requestAssuranceConsolidationRows({
+  const generated = await requestAssuranceBatches({
+    consolidation: true,
     basePayload,
     rowKey: "candidateDesignElements",
     rows: firstPassRows,
@@ -2407,11 +2300,6 @@ async function consolidateDesignElementRows(firstPassRows = [], subsystemRequire
     responseKey: "designElements",
     systemPrompt: "You are a senior software and systems design engineer performing second-pass consolidation. Reduce candidate design elements into fewer, more abstract design responsibilities while preserving all parent subsystem requirement traceability. Produce readable component-level design descriptions with concrete behavior and no generic filler. Return only valid JSON matching the requested schema.",
     errorLabel: "System/subsystem design abstraction pass",
-    fixedBatchSize: ASSURANCE_PROMPT_BATCH_SIZE,
-    logPromptResponse: true,
-    retryTransient: true,
-    markTransientUnavailable: false,
-    respectUnavailable: false,
     onProgress: options.onProgress,
   });
   const normalized = generated
@@ -2471,75 +2359,36 @@ export async function deriveFunctionalSoftwareRequirements({ cbaRows = [], proje
     },
   };
 
-  const softwareRows = [];
-  const failures = [];
-  let completed = 0;
-  const adaptive = Boolean(getClaudeWorkflowDispatcher(settingsFromAuth(buildAIAuthOpts()).provider));
-  const chunks = chunkRowsByCount(cbaRows, ASSURANCE_PROMPT_BATCH_SIZE);
-  const parentProgress = onProgress;
-  await mapAnalysisWork(chunks, async ({ start, rows: batchRows }, _index, signal) => {
-    const onProgress = value => parentProgress?.(value);
-    Object.assign(onProgress, parentProgress, { signal });
-    const end = start + batchRows.length;
-    const payload = {
-      ...basePayload,
-      rowStart: start + 1,
-      rowEnd: end,
-      rowCount: batchRows.length,
-      functionalDecomposition: batchRows.map((row, batchIndex) => (
-        compactFunctionalRowForPrompt(row, start + batchIndex, 160)
-      )),
-    };
-
-    console.info(`[xHandle AI] Software requirements prompt rows ${start + 1}-${end}/${cbaRows.length}`, {
-      rowCount: batchRows.length,
-    });
-
-    try {
-      const raw = await callAssuranceModel(payload, {
-        onProgress,
-        systemPrompt,
-        errorLabel: "Software requirements AI",
-        timeoutMs: 120000,
-        retryDelays: ASSURANCE_TRANSIENT_RETRY_DELAYS_MS,
-        markTransientUnavailable: false,
-        respectUnavailable: false,
-      });
-      console.info(`[xHandle AI] Software requirements response rows ${start + 1}-${end}/${cbaRows.length}`, { responseChars: typeof raw === "string" ? raw.length : 0 });
-      const parsed = extractJson(raw);
-      const rowsForPrompt = Array.isArray(parsed.requirements) ? parsed.requirements : [];
-      if (!rowsForPrompt.some(row => cellText(row?.requirementText))) throw new Error("AI returned no usable software requirements.");
-      batchRows.forEach((sourceRow, batchIndex) => {
-        const rowIndex = start + batchIndex;
-        const normalized = normalizeSoftwareRow(rowsForPrompt[batchIndex] || {}, rowIndex, cbaRows);
-        softwareRows[rowIndex] = normalized.requirementText ? normalized : fallbackSoftwareRequirement(sourceRow, rowIndex);
-      });
-    } catch (error) {
-    if (error?.code === 'REQUIREMENT_CHECKPOINT_FAILED' || error?.name === 'AbortError' || signal.aborted) throw error;
-      if (failures.length < 20) failures.push(`Rows ${start + 1}-${end}: ${error.message}`.slice(0, 512));
-      console.warn(`[xHandle AI] Software requirements rows ${start + 1}-${end}/${cbaRows.length} failed; using local fallback rows.`, error);
-      batchRows.forEach((sourceRow, batchIndex) => {
-        softwareRows[start + batchIndex] = fallbackSoftwareRequirement(sourceRow, start + batchIndex);
-      });
-    }
-    completed += batchRows.length;
-    onProgress?.({
-      phase: "Software requirements AI",
-      completed: Math.min(cbaRows.length, completed),
-      total: cbaRows.length,
-      message: `Software requirements: rows ${start + 1}-${end} of ${cbaRows.length}`,
-    });
-  }, { concurrency: adaptive ? 6 : 1, signal: onProgress?.signal });
+  const evidence = { failedBatches: 0, failures: [] };
+  const progress = value => onProgress?.(value);
+  Object.assign(progress, onProgress, { derivationEvidence: evidence });
+  const generated = await requestAssuranceBatches({
+    basePayload,
+    rowKey: 'functionalDecomposition',
+    rows: cbaRows,
+    compactRow: compactFunctionalRowForPrompt,
+    systemPrompt,
+    errorLabel: 'Software requirements AI',
+    timeoutMs: 120000,
+    onProgress: progress,
+  });
+  const softwareRows = cbaRows.map((sourceRow, index) => {
+    const raw = generated[index];
+    return raw.derivationStatus === 'local-fallback'
+      ? fallbackSoftwareRequirement(sourceRow, index)
+      : normalizeSoftwareRow(raw, index, cbaRows);
+  });
 
   const repairedRows = await repairCodeEchoSoftwareRequirements({
-    rows: softwareRows.filter((row) => row.requirementText),
+    rows: softwareRows,
     cbaRows,
     projectName,
     repoName,
-    onProgress,
+    onProgress: progress,
   });
   const result = ensureUniqueGeneratedIds(repairedRows, "SWR");
-  result.derivationFailures = failures;
+  result.derivationFailures = evidence.failures;
+  result.failedBatches = evidence.failedBatches;
   return result;
 }
 
@@ -2549,8 +2398,8 @@ export function importHazardSoftwareRequirements({ hazardAnalysis = null } = {})
 
 // The same import semantics as the ordinary derivation, with bounded output
 // batches and global hazard ordinals for durable consumers.
-export async function* streamHazardSoftwareRequirements(hazardAnalysis,{signal}={}) {
-  summaryRowsFromHazardAnalysis(hazardAnalysis);
+export async function* streamHazardSoftwareRequirements(hazardAnalysis,{signal, includeStpaObligations = false}={}) {
+  assertHazardRequirementsReady(hazardAnalysis);
   async function* batches(){
     if(hazardAnalysis?.readSummaryBatches){yield* hazardAnalysis.readSummaryBatches(signal);return;}
     const sheet=hazardAnalysis?.generatedSheets?.Summary || hazardAnalysis?.analysisResult?.Summary;
@@ -2561,15 +2410,15 @@ export async function* streamHazardSoftwareRequirements(hazardAnalysis,{signal}=
   for await(const page of batches()){
     checkWorkAbort(signal);
     const batch={...hazardAnalysis,generatedSheets:page.records?undefined:{Summary:[page.headers,...page.rows]},summaryRows:page.records?page.rows:undefined,summaryOffset:page.offset};
-    const sourceRows=summaryRowsFromHazardAnalysis(batch),rows=importHazardSoftwareRequirements({hazardAnalysis:batch});
+    const sourceRows=summaryRowsFromHazardAnalysis(batch),rows=hazardSafetyRequirementRows(batch, { includeStpaObligations });
     for(const row of rows)row.id=`SWR-SAFE-${String(Number(row.hazardRowIndex)+1).padStart(3,'0')}`;
-    yield {rows,sourceRows,offset:page.offset,scanned:sourceRows.length,eligible:sourceRows.filter(isSafetySignificantHazardRow).length};
+    yield {rows,sourceRows,offset:page.offset,scanned:sourceRows.length,eligible:sourceRows.filter(row => hazardObligationEligible(row, hazardAnalysis, includeStpaObligations)).length};
     await new Promise(resolve=>setTimeout(resolve,0));
   }
 }
 
 export async function deriveSoftwareRequirements({ cbaRows = [], projectName = "", repoName = "", hazardAnalysis = null, onProgress = null } = {}) {
-  summaryRowsFromHazardAnalysis(hazardAnalysis);
+  assertHazardRequirementsReady(hazardAnalysis);
   cbaRows = softwareRequirementSource(cbaRows).rows;
   if (!Array.isArray(cbaRows) || !cbaRows.length) {
     throw new Error("Generate or load a functional decomposition before deriving software requirements.");
@@ -2605,6 +2454,7 @@ export async function deriveSoftwareRequirements({ cbaRows = [], projectName = "
   result.derivationReport = {
     functionalRows: softwareRows.length,
     fallbackRows: softwareRows.filter(row => row.source === "functional-derived-fallback").length,
+    failedBatches: softwareRows.failedBatches ?? softwareRows.derivationFailures?.length ?? 0,
     failures: softwareRows.derivationFailures || [],
     hazardRunId: hazardAnalysis?.id || "",
     hazardRows,
@@ -2640,12 +2490,11 @@ async function deriveHazardSystemRequirements({ hazardRows = [], projectName = "
         requirementText: "The system shall ...",
         derivedFrom: "Hazard-Derived Software Requirement",
         parentSwRequirement: "SWR-SAFE-001",
-        rationale: "Why this system requirement is needed for the linked hazard and architecture trace",
         verificationMethod: "Analysis | Test | Inspection | Demonstration",
       }],
     },
   };
-  const rows = await requestAssuranceRows({
+  const rows = await requestAssuranceBatches({
     basePayload,
     rowKey: "hazardSoftwareRequirements",
     rows: hazardRows,
@@ -2653,11 +2502,6 @@ async function deriveHazardSystemRequirements({ hazardRows = [], projectName = "
     responseKey: "requirements",
     systemPrompt: "You are a senior systems safety engineer deriving system-level safety requirements from hazard-linked software requirements and architecture traces. Write specific, testable, domain-aware requirements. Return only valid JSON matching the requested schema.",
     errorLabel: "Hazard-derived system requirements AI",
-    fixedBatchSize: ASSURANCE_PROMPT_BATCH_SIZE,
-    logPromptResponse: true,
-    retryTransient: true,
-    markTransientUnavailable: false,
-    respectUnavailable: false,
     onProgress,
   });
   return hazardRows
@@ -2673,7 +2517,6 @@ async function deriveHazardSystemRequirements({ hazardRows = [], projectName = "
         parentSwRequirement: raw.parentSwRequirement || sourceRow.id,
         requirementText: raw.requirementText || "",
         derivedFrom: raw.derivedFrom || "Hazard-Derived Software Requirement",
-        rationale: raw.rationale || "Derived from hazard-linked software requirement.",
         verificationMethod: raw.verificationMethod || sourceRow.linkedVerification || "Analysis",
       }, startIndex + index, hazardRows);
       return normalizedRow.requirementText ? normalizedRow : null;
@@ -2726,13 +2569,12 @@ async function deriveSystemRequirementsImpl({ softwareRequirements = [], project
         requirementText: "The system shall ...",
         derivedFrom: "Software Requirements",
         parentSwRequirement: "SWR-001, SWR-002",
-        rationale: "Why this system requirement consolidates the parent software requirements",
         verificationMethod: "Analysis | Test | Inspection | Demonstration",
       }],
     },
   };
   const rows = categories.length
-    ? await requestAssuranceRows({
+    ? await requestAssuranceBatches({
       basePayload,
       rowKey: "softwareRequirementCategories",
       rows: categories,
@@ -2740,11 +2582,6 @@ async function deriveSystemRequirementsImpl({ softwareRequirements = [], project
       responseKey: "requirements",
       systemPrompt: "You are a senior systems requirements engineer reverse-engineering higher-level system requirements from reviewed software requirement categories. Generalize upward from category intent to system capability while preserving all parent software requirement traceability. Produce readable, testable requirement sentences with concrete domain behavior and no generic filler. Return only valid JSON matching the requested schema.",
       errorLabel: "System requirements AI",
-      fixedBatchSize: ASSURANCE_PROMPT_BATCH_SIZE,
-      logPromptResponse: true,
-      retryTransient: true,
-      markTransientUnavailable: false,
-      respectUnavailable: false,
       onProgress,
     })
     : [];
@@ -2755,12 +2592,10 @@ async function deriveSystemRequirementsImpl({ softwareRequirements = [], project
         ...raw,
         parentSwRequirement: raw.parentSwRequirement || category.parentSwRequirement,
         requirementText: raw.requirementText || systemRequirementTextFromIntent(category.requirementIntent || category.categoryName, isSafetyLinkedRow(category)),
-        rationale: raw.rationale || `Derived from reviewed category: ${category.categoryName}.`,
       }, index, functionalRows);
       return normalizedRow.requirementText ? normalizedRow : normalizeSystemRow({
         parentSwRequirement: category.parentSwRequirement,
         requirementText: systemRequirementTextFromIntent(category.requirementIntent || category.categoryName, isSafetyLinkedRow(category)),
-        rationale: `Derived from reviewed category: ${category.categoryName}.`,
       }, index, functionalRows);
     })
     .filter((row) => row.requirementText);
@@ -2861,7 +2696,7 @@ async function deriveSubsystemRequirementsImpl({ systemRequirements = [], projec
       }],
     },
   };
-  const rows = await requestAssuranceRows({
+  const rows = await requestAssuranceBatches({
     basePayload,
     rowKey: "systemRequirementCategories",
     rows: categories,
@@ -2869,11 +2704,6 @@ async function deriveSubsystemRequirementsImpl({ systemRequirements = [], projec
     responseKey: "requirements",
     systemPrompt: "You are a senior subsystem requirements engineer reverse-engineering allocated subsystem responsibilities from reviewed system requirement categories. Generalize from category intent into subsystem responsibility while preserving all parent system requirement traceability. Produce readable, testable allocation sentences with concrete domain behavior and no generic filler. Return only valid JSON matching the requested schema.",
     errorLabel: "Subsystem requirements AI",
-    fixedBatchSize: ASSURANCE_PROMPT_BATCH_SIZE,
-    logPromptResponse: true,
-    retryTransient: true,
-    markTransientUnavailable: false,
-    respectUnavailable: false,
     onProgress,
   });
   const normalized = categories
@@ -2974,7 +2804,7 @@ async function deriveDesignElementsImpl({ subsystemRequirements = [], projectNam
       }],
     },
   };
-  const rows = await requestAssuranceRows({
+  const rows = await requestAssuranceBatches({
     basePayload,
     rowKey: "subsystemRequirementCategories",
     rows: categories,
@@ -2982,11 +2812,6 @@ async function deriveDesignElementsImpl({ subsystemRequirements = [], projectNam
     responseKey: "designElements",
     systemPrompt: "You are a senior software and systems design engineer reverse-engineering design responsibilities from reviewed subsystem requirement categories. Generalize from category intent into architectural/design elements while preserving all parent subsystem requirement traceability. Produce readable component-level design descriptions with concrete behavior and no generic filler. Return only valid JSON matching the requested schema.",
     errorLabel: "System/subsystem design AI",
-    fixedBatchSize: ASSURANCE_PROMPT_BATCH_SIZE,
-    logPromptResponse: true,
-    retryTransient: true,
-    markTransientUnavailable: false,
-    respectUnavailable: false,
     onProgress,
   });
   const normalized = categories
@@ -3035,13 +2860,214 @@ async function deriveDesignElementsImpl({ subsystemRequirements = [], projectNam
   );
 }
 
-export const deriveSystemRequirements = args => deriveWithEvidence(deriveSystemRequirementsImpl, args);
-export const deriveSubsystemRequirements = args => deriveWithEvidence(deriveSubsystemRequirementsImpl, args);
-export const deriveDesignElements = args => deriveWithEvidence(deriveDesignElementsImpl, args);
+const obligationStages = {
+  [ARTIFACT_KINDS.SOFTWARE]: { prefix: 'SWR', artifact: 'software requirements' },
+  [ARTIFACT_KINDS.SYSTEM]: {
+    prefix: 'SYS', artifact: 'system requirements', input: 'softwareRequirements',
+    parent: 'parentSwRequirement', target: 'software-requirement',
+    fallback: row => ({
+      requirementText: row.requirementText,
+      verificationMethod: resultEvidenceText(row.verificationMethod) || '',
+    }),
+  },
+  [ARTIFACT_KINDS.SUBSYSTEM]: { prefix: 'SUB', artifact: 'subsystem requirements', input: 'systemRequirements', parent: 'parentSystemRequirement', target: 'system-requirement', fallback: fallbackSubsystemRequirement },
+  [ARTIFACT_KINDS.DESIGN]: { prefix: 'DES', artifact: 'design', input: 'subsystemRequirements', parent: 'parentRequirement', target: 'subsystem-requirement', fallback: fallbackDesignElement },
+};
+
+function evidenceLink(entry, role) {
+  const { sourceType: type, sourceId, revision } = entry.input;
+  if (type !== 'hazard') return { type, sourceId, revision, role };
+  const { constraintId, ...source } = entry.row.obligationHazardSource;
+  return { ...source, type, sourceId, revision, role, mappingBasis: entry.mappingBasis };
+}
+
+function assembleEvidenceObligation(kind, draft, supporting, contextual, fallback) {
+  const stage = obligationStages[kind];
+  const parentRows = supporting.filter(entry => entry.input.sourceType === 'parent').map(entry => entry.row);
+  const hazards = supporting.filter(entry => entry.input.sourceType === 'hazard');
+  const architecture = supporting.filter(entry => entry.input.sourceType === 'architecture');
+  const contextualRefs = [...contextual, ...hazards.flatMap(entry => entry.architectureMatches || [])];
+  const evidence = uniqueObligationEvidence([
+    ...supporting.map(entry => evidenceLink(entry, 'supports')),
+    ...parentRows.flatMap(row => row.obligationEvidence || supportingHazardEvidence(row)),
+    ...contextualRefs.map(entry => evidenceLink(entry, 'context')),
+  ]);
+  const refs = dedupeArchitectureRefs([
+    ...architecture.map(entry => ({ ...entry.ref, obligationRole: 'supports' })),
+    ...parentRows.flatMap(row => row.sourceArchitectureRefs || []),
+    ...contextualRefs.map(entry => ({ ...entry.ref, obligationRole: 'context' })),
+  ]);
+  const supportingRefs = refs.filter(ref => ref.obligationRole !== 'context');
+  const safety = safetyContextFromParents([...parentRows, ...hazards.map(entry => entry.row)]);
+  const parents = parentRows.map(row => row.id);
+  const traceLinks = [
+    ...parents.map(targetId => ({ targetType: stage.target, targetId, relationship: 'derived-from' })),
+    ...architecture.map(({ ref }) => ({ targetType: 'functional-row', targetId: ref.traceId, relationship: 'derived-from' })),
+    ...contextualRefs.map(({ ref }) => ({ targetType: 'functional-row', targetId: ref.traceId, relationship: 'context' })),
+    ...hazards.map(({ row }) => ({ targetType: 'hazard-row', targetId: row.hazardSummaryRef, relationship: 'derived-from' })),
+  ];
+  const unlinkedHazard = hazards.some(entry => entry.mappingBasis === 'unresolved');
+  const reviewIssues = [...new Set([...draft.reviewIssues,
+    ...(unlinkedHazard ? ['The supplied reference did not identify a unique architecture allocation.'] : []),
+    ...(hazards.some(entry => entry.mappingBasis === 'exact-interface') ? ['The saved interface matched. The original trace ID could not be verified.'] : []),
+    ...parentRows.flatMap(row => row.engineeringObligation?.reviewIssues || []),
+  ].map(text => resultEvidenceText(text)).filter(Boolean))];
+  const source = fallback ? 'local-derived-fallback' : 'ai-generated';
+  const common = {
+    ...fallback,
+    ...safety,
+    rationale: kind === ARTIFACT_KINDS.SYSTEM ? '' : [resultEvidenceText(draft.rationale), ...reviewIssues].filter(Boolean).join(' '),
+    source,
+    derivationStatus: fallback ? 'partial' : '',
+    obligationEvidence: evidence,
+    engineeringObligation: obligationMetadata({ ...draft, reviewIssues }, evidence),
+    sourceArchitectureRefs: refs,
+    traceLinks,
+    sourceTraceId: refs[0]?.traceId || '',
+    linkedSourceCode: sourceFilesFromRefs(supportingRefs),
+    hazardSummaryRef: compactList(hazards.map(entry => entry.row.hazardSummaryRef)),
+    approvedAt: null,
+  };
+  const hazardSource = hazards[0]?.row;
+  if (kind === ARTIFACT_KINDS.SOFTWARE) return createBaseArtifactRow(kind, {
+    ...common,
+    requirementText: draft.text,
+    requirementType: hazards.some(entry => entry.row.requirementType === 'Safety-Related') ? 'Safety-Related' : 'Functional',
+    priority: hazards.some(entry => entry.row.priority === 'High') ? 'High' : (fallback?.priority || 'Medium'),
+    derivedFromFunction: allocatedFunctionFromRefs(supportingRefs),
+    derivedFromInterface: compactList(supportingRefs.map(ref => ref.controlAction)),
+    ...(hazardSource ? {
+      hazardAnalysisRunId: hazardSource.hazardAnalysisRunId,
+      hazardAnalysisMethod: hazardSource.hazardAnalysisMethod,
+      ...(hazards.length === 1 ? { hazardRowIndex: hazardSource.hazardRowIndex } : {}),
+    } : {}),
+  });
+  const allocation = {
+    [stage.parent]: compactList(parents),
+    allocatedFunction: allocatedFunctionFromRefs(supportingRefs),
+    allocatedArchitecture: allocatedArchitectureFromRefs(supportingRefs),
+  };
+  if (kind === ARTIFACT_KINDS.DESIGN) return createBaseArtifactRow(kind, {
+    ...common, ...allocation,
+    designElementName: draft.actor,
+    description: draft.text,
+    designRationale: common.rationale,
+  });
+  return createBaseArtifactRow(kind, {
+    ...common, ...allocation,
+    requirementText: draft.text,
+    verificationMethod: fallback?.verificationMethod || '',
+    ...(kind === ARTIFACT_KINDS.SUBSYSTEM ? { subsystem: draft.actor } : {}),
+  });
+}
+
+function retainedObligation(kind, entry, issue) {
+  const { row, input } = entry;
+  const fallback = input.sourceType === 'architecture'
+    ? fallbackSoftwareRequirement(row, entry.ref.rowIndex)
+    : obligationStages[kind].fallback?.(row) || row;
+  const isHazard = input.sourceType === 'hazard';
+  const retained = assembleEvidenceObligation(kind, {
+    actor: row.engineeringObligation?.actor || fallback.designElementName || row.subsystem || '',
+    text: (isHazard ? row.obligationHazardSource?.originalText : '') || fallback.requirementText || fallback.description || '',
+    trigger: row.engineeringObligation?.trigger || '',
+    applicability: row.engineeringObligation?.applicability || row.obligationHazardSource?.applicability || '',
+    verificationObjectives: row.engineeringObligation?.verificationObjectives || (isHazard && input.verification ? [input.verification] : []),
+    rationale: fallback.rationale,
+    reviewIssues: [issue],
+  }, [entry], [], fallback);
+  return isHazard ? { ...retained, source: 'hazard-derived' } : retained;
+}
+
+function numberEvidenceObligations(rows, kind) {
+  const prefix = obligationStages[kind].prefix;
+  return rows.map((row, index) => ({ ...row, id: `${prefix}-${String(index + 1).padStart(3, '0')}` }));
+}
+
+async function deriveEvidenceStage(kind, entries, { projectName, repoName, onProgress, legacyBatches = false }) {
+  const systemEvidence = kind === ARTIFACT_KINDS.SYSTEM;
+  return draftEvidenceObligations({
+    entries, artifact: obligationStages[kind].artifact, projectName, repoName, onProgress, batchRows: ASSURANCE_BATCH_MAX_ROWS,
+    requestBatches: options => requestAssuranceBatches({
+      ...options, systemEvidence, evidenceBudget: systemEvidence || (kind === ARTIFACT_KINDS.SOFTWARE && !legacyBatches),
+    }),
+    assemble: (draft, supporting, contextual) => assembleEvidenceObligation(kind, draft, supporting, contextual),
+    preserve: (entry, issue) => retainedObligation(kind, entry, issue),
+  });
+}
+
+async function deriveSoftwareObligationDraft({
+  cbaRows = [], hazardAnalysis = null, projectName = '', repoName = '', onProgress = null, selectedHazards, architectureEvidence, legacyBatches,
+} = {}) {
+  assertHazardRequirementsReady(hazardAnalysis);
+  cbaRows = softwareRequirementSource(cbaRows).rows;
+  if (!cbaRows.length) throw new Error('Generate or load a functional decomposition before deriving software requirements.');
+  const evidence = { failedBatches: 0, failures: [] };
+  const progress = update => onProgress?.(update);
+  Object.assign(progress, onProgress, { derivationEvidence: evidence });
+  progress({ message: 'Indexing architecture neighborhoods and saved hazard obligations…' });
+  const safetyRows = selectedHazards || [];
+  const retainedSafetyRows = [];
+  let hazardRows = 0, eligible = 0, hazardBytes = 0;
+  if (selectedHazards === undefined) {
+    for await (const batch of streamHazardSoftwareRequirements(hazardAnalysis, { signal: onProgress?.signal, includeStpaObligations: true })) {
+      hazardRows += batch.scanned;
+      eligible += batch.eligible;
+      for (const row of batch.rows) {
+        hazardBytes += promptBytes(row);
+        if (hazardBytes <= SOFTWARE_HAZARD_EVIDENCE_BYTES) safetyRows.push(row);
+        else retainedSafetyRows.push(row);
+      }
+    }
+  }
+  const { entries, unresolved } = (architectureEvidence || softwareObligationInputs(cbaRows)).withSafetyRows(safetyRows);
+  const drafted = await deriveEvidenceStage(ARTIFACT_KINDS.SOFTWARE, entries, { projectName, repoName, onProgress: progress, legacyBatches });
+  const rows = numberEvidenceObligations([
+    ...drafted,
+    ...unresolved.map(entry => retainedObligation(ARTIFACT_KINDS.SOFTWARE, entry, entry.mappingBasis === 'external'
+      ? 'The saved source allocates this obligation outside the software boundary.'
+      : 'The saved hazard obligation has no unique software allocation.')),
+  ], ARTIFACT_KINDS.SOFTWARE);
+  for (const row of retainedSafetyRows) rows.push(row);
+  const importedSafetyRows = safetyRows.length + retainedSafetyRows.length;
+  rows.derivationReport = {
+    ...evidence, evidenceBased: true,
+    functionalRows: rows.length,
+    partialRows: rows.filter(row => row.derivationStatus === 'partial').length,
+    fallbackRows: rows.filter(row => /fallback/.test(row.source)).length,
+    hazardRows, importedSafetyRows, excludedSafetyRows: hazardRows - eligible,
+    missingRequirementRows: Math.max(0, eligible - importedSafetyRows),
+    unresolvedMappings: unresolved.filter(entry => entry.mappingBasis === 'unresolved').length,
+  };
+  return rows;
+}
+
+function deriveDownstreamObligations(kind, parents, args) {
+  return deriveWithEvidence(async options => numberEvidenceObligations(
+    await deriveEvidenceStage(kind, downstreamObligationInputs(parents), options), kind
+  ), args);
+}
+
+function deriveDownstream(kind, legacy, args = {}) {
+  const parents = args[obligationStages[kind].input];
+  if (!parents?.some(row => row.engineeringObligation)) return deriveWithEvidence(legacy, args);
+  return deriveDownstreamObligations(kind, parents, args);
+}
+
+export const deriveSystemRequirements = args => deriveDownstream(ARTIFACT_KINDS.SYSTEM, deriveSystemRequirementsImpl, args);
+export const deriveSubsystemRequirements = args => deriveDownstream(ARTIFACT_KINDS.SUBSYSTEM, deriveSubsystemRequirementsImpl, args);
+export const deriveDesignElements = args => deriveDownstream(ARTIFACT_KINDS.DESIGN, deriveDesignElementsImpl, args);
+
+function defaultDownstreamDerivation(kind, legacy, args = {}) {
+  const parents = args[obligationStages[kind].input];
+  return Array.isArray(parents) && parents.length
+    ? deriveDownstreamObligations(kind, parents, args)
+    : legacy(args);
+}
 
 export const DERIVE_BY_KIND = {
-  [ARTIFACT_KINDS.SOFTWARE]: deriveSoftwareRequirements,
-  [ARTIFACT_KINDS.SYSTEM]: deriveSystemRequirements,
-  [ARTIFACT_KINDS.SUBSYSTEM]: deriveSubsystemRequirements,
-  [ARTIFACT_KINDS.DESIGN]: deriveDesignElements,
+  [ARTIFACT_KINDS.SOFTWARE]: deriveSoftwareObligationDraft,
+  [ARTIFACT_KINDS.SYSTEM]: args => defaultDownstreamDerivation(ARTIFACT_KINDS.SYSTEM, deriveSystemRequirementsImpl, args),
+  [ARTIFACT_KINDS.SUBSYSTEM]: args => defaultDownstreamDerivation(ARTIFACT_KINDS.SUBSYSTEM, deriveSubsystemRequirementsImpl, args),
+  [ARTIFACT_KINDS.DESIGN]: args => defaultDownstreamDerivation(ARTIFACT_KINDS.DESIGN, deriveDesignElementsImpl, args),
 };

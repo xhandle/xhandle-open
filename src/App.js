@@ -47,6 +47,8 @@ import {createHazardRunRegistry} from './features/code-architecture-hazard-analy
 import {boundedHazardStorage} from './features/code-architecture-hazard-analysis/resilientHazardCheckpoint';
 import useDiagramAssuranceArtifacts from './features/code-architecture-assurance/useDiagramAssuranceArtifacts';
 import AnalysisModeModal from './features/code-architecture-context/AnalysisModeModal';
+import ArchitectureFollowOnOptions from './features/code-architecture-context/ArchitectureFollowOnOptions';
+import { hasArchitectureFollowOn, runArchitectureFollowOn } from './features/code-architecture-context/architectureFollowOn';
 import { assertArchitectureAppendDestination } from './features/code-architecture-context/appendCodeArchitecture';
 import { repositoryContextRequestIsCurrent, analysisConfigurationIsCurrent } from './features/code-architecture-context/repositoryContextRequest';
 import { getCbaMethodDraftHeaders } from "./components/haraFhaSharedWorkflow";
@@ -473,8 +475,6 @@ const CODE_ARCHITECTURE_REVIEW_ANALYSIS_OPTIONS = [
   { key: REVIEW_ANALYSIS_SECTIONS.HAZARD, label: "Hazard & Remediation" },
   { key: REVIEW_ANALYSIS_SECTIONS.SOFTWARE, label: "Software Requirements", artifactKind: ARTIFACT_KINDS.SOFTWARE },
   { key: REVIEW_ANALYSIS_SECTIONS.SYSTEM, label: "System Requirements", artifactKind: ARTIFACT_KINDS.SYSTEM },
-  { key: REVIEW_ANALYSIS_SECTIONS.SUBSYSTEM, label: "Subsystem Requirements", artifactKind: ARTIFACT_KINDS.SUBSYSTEM },
-  { key: REVIEW_ANALYSIS_SECTIONS.DESIGN, label: "System / Subsystem Design", artifactKind: ARTIFACT_KINDS.DESIGN },
   { key: REVIEW_ANALYSIS_SECTIONS.TRACEABILITY, label: "Traceability Matrix" },
 ];
 
@@ -1105,8 +1105,6 @@ const CODE_ARCHITECTURE_WORKBOOK_SHEET_OPTIONS = [
   { key: "hazard", label: "Hazard analysis" },
   { key: ARTIFACT_KINDS.SOFTWARE, label: "Software requirements" },
   { key: ARTIFACT_KINDS.SYSTEM, label: "System requirements" },
-  { key: ARTIFACT_KINDS.SUBSYSTEM, label: "Subsystem requirements" },
-  { key: ARTIFACT_KINDS.DESIGN, label: "System / subsystem design" },
   { key: "traceability", label: "Traceability matrix" },
   { key: "remediation", label: "Safety remediation" },
 ];
@@ -4093,30 +4091,36 @@ useEffect(() => {
   }
 }, [showCodeArchitectureRepoConfig, analyzeConfiguredRepo]);
 const [codeArchitectureFileSelectorOpen, setCodeArchitectureFileSelectorOpen] = useState(false);
+const [codeArchitectureFollowOnOptions, setCodeArchitectureFollowOnOptions] = useState({});
+const [codeArchitectureFollowOnStatus, setCodeArchitectureFollowOnStatus] = useState(null);
+const codeArchitectureFollowOnPlans = useRef(new Map());
 const codeArchitectureFileSelectorResolver = useRef(null);
 const [codeArchitectureAnalysisModeSelection, setCodeArchitectureAnalysisModeSelection] = useState(null);
 const codeArchitectureAnalysisModeResolver = useRef(null);
+const [codeArchitectureScenarioSelection, setCodeArchitectureScenarioSelection] = useState(null);
+const codeArchitectureScenarioResolver = useRef(null);
 const codeArchitectureConfigWorkflowRef = useRef(null);
 useEffect(() => {
-  for (const ref of [codeArchitectureFileSelectorResolver, codeArchitectureAnalysisModeResolver]) {
+  for (const ref of [codeArchitectureFileSelectorResolver, codeArchitectureAnalysisModeResolver, codeArchitectureScenarioResolver]) {
     if (ref.current && !analysisConfigurationIsCurrent(ref.current.context, repoContextDraftRef.current)) {
       ref.current(null); ref.current = null;
       setCodeArchitectureFileSelectorOpen(false);
       setCodeArchitectureAnalysisModeSelection(null);
+      setCodeArchitectureScenarioSelection(null);
     }
   }
 }, [codeArchitectureRepoDraft, showCodeArchitectureRepoConfig, codeArchitectureRepoConfigProjectId, codeArchitectureRepoConfigRepoId, section, activeCodeArchitectureProjectId]);
 useEffect(() => () => {
   codeArchitectureFileSelectorResolver.current?.(null);
   codeArchitectureAnalysisModeResolver.current?.(null);
+  codeArchitectureScenarioResolver.current?.(null);
 }, []);
 const [selectedCbaElement, setSelectedCbaElement] = useState(null);
 const [activeCodeArchitectureSelection, setActiveCodeArchitectureSelection] = useState(null);
 const [codeArchitectureWorkspaceTab, setCodeArchitectureWorkspaceTab] = useState("architecture");
-const codeArchitectureHazardCsvInputRef = useRef(null);
 const [codeArchitectureHazardSplitView, setCodeArchitectureHazardSplitView] = useState(false);
 const [codeArchitectureFunctionalViewMode, setCodeArchitectureFunctionalViewMode] = useState("architecture");
-const [codeArchitectureViewControlsTarget, setCodeArchitectureViewControlsTarget] = useState(null);
+const [codeArchitectureActionsTarget, setCodeArchitectureActionsTarget] = useState(null);
 const [codeArchitectureFolderView, setCodeArchitectureFolderView] = useState("projects");
 const [codeArchitectureArtifactFocus, setCodeArchitectureArtifactFocus] = useState(null);
 const [hazardRemediationTab, setHazardRemediationTab] = useState("hazard-analysis");
@@ -4670,6 +4674,7 @@ async function generateCodeArchitectureRepoContext() {
 
 function awaitCodeArchitectureFileTypes(files) {
   setCodeArchitectureRepoFilesForModal(files || []);
+  setCodeArchitectureFollowOnOptions({});
   setCodeArchitectureFileSelectorOpen(true);
   return new Promise((resolve) => {
     codeArchitectureFileSelectorResolver.current = Object.assign(resolve, { context: repoContextDraftRef.current });
@@ -4681,6 +4686,28 @@ function awaitCodeArchitectureAnalysisMode(extensions) {
   return new Promise(resolve => {
     codeArchitectureAnalysisModeResolver.current = Object.assign(resolve, { context: repoContextDraftRef.current });
   });
+}
+
+function awaitCodeArchitectureScenarios(project, repoConfig) {
+  const contexts = project.id === activeCodeArchitectureProjectId && savedCodeHazardSelection.selection?.contexts
+    ? savedCodeHazardSelection.selection.contexts
+    : loadCodeArchitectureHazardContexts({projectId:project.id});
+  const owner = {id:project.id, name:project.name, workspaceType:'code-architecture', contexts};
+  setCodeArchitectureScenarioSelection({
+    owner, owners:[owner],
+    sourceName:repoConfig.repoName || repoConfig.folderName || repoConfig.repoId || 'this source',
+    projectContext:[repoConfig.analysisContext?.text, repoConfig.operationalContext].filter(Boolean).join('\n\n'),
+  });
+  return new Promise(resolve => {
+    codeArchitectureScenarioResolver.current = Object.assign(resolve, { context: repoContextDraftRef.current });
+  });
+}
+
+function completeCodeArchitectureScenarioSelection(contexts) {
+  const resolve = codeArchitectureScenarioResolver.current;
+  codeArchitectureScenarioResolver.current = null;
+  setCodeArchitectureScenarioSelection(null);
+  resolve?.(contexts);
 }
 
 async function saveCodeArchitectureRepoConfig({ analyze = false } = {}) {
@@ -4703,6 +4730,7 @@ async function saveCodeArchitectureRepoConfig({ analyze = false } = {}) {
     const existing = project.repos?.find(entry => codeArchitectureReposMatch(entry, verified.repoConfig));
     const sameSource = existing && codeArchitectureReposMatch(existing, { ...verified.repoConfig, id: null });
     let selectedExtensions = sameSource ? existing.selectedExtensions || [] : [];
+    let followOn;
     if (analyze) {
       const supported = filterSelectableRepoFiles(verified.repoFiles);
       if (!supported.length) {
@@ -4710,7 +4738,9 @@ async function saveCodeArchitectureRepoConfig({ analyze = false } = {}) {
         return;
       }
       setInitialFileTypes(selectedExtensions);
-      selectedExtensions = await awaitCodeArchitectureFileTypes(supported);
+      const selection = await awaitCodeArchitectureFileTypes(supported);
+      selectedExtensions = selection?.extensions;
+      followOn = selection?.followOn;
       if (!current()) return;
       if (!selectedExtensions?.length) {
         setCodeArchitectureRepoConfigMessage("Analysis cancelled. No file types selected.");
@@ -4738,6 +4768,11 @@ async function saveCodeArchitectureRepoConfig({ analyze = false } = {}) {
         analysisMode = await awaitCodeArchitectureAnalysisMode(selectedExtensions);
         if (!current() || !analysisMode) return;
       }
+      if (followOn?.safety) {
+        const operationalContexts = await awaitCodeArchitectureScenarios(project, repoConfig);
+        if (!current() || !operationalContexts?.length) return;
+        followOn = {...followOn, operationalContexts};
+      }
       const latest = await readPublishedArchitectureState(scope, { summaryOnly: true });
       if (!current()) return;
       if (latest.identity !== expectedBaseIdentity) throw new Error('The saved analysis changed. Click Analyze again to review the current results before proceeding.');
@@ -4754,7 +4789,7 @@ async function saveCodeArchitectureRepoConfig({ analyze = false } = {}) {
         repoConfig,
         selectedExtensions,
         analysisContext: repoConfig.analysisContext,
-        analysisMode, expectedBaseIdentity,
+        analysisMode, expectedBaseIdentity, followOn,
       });
     } else {
       setCodeArchitectureRepoConfigMessage("Repository saved.");
@@ -4922,7 +4957,7 @@ function filterCodeArchitectureReviewItemsForRepo(project, repo, items = results
   });
 }
 
-async function collectCodeArchitectureRepoAnalysis(project, repo, {artifactKinds = [ARTIFACT_KINDS.SOFTWARE, ARTIFACT_KINDS.SYSTEM, ARTIFACT_KINDS.SUBSYSTEM, ARTIFACT_KINDS.DESIGN]} = {}) {
+async function collectCodeArchitectureRepoAnalysis(project, repo, {artifactKinds}) {
   const repoIds = codeArchitectureRepoIdentityCandidates(repo);
   const artifactRows = {};
   await Promise.all(artifactKinds.map(async (kind) => {
@@ -5272,14 +5307,12 @@ async function collectCodeArchitectureWorkbookRepoData(project, repo) {
     ? { rows: cbaTableData, sourceKey: primaryKey }
     : await readCodeArchitectureRowsForRepo(project, repo, primaryKey);
   const cbaRows = ensureCodeArchitectureTraceIds(readResult.rows || []);
-  const artifactKinds = [ARTIFACT_KINDS.SOFTWARE, ARTIFACT_KINDS.SYSTEM, ARTIFACT_KINDS.SUBSYSTEM, ARTIFACT_KINDS.DESIGN].filter(kind=>codeArchitectureWorkbookExportSheets.includes('traceability') || codeArchitectureWorkbookExportSheets.includes(kind));
+  const artifactKinds = [ARTIFACT_KINDS.SOFTWARE, ARTIFACT_KINDS.SYSTEM].filter(kind=>codeArchitectureWorkbookExportSheets.includes('traceability') || codeArchitectureWorkbookExportSheets.includes(kind));
   const analysis = await collectCodeArchitectureRepoAnalysis(project, repo, {artifactKinds});
   const artifactRows = analysis.artifactRows || {};
   const artifacts = {
     softwareRows: artifactRows[ARTIFACT_KINDS.SOFTWARE] || [],
     systemRows: artifactRows[ARTIFACT_KINDS.SYSTEM] || [],
-    subsystemRows: artifactRows[ARTIFACT_KINDS.SUBSYSTEM] || [],
-    designRows: artifactRows[ARTIFACT_KINDS.DESIGN] || [],
   };
   return {
     repo,
@@ -5345,23 +5378,19 @@ async function exportCodeArchitectureWorkbook() {
       [
         ARTIFACT_KINDS.SOFTWARE,
         ARTIFACT_KINDS.SYSTEM,
-        ARTIFACT_KINDS.SUBSYSTEM,
-        ARTIFACT_KINDS.DESIGN,
       ].forEach((kind) => {
         if (!codeArchitectureWorkbookExportSheets.includes(kind)) return;
         const definition = ARTIFACT_DEFINITIONS[kind];
         const artifactRowsByKind = {
           [ARTIFACT_KINDS.SOFTWARE]: repoData.artifacts.softwareRows,
           [ARTIFACT_KINDS.SYSTEM]: repoData.artifacts.systemRows,
-          [ARTIFACT_KINDS.SUBSYSTEM]: repoData.artifacts.subsystemRows,
-          [ARTIFACT_KINDS.DESIGN]: repoData.artifacts.designRows,
         };
         appendJsonSheet(
           XLSX,
           workbook,
           usedSheetNames,
           `${prefix} ${definition?.idPrefix || kind}`,
-          rowsForCodeArchitectureColumns(artifactRowsByKind[kind] || [], definition?.columns || [])
+          rowsForCodeArchitectureColumns(artifactRowsByKind[kind] || [], definition?.columns.filter(column => !column.legacyLink) || [])
         );
       });
       if (codeArchitectureWorkbookExportSheets.includes("traceability")) {
@@ -5536,6 +5565,7 @@ async function handleBaselineRepo({
   resumeCheckpointKey,
   analysisMode,
   expectedBaseIdentity,
+  followOn,
 } = {}) {
   if (codeArchitectureAnalysisInFlightRef.current) return;
   setSection("code-architecture");
@@ -5574,6 +5604,12 @@ async function handleBaselineRepo({
   const storageKey = targetProject?.id && effectiveRepoConfig?.id
     ? codeArchitectureRowsKey(targetProject.id, effectiveRepoConfig.id)
     : `cba:${finalOwner}/${finalRepo}`;
+  if (followOn) {
+    if (hasArchitectureFollowOn(followOn)) codeArchitectureFollowOnPlans.current.set(storageKey, followOn);
+    else codeArchitectureFollowOnPlans.current.delete(storageKey);
+    setCodeArchitectureFollowOnStatus(previous => previous?.scope === storageKey ? null : previous);
+  }
+  const followOnPlan = codeArchitectureFollowOnPlans.current.get(storageKey);
   const id = `cba-${targetProject?.id || finalOwner}/${effectiveRepoConfig?.id || finalRepo}`;
   const sourceRunId = `code-architecture-functional-${targetProject?.id || "default"}-${effectiveRepoConfig?.id || finalRepo}-${Date.now()}`;
   setCodeArchitectureFunctionalReviewRunId(sourceRunId);
@@ -5654,6 +5690,7 @@ async function handleBaselineRepo({
     const generatedRowCount = Array.isArray(resultRows) ? resultRows.length : 0;
     const openTableFirstForLargeResult = generatedRowCount > 300;
     let generatedRowsPersisted = generatedRowCount === 0;
+    let publishedRepo;
     if (targetProject?.id && effectiveRepoConfig?.id) {
       const rows = resultRows;
       const metadata = resultMetadata;
@@ -5680,6 +5717,7 @@ async function handleBaselineRepo({
         filesFound: metadata.filesFound || effectiveRepoConfig.filesFound || 0,
         lastAnalyzedAt: new Date().toISOString(),
       };
+      publishedRepo = updatedRepo;
       upsertCodeArchitectureRepo(targetProject.id, updatedRepo, { setActive: codeArchitectureScopeRef.current === storageKey });
       try {
         localStorage.setItem(codeArchitectureMetaKey(targetProject.id, effectiveRepoConfig.id), JSON.stringify({
@@ -5765,12 +5803,75 @@ async function handleBaselineRepo({
     } else {
       finishActivity(id, "success", `Architecture ready${metricsSuffix}`);
     }
-    if (codeArchitectureScopeRef.current !== storageKey) return;
-    setSection("code-architecture");
-    setCodeArchitectureWorkspaceTab("architecture");
-    setCodeArchitectureFunctionalTableOpenKey(openTableFirstForLargeResult ? `generated-${Date.now()}` : null);
-    setHighlightedCodeArchitectureFunctionalRowIndex(null);
-    setPendingCodeArchitectureDiagramTarget(null);
+    if (codeArchitectureScopeRef.current === storageKey) {
+      setSection("code-architecture");
+      setCodeArchitectureWorkspaceTab("architecture");
+      setCodeArchitectureFunctionalTableOpenKey(openTableFirstForLargeResult ? `generated-${Date.now()}` : null);
+      setHighlightedCodeArchitectureFunctionalRowIndex(null);
+      setPendingCodeArchitectureDiagramTarget(null);
+    }
+    if (followOnPlan) {
+      // The architecture is already published. Repository navigation can
+      // load it normally while the selected follow-on work continues.
+      codeArchitectureAnalysisScopeRef.current = null;
+      const activityId = `${id}-follow-on`;
+      let safetySaved = false;
+      let previousStage = '', lastProgress = 0;
+      const status = (state, message) => setCodeArchitectureFollowOnStatus({ scope: storageKey, state, message, safetySaved });
+      startActivity(activityId, {
+        title: 'Architecture follow-on generation',
+        project: { id: targetProjectId, name: targetProject?.name || 'Code architecture', workspace: 'code-architecture' },
+        step: 0, total: 0, message: 'Preparing selected outputs…',
+      });
+      status('running', 'Preparing selected outputs…');
+      try {
+        if (!generatedRowsPersisted || !rowCount || !publishedRepo) throw new Error('Save an architecture with source relationships before generating the selected outputs.');
+        const { signal } = analysisController;
+        const { identity } = await readPublishedArchitectureState(storageKey, { summaryOnly: true, signal });
+        const results = await runArchitectureFollowOn({
+          options: followOnPlan, project: targetProject, repo: publishedRepo, cbaRows: resultRows, signal,
+          organization: getProjectOrganizationCalibration(targetProject.id),
+          hazardRegistry: codeHazardRunsRef.current,
+          verifyArchitecture: async () => {
+            await flushArchitectureWrites(storageKey);
+            const current = await readPublishedArchitectureState(storageKey, { summaryOnly: true, signal });
+            if (current.identity !== identity) throw new Error('The saved architecture changed during generation. Use the current architecture to finish derivation.');
+          },
+          confirmContinuation: ({ calls }) => codeArchitectureScopeRef.current === storageKey && window.confirm(
+            `STPA needs up to ${calls} additional model requests to recover incomplete output. Continue?`
+          ),
+          onProgress: ({ stage, message, step, completed, total }) => {
+            const now = performance.now();
+            if (stage === previousStage && now - lastProgress < 150) return;
+            previousStage = stage;
+            lastProgress = now;
+            status('running', message);
+            updateActivity(activityId, { step: completed ?? step ?? 0, total: total || 0, message });
+          },
+          onStageComplete: stage => { if (stage === 'Safety analysis') safetySaved = true; },
+          onSafetyState: (scope, record) => {
+            if (codeHazardScopeRef.current !== scope) return;
+            setIsRunningCodeArchitectureHazard(record.running);
+            setCodeArchitectureHazardProgress(record.progress);
+            codeArchitectureHazardAbortRef.current = record.running ? record.controller : null;
+            if (record.run) commitCodeArchitectureHazardRun(record.run);
+          },
+        });
+        const saved = [results.safety && 'safety analysis',
+          results.software && `${results.software} software requirement${results.software === 1 ? '' : 's'}`,
+          results.system && `${results.system} system requirement${results.system === 1 ? '' : 's'}`].filter(Boolean);
+        const message = `Saved ${saved.join(', ')}.`;
+        status('complete', message);
+        finishActivity(activityId, 'success', message);
+      } catch (error) {
+        const canceled = analysisController.signal.aborted || error.name === 'AbortError';
+        const message = canceled ? 'Follow-on generation stopped. Completed results are available.' : error.message;
+        status(canceled ? 'canceled' : 'error', message);
+        finishActivity(activityId, canceled ? 'canceled' : 'error', message);
+      } finally {
+        codeArchitectureFollowOnPlans.current.delete(storageKey);
+      }
+    }
   } catch (e) {
     if (analysisController.signal.aborted) {
       finishActivity(id, "canceled", "Architecture analysis stopped. Saved progress is available for retry.");
@@ -8134,8 +8235,6 @@ useEffect(() => {
     Promise.all([
       loadArtifactRowsAsync(ARTIFACT_KINDS.SOFTWARE, projectId, repoId),
       loadArtifactRowsAsync(ARTIFACT_KINDS.SYSTEM, projectId, repoId),
-      loadArtifactRowsAsync(ARTIFACT_KINDS.SUBSYSTEM, projectId, repoId),
-      loadArtifactRowsAsync(ARTIFACT_KINDS.DESIGN, projectId, repoId),
     ]).catch((error) => {
       console.warn("[code-architecture-assurance] Failed to prefetch artifact rows", error);
     });
@@ -9936,9 +10035,10 @@ const handleGenerateAgentReport = async (customPromptOverride = null) => {
   }, [codeArchitectureProjects]);
 
   const handleOpenCodeArchitectureArtifactRows = useCallback((tab, rowIds) => {
+    if (tab !== ARTIFACT_KINDS.SOFTWARE && tab !== ARTIFACT_KINDS.SYSTEM) return;
     const ids = Array.isArray(rowIds) ? rowIds : [rowIds];
     const cleanIds = ids.map((id) => String(id || "").trim()).filter(Boolean);
-    if (!tab || !cleanIds.length) return;
+    if (!cleanIds.length) return;
 
     setSection("code-architecture");
     setCodeArchitectureWorkspaceTab(tab);
@@ -11390,8 +11490,6 @@ const handleGenerateAgentReport = async (customPromptOverride = null) => {
       const assuranceTabsByType = {
         code_architecture_software_requirement: ARTIFACT_KINDS.SOFTWARE,
         code_architecture_system_requirement: ARTIFACT_KINDS.SYSTEM,
-        code_architecture_subsystem_requirement: ARTIFACT_KINDS.SUBSYSTEM,
-        code_architecture_design_element: ARTIFACT_KINDS.DESIGN,
       };
       if (assuranceTabsByType[artifactType]) {
         setCodeArchitectureWorkspaceTab(assuranceTabsByType[artifactType]);
@@ -14830,8 +14928,10 @@ Rules:
     const codeHazardOrganizationCalibration = getProjectOrganizationCalibration(cbaProjectId);
     const actId = `cba-hazard-${cbaProjectId || "default"}-${repoId}`;
     const runScope=codeHazardScopeRef.current;
+    const recoveredScenarios=options.scenarioRecovery && codeHazardRunsRef.current.get(runScope)?.scenarioContexts;
     const record=codeHazardRunsRef.current.start(runScope);
     if(!record)return;
+    if(recoveredScenarios)record.scenarioContexts=recoveredScenarios;
     if(!options.automaticReview)resumeAutomaticStpaReview(runScope);
     const abortController=record.controller;
     codeArchitectureHazardAbortRef.current=abortController;
@@ -14872,8 +14972,9 @@ Rules:
         method: selectedMethod,
         repoMeta,
         projectId: cbaProjectId,
-        operationalContexts: codeArchitectureHazardContexts,
-        selectedOperationalContextId: selectedCodeArchitectureHazardContextId,
+        operationalContexts: recoveredScenarios || codeArchitectureHazardContexts,
+        selectedOperationalContextId: recoveredScenarios ? 'all' : selectedCodeArchitectureHazardContextId,
+        scenarioSelectionScope: recoveredScenarios ? 'run' : undefined,
         organizationContext: codeHazardOrganizationCalibration.context,
         organizationProfileProvenance: codeHazardOrganizationCalibration.context ? {
           profileId: codeHazardOrganizationCalibration.profileId,
@@ -15443,11 +15544,19 @@ const currentCbaOrganizationContext = useMemo(
   [activeCodeArchitectureProjectId, organizationProfileRevision, showSettingsModal]
 );
 
+const [savedRunScenarioFilter, setSavedRunScenarioFilter] = useState(null);
+const runScopedScenarios = hazardRestoration.scopeReady && codeArchitectureHazardRun?.scenarioSelectionScope === 'run'
+  ? codeArchitectureHazardRun
+  : null;
+const visibleHazardContexts = runScopedScenarios?.operationalContexts || codeArchitectureHazardContexts;
+const visibleHazardContextId = runScopedScenarios
+  ? (savedRunScenarioFilter?.run === runScopedScenarios.id ? savedRunScenarioFilter.context : 'all')
+  : selectedCodeArchitectureHazardContextId;
 const hazardPreparedViewRef = useHazardPreparationCache({
   latestRun: hazardRestoration.scopeReady ? codeArchitectureHazardRun : null,
   cbaRows: projectScopedHazardRows,
-  operationalContexts: codeArchitectureHazardContexts,
-  selectedOperationalContextId: selectedCodeArchitectureHazardContextId,
+  operationalContexts: visibleHazardContexts,
+  selectedOperationalContextId: visibleHazardContextId,
   organizationContext: currentCbaOrganizationContext,
 }, `${activeCodeArchitectureProjectId}:${hazardConnectionId}`);
 
@@ -15820,8 +15929,6 @@ const analysisCountsForRepo = useCallback(async ({ project, repo }) => {
   await Promise.all([
     ARTIFACT_KINDS.SOFTWARE,
     ARTIFACT_KINDS.SYSTEM,
-    ARTIFACT_KINDS.SUBSYSTEM,
-    ARTIFACT_KINDS.DESIGN,
   ].map(async (kind) => {
     const counts = await Promise.all(repoIds.map(async (repoId) => {
       if(projectId && repoId){const {latestBoundedArtifact}=await import('./features/code-architecture-assurance/boundedSoftwareRequirements');const paged=await latestBoundedArtifact(kind,projectId,repoId);if(paged)return paged.committed;}
@@ -15844,8 +15951,6 @@ const analysisCountsForRepo = useCallback(async ({ project, repo }) => {
     [REVIEW_ANALYSIS_SECTIONS.HAZARD]: Math.max(hazardSummaryRowCount(hazardRun), remediationCount),
     [REVIEW_ANALYSIS_SECTIONS.SOFTWARE]: artifactCounts[ARTIFACT_KINDS.SOFTWARE] || 0,
     [REVIEW_ANALYSIS_SECTIONS.SYSTEM]: artifactCounts[ARTIFACT_KINDS.SYSTEM] || 0,
-    [REVIEW_ANALYSIS_SECTIONS.SUBSYSTEM]: artifactCounts[ARTIFACT_KINDS.SUBSYSTEM] || 0,
-    [REVIEW_ANALYSIS_SECTIONS.DESIGN]: artifactCounts[ARTIFACT_KINDS.DESIGN] || 0,
     [REVIEW_ANALYSIS_SECTIONS.TRACEABILITY]: traceabilityCount,
   };
 }, [codeArchitectureHazardRun, hazardSummaryRowCount, repoIdentityCandidatesForReview, safetyRemediationFindingCountForRepo]);
@@ -18129,53 +18234,32 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
 
     {activeCodeArchitectureProject && (
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden pb-3">
-        <div className="mb-2 flex shrink-0 items-start justify-end gap-2 border-b border-slate-200 pb-1.5">
+        <div className="mb-1.5 flex shrink-0 items-start justify-end gap-1 border-b border-slate-200 pb-1">
           {cbaLoading && activeCodeArchitectureRepo && codeArchitectureWorkspaceTab === 'architecture'
             && savedCodeHazardSelection.ready && projectHazardEnabled
             && !codeArchitectureAnalysisAbortRef.current && !isRunningCodeArchitectureHazard && (
             <div className="flex min-w-0 flex-1">
-              <button type="button" className="rounded-lg bg-slate-100 px-3 py-1.5 text-sm font-semibold text-slate-700 hover:bg-slate-200"
+              <button type="button" className="min-h-6 whitespace-nowrap rounded-md bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-700 hover:bg-slate-200"
                 onClick={() => { setHazardRemediationTab('hazard-analysis'); setCodeArchitectureWorkspaceTab('safety'); }}>
                 Hazard &amp; Remediation
               </button>
             </div>
           )}
           {!cbaLoading && activeCodeArchitectureRepo && (cbaTableData.length > 0 || isolateHazardArchitecture) && (
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setCodeArchitectureWorkspaceTab("architecture")}
-                className={`rounded-lg px-3 py-1.5 text-sm font-semibold ${
-                  codeArchitectureWorkspaceTab === "architecture"
-                    ? "bg-blue-600 text-white"
-                    : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-                }`}
-              >
-                Architecture Diagram
-              </button>
-              <button
-                type="button"
-                onClick={() => setCodeArchitectureWorkspaceTab("safety")}
-                className={`rounded-lg px-3 py-1.5 text-sm font-semibold ${
-                  codeArchitectureWorkspaceTab === "safety"
-                    ? "bg-blue-600 text-white"
-                    : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-                }`}
-              >
-                Hazard & Remediation
-              </button>
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
               {[
+                ["architecture", "Architecture Diagram"],
+                ["safety", "Hazard & Remediation"],
                 [ARTIFACT_KINDS.SOFTWARE, "Software Requirements"],
                 [ARTIFACT_KINDS.SYSTEM, "System Requirements"],
-                [ARTIFACT_KINDS.SUBSYSTEM, "Subsystem Requirements"],
-                [ARTIFACT_KINDS.DESIGN, "System / Subsystem Design"],
                 ["traceability-matrix", "Traceability Matrix"],
               ].map(([tab, label]) => (
                 <button
                   key={tab}
                   type="button"
                   onClick={() => setCodeArchitectureWorkspaceTab(tab)}
-                  className={`rounded-lg px-3 py-1.5 text-sm font-semibold ${
+                  aria-pressed={codeArchitectureWorkspaceTab === tab}
+                  className={`min-h-6 whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-semibold ${
                     codeArchitectureWorkspaceTab === tab
                       ? "bg-blue-600 text-white"
                       : "bg-slate-100 text-slate-700 hover:bg-slate-200"
@@ -18189,31 +18273,60 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
           <div className="flex shrink-0 items-center gap-2">
             <ActionsMenu
               label="Code architecture actions"
-              className={dockOpen && dockCollapsed ? 'mr-16' : ''}
+              className={`[&>summary]:h-6 [&>summary]:w-6 [&>summary]:text-lg ${dockOpen && dockCollapsed ? "mr-16" : ""}`}
             >
               <div
-                className="absolute right-0 top-9 z-50 w-52 overflow-hidden rounded-lg border border-gray-200 bg-white py-1 text-left shadow-lg"
+                className="absolute right-0 top-7 z-50 w-64 overflow-hidden rounded-lg border border-gray-200 bg-white py-1 text-left shadow-lg"
                 onClick={(event) => {
                   if (event.target.closest('button:not(:disabled)')) event.currentTarget.closest('details')?.removeAttribute('open');
                 }}
               >
-                <div ref={setCodeArchitectureViewControlsTarget} />
-                <button type="button" className="w-full px-3 py-2 text-left text-sm hover:bg-gray-50" onClick={() => {
-                  setContinuousAssuranceTarget({projectId:activeCodeArchitectureProject.id,repoId:activeCodeArchitectureProject.activeRepoId});
-                  setSection('continuous-assurance');
-                }}>Continuous assurance</button>
-                <button type="button" className="w-full px-3 py-2 text-left text-sm hover:bg-gray-50" onClick={() => {setCodeArchitectureProjectExportSelection(activeCodeArchitectureProject.id);setCodeArchitectureProjectExportMsg('');setCodeArchitectureArchiveDownload(null);setShowCodeArchitectureProjectExport(true);}}>Export project analyses</button>
-                <button type="button" className="w-full px-3 py-2 text-left text-sm hover:bg-gray-50" onClick={() => codeArchitectureProjectImportInputRef.current?.click()}>Import project file</button>
-                <button
-                  type="button"
-                  onClick={() => codeArchitectureFunctionalExportRef.current?.()}
-                  disabled={cbaLoading || codeArchitectureWorkspaceTab !== "architecture" || !canExportCodeArchitectureCsv}
-                  className="inline-flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
-                  title="Export the current functional decomposition as CSV; table filters are respected"
-                >
-                  <Download size={15} />
-                  Export CSV
-                </button>
+                <div ref={setCodeArchitectureActionsTarget} />
+                {codeArchitectureWorkspaceTab === "architecture" && (
+                  <>
+                    {canExportCodeArchitectureCsv && !cbaLoading && (
+                      <button
+                        type="button"
+                        onClick={() => codeArchitectureFunctionalExportRef.current?.()}
+                        className="inline-flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50"
+                        title="Export the current functional decomposition as CSV; table filters are respected"
+                      >
+                        <Download size={15} />
+                        Export CSV
+                      </button>
+                    )}
+                    <button type="button" className="w-full px-3 py-2 text-left text-sm hover:bg-gray-50" onClick={() => codeArchitectureProjectImportInputRef.current?.click()}>Import project file</button>
+                    {activeCodeArchitectureRepo && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => openCodeArchitectureRepoConfig(activeCodeArchitectureProject.id, activeCodeArchitectureRepo.id)}
+                          className="inline-flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50"
+                        >
+                          <SettingsIcon size={15} />
+                          GitHub config
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openCodeArchitectureRepoConfig(activeCodeArchitectureProject.id, null)}
+                          className="inline-flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50"
+                        >
+                          <Plus size={15} />
+                          Repo
+                        </button>
+                        <button
+                          type="button"
+                          disabled={cbaLoading}
+                          onClick={() => openCodeArchitectureRepoConfig(activeCodeArchitectureProject.id, activeCodeArchitectureRepo.id, true)}
+                          className="inline-flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <Sparkles size={15} />
+                          Analyze
+                        </button>
+                      </>
+                    )}
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -18222,52 +18335,12 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
                     setCodeArchitectureWorkbookExportMsg("");
                     setShowCodeArchitectureWorkbookExport(true);
                   }}
-                  className="inline-flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
+                  className="inline-flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50"
                   title="Export project analysis sheets as an Excel workbook"
                 >
                   <Download size={15} />
                   Export workbook (XLSX)
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (codeArchitectureWorkspaceTab === "safety" && hazardRemediationTab === "hazard-analysis") codeArchitectureHazardCsvInputRef.current?.click();
-                    else codeArchitectureProjectImportInputRef.current?.click();
-                  }}
-                  className="inline-flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
-                  title={codeArchitectureWorkspaceTab === "safety" && hazardRemediationTab === "hazard-analysis"
-                    ? "Import reviewed hazard analysis CSV updates" : "Import functional decomposition CSV into this project, or JSON as a new project"}
-                >
-                  <FileText size={15} />
-                  Import
-                </button>
-                <button
-                  type="button"
-              onClick={() => openCodeArchitectureRepoConfig(activeCodeArchitectureProject.id, activeCodeArchitectureRepo?.id || null)}
-              className="inline-flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <SettingsIcon size={15} />
-              GitHub config
-            </button>
-            <button
-              type="button"
-              onClick={() => openCodeArchitectureRepoConfig(activeCodeArchitectureProject.id, null)}
-              className="inline-flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <Plus size={15} />
-              Repo
-            </button>
-            {activeCodeArchitectureRepo && (
-              <button
-                type="button"
-                disabled={cbaLoading}
-                onClick={() => openCodeArchitectureRepoConfig(activeCodeArchitectureProject.id, activeCodeArchitectureRepo.id, true)}
-                className="inline-flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <Sparkles size={15} />
-                Analyze
-              </button>
-            )}
               </div>
             </ActionsMenu>
           </div>
@@ -18290,6 +18363,20 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
         />}
 
         {cbaLoadError && <div role="alert" className="rounded border border-red-200 bg-red-50 p-4 text-sm text-red-700">Unable to load or save this project: {cbaLoadError}</div>}
+        {codeArchitectureFollowOnStatus?.scope === activeCodeArchitectureRowsKey && (
+          <div role={codeArchitectureFollowOnStatus.state === 'error' ? 'alert' : 'status'}
+            className="flex shrink-0 flex-wrap items-center gap-2 rounded border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm">
+            <span>{codeArchitectureFollowOnStatus.message}</span>
+            {codeArchitectureFollowOnStatus.state === 'running' && <button type="button" className="font-semibold text-red-700"
+              onClick={()=>codeArchitectureAnalysisAbortRef.current?.abort()}>Stop follow-on generation</button>}
+            {codeArchitectureFollowOnStatus.safetySaved && <button type="button" className="font-semibold text-blue-700" onClick={()=>{
+              projectHazardScope.selectForProject(activeCodeArchitectureProjectId,'legacy');
+              setCodeArchitectureHazardMethod(SCENARIO_STPA);
+              setHazardRemediationTab('hazard-analysis');
+              setCodeArchitectureWorkspaceTab('safety');
+            }}>Open safety results</button>}
+          </div>
+        )}
         {cbaLoading
           ? (
             <div className="min-h-0 overflow-auto rounded-xl border bg-white p-8 text-gray-600 text-sm">
@@ -18323,13 +18410,13 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
                 actionable failures here; loading and upgrades belong to Hazards. */}
             {!hazardPagedView && (hazardRestoration.status === 'failed' || hazardRestoration.contextError) && <HazardRestorationNotice restoration={hazardRestoration} latestRun={codeArchitectureHazardRun} isRunning={isRunningCodeArchitectureHazard} />}
             {codeArchitectureWorkspaceTab === "architecture" ? (
-              <div className="min-h-0 flex-1 overflow-hidden rounded-xl border bg-white p-3">
+              <div className="min-h-0 flex-1 overflow-hidden">
                 <FunctionalDecompositionTable
                   key={activeCodeArchitectureRowsKey}
                   data={cbaTableData}
                   viewMode={codeArchitectureFunctionalViewMode}
                   showViewControls={false}
-                  viewControlsTarget={codeArchitectureViewControlsTarget}
+                  viewControlsTarget={codeArchitectureActionsTarget}
                   onExportTableChange={registerCodeArchitectureFunctionalExport}
                   onViewModeChange={setCodeArchitectureFunctionalViewMode}
                   projectId={activeCodeArchitectureProject.id}
@@ -18387,6 +18474,7 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
             ) : codeArchitectureWorkspaceTab === ARTIFACT_KINDS.SOFTWARE ? (
               <div className="min-h-0 flex-1">
                 <EngineeringArtifactPanel
+                  actionsTarget={codeArchitectureActionsTarget}
                   collaboratorSelection={activeCodeArchitectureSelection}
                   organizationContext={currentCbaOrganizationContext}
                   key={ARTIFACT_KINDS.SOFTWARE}
@@ -18405,6 +18493,7 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
             ) : codeArchitectureWorkspaceTab === ARTIFACT_KINDS.SYSTEM ? (
               <div className="min-h-0 flex-1">
                 <EngineeringArtifactPanel
+                  actionsTarget={codeArchitectureActionsTarget}
                   collaboratorSelection={activeCodeArchitectureSelection}
                   organizationContext={currentCbaOrganizationContext}
                   key={ARTIFACT_KINDS.SYSTEM}
@@ -18420,45 +18509,10 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
                   reviewMode={false}
                 />
               </div>
-            ) : codeArchitectureWorkspaceTab === ARTIFACT_KINDS.SUBSYSTEM ? (
-              <div className="min-h-0 flex-1">
-                <EngineeringArtifactPanel
-                  collaboratorSelection={activeCodeArchitectureSelection}
-                  organizationContext={currentCbaOrganizationContext}
-                  key={ARTIFACT_KINDS.SUBSYSTEM}
-                  kind={ARTIFACT_KINDS.SUBSYSTEM}
-                  cbaRows={cbaTableData}
-                  sourceRows={loadArtifactRows(ARTIFACT_KINDS.SYSTEM, activeCodeArchitectureProject.id, activeCodeArchitectureRepo.id)}
-                  project={activeCodeArchitectureProject}
-                  repo={activeCodeArchitectureRepo}
-                  focusTarget={!codeArchitectureArtifactFocus?.__scope || codeArchitectureArtifactFocus.__scope === activeCodeArchitectureRowsKey ? codeArchitectureArtifactFocus : null}
-                  onFocusResolved={handleCodeArchitectureArtifactFocusResolved}
-                  onOpenTrace={handleOpenCodeArchitectureAssuranceTrace}
-                  onCollaboratorSelectionChange={setActiveCodeArchitectureSelection}
-                  reviewMode={false}
-                />
-              </div>
-            ) : codeArchitectureWorkspaceTab === ARTIFACT_KINDS.DESIGN ? (
-              <div className="min-h-0 flex-1">
-                <EngineeringArtifactPanel
-                  collaboratorSelection={activeCodeArchitectureSelection}
-                  organizationContext={currentCbaOrganizationContext}
-                  key={ARTIFACT_KINDS.DESIGN}
-                  kind={ARTIFACT_KINDS.DESIGN}
-                  cbaRows={cbaTableData}
-                  sourceRows={loadArtifactRows(ARTIFACT_KINDS.SUBSYSTEM, activeCodeArchitectureProject.id, activeCodeArchitectureRepo.id)}
-                  project={activeCodeArchitectureProject}
-                  repo={activeCodeArchitectureRepo}
-                  focusTarget={!codeArchitectureArtifactFocus?.__scope || codeArchitectureArtifactFocus.__scope === activeCodeArchitectureRowsKey ? codeArchitectureArtifactFocus : null}
-                  onFocusResolved={handleCodeArchitectureArtifactFocusResolved}
-                  onOpenTrace={handleOpenCodeArchitectureAssuranceTrace}
-                  onCollaboratorSelectionChange={setActiveCodeArchitectureSelection}
-                  reviewMode={false}
-                />
-              </div>
             ) : codeArchitectureWorkspaceTab === "traceability-matrix" ? (
               <div className="min-h-0 flex-1">
                 <TraceabilityMatrixPanel
+                  actionsTarget={codeArchitectureActionsTarget}
                   cbaRows={cbaTableData}
                   project={activeCodeArchitectureProject}
                   repo={activeCodeArchitectureRepo}
@@ -18498,7 +18552,6 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
                       preparationCache={hazardPreparedViewRef}
                   collaboratorSelection={activeCodeArchitectureSelection}
                       organizationContext={currentCbaOrganizationContext}
-                      importInputRef={codeArchitectureHazardCsvInputRef}
                       cbaRows={projectScopedHazardRows}
                       startBlocked={!!projectScenarioError || !!hazardSelectionError || codeHazardResetBusy}
                       analysisBlocked={projectHazardScope.blocked || !!projectScenarioError || !!hazardSelectionError}
@@ -18565,9 +18618,11 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
                       onRestoreCleared={handleRestoreClearedCodeHazards}
                       isRunning={isRunningCodeArchitectureHazard}
                       progress={codeArchitectureHazardProgress}
-                      operationalContexts={codeArchitectureHazardContexts}
-                      selectedOperationalContextId={selectedCodeArchitectureHazardContextId}
-                      onSelectedOperationalContextChange={setSelectedCodeArchitectureHazardContextId}
+                      operationalContexts={visibleHazardContexts}
+                      selectedOperationalContextId={visibleHazardContextId}
+                      onSelectedOperationalContextChange={runScopedScenarios
+                        ? context=>setSavedRunScenarioFilter({run:runScopedScenarios.id,context})
+                        : setSelectedCodeArchitectureHazardContextId}
                       onManageOperationalContexts={() => setShowCodeArchitectureHazardContextManager(true)}
                       toolbarCollapsed={codeArchitectureHazardToolbarCollapsed}
                       onToolbarCollapsedChange={setCodeArchitectureHazardToolbarCollapsed}
@@ -18664,7 +18719,17 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
     </>}
   </div>
 
-{scenarioCatalogOpen && <ScenarioCatalogDialog owners={scenarioOwners}
+{codeArchitectureScenarioSelection ? <ScenarioCatalogDialog key="architecture-hazard-scenarios"
+  owners={codeArchitectureScenarioSelection.owners} initialOwner={codeArchitectureScenarioSelection.owner}
+  hazardSourceName={codeArchitectureScenarioSelection.sourceName}
+  onClose={()=>completeCodeArchitectureScenarioSelection(null)}
+  onApply={(_owner,contexts)=>completeCodeArchitectureScenarioSelection(contexts)}
+  onGenerate={(description,existingContexts)=>generateHazardOperationalContexts({
+    description, existingContexts,
+    projectName:codeArchitectureScenarioSelection.owner.name,
+    projectContext:codeArchitectureScenarioSelection.projectContext,
+    organizationContext:getProjectOrganizationCalibration(codeArchitectureScenarioSelection.owner.id).context,
+  })}/> : scenarioCatalogOpen && <ScenarioCatalogDialog owners={scenarioOwners}
   initialOwner={(showCodeArchitectureHazardContextManager || (!showHazardContextManager && section === 'code-architecture'))
     ? {id:activeCodeArchitectureProjectId,workspaceType:'code-architecture'}
     : section === 'projects' || showHazardContextManager ? {id:activeProjectId,workspaceType:'functional'} : null}
@@ -22785,14 +22850,15 @@ const updateRiskInProject = async (projectId, predicate) => {
           open={codeArchitectureFileSelectorOpen}
           files={codeArchitectureRepoFilesForModal}
           initialExtensions={initialFileTypes}
+          analysisOptions={<ArchitectureFollowOnOptions value={codeArchitectureFollowOnOptions} onChange={setCodeArchitectureFollowOnOptions} />}
           onCancel={() => {
             setCodeArchitectureFileSelectorOpen(false);
-            codeArchitectureFileSelectorResolver.current?.([]);
+            codeArchitectureFileSelectorResolver.current?.(null);
             codeArchitectureFileSelectorResolver.current = null;
           }}
           onConfirm={(selectedExtensions) => {
             setCodeArchitectureFileSelectorOpen(false);
-            codeArchitectureFileSelectorResolver.current?.(selectedExtensions || []);
+            codeArchitectureFileSelectorResolver.current?.({ extensions: selectedExtensions || [], followOn: codeArchitectureFollowOnOptions });
             codeArchitectureFileSelectorResolver.current = null;
           }}
         />

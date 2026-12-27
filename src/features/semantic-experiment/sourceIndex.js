@@ -5,6 +5,7 @@ import {digest} from './catalogFirst';
 import {resolveMessaging} from './sourceMessaging';
 
 import {sourceLanguage} from '../code-architecture-context/sourceLanguages';
+import {isBenignPythonRecovery} from '../code-architecture-context/pythonSourceInventory';
 
 const parsers = {
   python, cpp,
@@ -55,7 +56,9 @@ export function inspectUnit(path,text,sha) {
   tree.iterate({
     enter(ref){
       const n=ref.node;
-      if(n.type.isError && unit.errors.length<20)unit.errors.push('Syntax recovery at line '+line(n.from));
+      if(n.type.isError && unit.errors.length<20 && (language!=='python' || !isBenignPythonRecovery(n,text))){
+        unit.errors.push('Syntax recovery at line '+line(n.from));
+      }
       if(n.name==='ClassSpecifier'){
         const name=read(n.getChild('TypeIdentifier'));
         const base=read(n.getChild('BaseClassClause')).match(/^:\s*public\s+(?:\w+::)*(\w+)$/)?.[1];

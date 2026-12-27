@@ -33,7 +33,7 @@ module.exports = async ({page, cdp, result, args, out, app}) => {
   await project(); await page.locator('.react-flow__node-bidirectional').first().waitFor();
   const memory=async name=>{await cdp.send('HeapProfiler.collectGarbage');const sample=await page.evaluate(()=>({...window.__reviewMemory,reads:{...window.__reviewMemory.reads},retainedHeap:performance.memory?.usedJSHeapSize,dom:document.querySelectorAll('*').length}));report.phases.push({name,...sample});fs.writeFileSync(out+'.review-partial.json',JSON.stringify(result,null,2));};
   await memory('cold graph');
-  const tables=[['Software Requirements','SWR-0'],['System Requirements','SYS-0'],['Subsystem Requirements','SUB-0'],['System / Subsystem Design','DES-0'],['Traceability Matrix','TRACE-']];
+  const tables=[['Software Requirements','SWR-0'],['System Requirements','SYS-0'],['Traceability Matrix','TRACE-']];
   for(let cycle=0;cycle<3;cycle++){
     for(const [name,needle] of tables){
       console.log('review memory',cycle,name);
@@ -63,7 +63,7 @@ module.exports = async ({page, cdp, result, args, out, app}) => {
   await page.getByRole('button',{name:'Software Requirements',exact:true}).click();await page.locator('tbody').filter({hasText:'SWR-0'}).waitFor();
   const row=page.locator('tr[data-virtual-key]').filter({hasText:'SWR-0'}).first();
   await row.locator('button[title^="SWR requirement"]').click();await row.locator('textarea').first().fill('Review memory regression edit');
-  await page.getByRole('heading',{name:'Software Requirements',exact:true}).click();await page.waitForTimeout(1200);
+  await row.locator('textarea').first().press('Tab');await page.waitForTimeout(1200);
   report.beforeReload=await page.evaluate(()=>window.__reviewMemory);
   await page.reload();await project();
   await page.getByRole('button',{name:'Software Requirements',exact:true}).click();await page.getByRole('button',{name:'Review memory regression edit',exact:true}).waitFor();

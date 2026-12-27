@@ -9,6 +9,7 @@ const React=require('react');
 const {act}=React;
 const {createRoot}=require('react-dom/client');
 const Panel=require('./EngineeringArtifactPanel').default;
+const ActionsMenu=require('../../components/ActionsMenu').default;
 const {DERIVE_BY_KIND}=require('./artifactAI');
 const {loadArtifactRows,loadArtifactRowsAsync,saveArtifactRowsAsync}=require('./artifactUtils');
 const props={kind:'software-requirements',project:{id:'p',name:'Example'},repo:{id:'r'},cbaRows:[{from:'A',action:'Command',to:'B'}]};
@@ -20,6 +21,46 @@ beforeEach(()=>{
 });
 afterEach(()=>{act(()=>root.unmount());host.remove();});
 async function generate(){await act(async()=>[...host.querySelectorAll('button')].find(b=>b.textContent==='Derive from Functional Decomposition').click());}
+test('the workspace menu owns requirement commands and stays open while changing the resume option', async () => {
+  function Workspace() {
+    const [target, setTarget] = React.useState(null);
+    return <>
+      <ActionsMenu label="Code architecture actions"><div ref={setTarget}/></ActionsMenu>
+      <section aria-label="Software table"><Panel {...props} actionsTarget={target}/></section>
+    </>;
+  }
+  await act(async () => root.render(<Workspace/>));
+  const menu = host.querySelector('details');
+  const content = host.querySelector('section[aria-label="Software table"]');
+  expect(content.querySelector('h2')).toBeNull();
+  expect(content.textContent).not.toMatch(/(?:Functional|CSU) table:/);
+  const button = label => [...menu.querySelectorAll('button')].find(item => item.textContent === label);
+  for (const label of ['Refresh Sources', 'Derive from Functional Decomposition', 'Add Requirement', 'Clear Contents']) {
+    expect(button(label)).toBeDefined();
+    expect([...content.querySelectorAll('button')].some(item => item.textContent === label)).toBe(false);
+  }
+  act(() => { menu.open = true; menu.querySelector('input').click(); });
+  expect(menu.open).toBe(true);
+  expect(menu.querySelector('input').checked).toBe(false);
+  await act(async () => button('Derive from Functional Decomposition').click());
+  expect(menu.open).toBe(false);
+  expect(document.activeElement).toBe(menu.querySelector('summary'));
+  expect(DERIVE_BY_KIND['software-requirements']).toHaveBeenCalledTimes(1);
+  expect(menu.querySelector('input').checked).toBe(false);
+});
+
+test('the standard derive button publishes the structured trace without inheriting an unrelated approval', async () => {
+  loadArtifactRowsAsync.mockResolvedValue([{ id: 'SWR-001', internalId: 'old-row', requirementText: 'An approved requirement', approvedAt: '2026-01-01' }]);
+  const proposal = { id: 'SWR-001', internalId: 'draft-row', requirementText: 'The intake shall reject invalid records.',
+    engineeringObligation: { identity: 'stable-draft' }, obligationEvidence: [{ type: 'architecture', sourceId: 'FD-1', role: 'supports' }], approvedAt: null };
+  DERIVE_BY_KIND['software-requirements'].mockResolvedValue([proposal]);
+  await act(async () => root.render(<Panel {...props}/>));
+  expect(host.textContent).not.toContain('Draft by obligation');
+  await generate();
+  expect(DERIVE_BY_KIND['software-requirements']).toHaveBeenCalledWith(expect.objectContaining({ cbaRows: props.cbaRows }));
+  expect(saveArtifactRowsAsync).toHaveBeenCalledWith(props.kind, 'p', 'r', [expect.objectContaining(proposal)]);
+});
+
 test('leaving and reopening a running derivation keeps the button disabled and publishes saved results', async () => {
  let release;
  DERIVE_BY_KIND['software-requirements'].mockImplementation(() => new Promise(resolve => { release = resolve; }));
@@ -125,7 +166,8 @@ test('shows fallback and hazard-import diagnostics rather than an unqualified su
  DERIVE_BY_KIND['software-requirements'].mockResolvedValue(rows);
  await act(async()=>root.render(<Panel {...props}/>));
  await generate();
- expect(host.textContent).toContain('not completed AI requirements');
+ expect(host.textContent).toContain('Derivation incomplete.');
+ expect(host.textContent).not.toMatch(/for review|needs review/i);
  expect(host.textContent).toContain('2 excluded by safety significance');
  expect(host.textContent).toContain('1 missing requirement text');
 });

@@ -1,4 +1,5 @@
-import { deriveFunctionalSoftwareRequirements, deriveSoftwareRequirements, deriveSystemRequirements, deriveSubsystemRequirements, deriveDesignElements, finalDeduplicateArtifactRows } from './artifactAI';
+import { DERIVE_BY_KIND, deriveFunctionalSoftwareRequirements, deriveSoftwareRequirements, deriveSystemRequirements, deriveSubsystemRequirements, deriveDesignElements, finalDeduplicateArtifactRows } from './artifactAI';
+import { ARTIFACT_KINDS } from './artifactDefinitions';
 jest.mock('../../components/backendConfig', () => ({ backendURL:'https://synthetic.invalid', buildAIAuthOpts:()=>({headers:{}}) }));
 
 const definitions = [
@@ -18,7 +19,15 @@ function input(kind, size, counter = {reads:0}) {
 let nextId;
 function successfulResponse(options) {
   const payload = JSON.parse(JSON.parse(options.body).messages[1].content);
-  const key = ['functionalDecomposition','sourceRequirements','draftCategories','softwareRequirementCategories','systemRequirementCategories','subsystemRequirementCategories','candidateSystemRequirements','candidateSubsystemRequirements','candidateDesignElements'].find(k => Array.isArray(payload[k]));
+  if (payload.task === 'derive_evidence_obligations_v1') return {
+    ok: true, json: async () => ({ answer: JSON.stringify({ obligations: payload.sources.map(source => ({
+      actor: 'Monitor', text: payload.artifact === 'design'
+        ? `The monitor handles observation channel ${source.sourceId}.` : `The monitor shall reject stale observations for ${source.sourceId}.`,
+      trigger: '', applicability: '', verificationObjectives: ['Submit a stale observation.'],
+      sourceIds: [source.id], contextualArchitectureIds: [], rationale: 'The source supports the observation check.', reviewIssues: [],
+    })) }) }),
+  };
+  const key = ['functionalDecomposition','sourceRequirements','draftCategories','hazardSoftwareRequirements','softwareRequirementCategories','systemRequirementCategories','subsystemRequirementCategories','candidateSystemRequirements','candidateSubsystemRequirements','candidateDesignElements'].find(k => Array.isArray(payload[k]));
   const responseKey = Object.keys(payload.schema)[0], template = payload.schema[responseKey][0];
   const parent = Object.keys(template).find(k => /^parent/.test(k));
   const rows = (payload[key] || []).map(row => {
@@ -55,6 +64,75 @@ test.each(definitions)('%s reuses source indexes as input grows by 50 percent', 
     reads.push(counter.reads);
   }
   expect(reads[1] / reads[0]).toBeLessThan(1.65);
+});
+
+const requestPayloads = () => global.fetch.mock.calls.map(([, options]) => JSON.parse(JSON.parse(options.body).messages[1].content));
+const parentFields = { system: 'parentSwRequirement', subsystem: 'parentSystemRequirement', design: 'parentRequirement' };
+const resultSources = (kind, rows) => new Set(rows.flatMap(row => kind === 'software' ? row.sourceTraceId : row[parentFields[kind]].split(', ')));
+
+test.each(definitions.slice(1))('the standard %s action replaces the multi-pass request sequence and keeps legacy parent links', async (kind, legacy, key) => {
+  const sources = input(kind, 36);
+  await legacy({ [key]: sources });
+  const previousRequests = global.fetch.mock.calls.length;
+  global.fetch.mockClear();
+  const rows = await DERIVE_BY_KIND[ARTIFACT_KINDS[kind.toUpperCase()]]({ [key]: sources });
+  expect(requestPayloads().map(payload => payload.task)).toEqual(Array(3).fill('derive_evidence_obligations_v1'));
+  expect(global.fetch.mock.calls.length).toBeLessThan(previousRequests);
+  expect(resultSources(kind, rows)).toEqual(new Set(sources.map(row => row.id)));
+});
+
+test.each(definitions)('%s packs independent work into fewer requests and keeps every source link', async (kind, derive, key) => {
+  const rows = await derive({ [key]: input(kind, 36) });
+  const byTask = new Map();
+  for (const payload of requestPayloads()) {
+    expect(payload.rowCount).toBeLessThanOrEqual(12);
+    const target = payload.targetCategoryCount ?? payload.targetRowCount;
+    if (target != null) expect(target).toBeLessThanOrEqual(payload.rowCount);
+    byTask.set(payload.task, (byTask.get(payload.task) || 0) + payload.rowCount);
+  }
+  const previousRequests = [...byTask.values()].reduce((sum, count) => sum + Math.ceil(count / 5), 0);
+  expect(global.fetch.mock.calls.length).toBeLessThan(previousRequests);
+  expect(resultSources(kind, rows)).toEqual(new Set(Array.from({ length: 36 }, (_, index) => 'source-' + index)));
+});
+
+test.each(definitions)('%s splits a truncated batch and retains complete ordered coverage', async (kind, derive, key) => {
+  global.fetch.mockImplementation(async (_url, options) => {
+    const payload = JSON.parse(JSON.parse(options.body).messages[1].content);
+    if (payload.rowCount > 6) return { ok: true, json: async () => ({ choices: [{ finish_reason: 'length' }] }) };
+    return successfulResponse(options);
+  });
+  const rows = await derive({ [key]: input(kind, 12) });
+  expect(requestPayloads().slice(0, 3).map(payload => [payload.rowStart, payload.rowCount])).toEqual([[1, 12], [1, 6], [7, 6]]);
+  expect(resultSources(kind, rows)).toEqual(new Set(Array.from({ length: 12 }, (_, index) => 'source-' + index)));
+  expect(rows.failedBatches ?? rows.derivationReport.failedBatches).toBe(0);
+});
+
+test('later batches use the smaller size after a provider output limit', async () => {
+  global.fetch.mockImplementation(async (_url, options) => {
+    const payload = JSON.parse(JSON.parse(options.body).messages[1].content);
+    if (payload.rowCount > 6) return { ok: true, json: async () => ({ choices: [{ finish_reason: 'length' }] }) };
+    return successfulResponse(options);
+  });
+  const rows = await deriveFunctionalSoftwareRequirements({ cbaRows: input('software', 36) });
+  expect(requestPayloads().map(payload => payload.rowCount)).toEqual([12, 6, 6, 6, 6, 6, 6]);
+  expect(rows.map(row => row.sourceTraceId)).toEqual(Array.from({ length: 36 }, (_, index) => 'source-' + index));
+});
+
+test('the batched derivation chain carries hazard and architecture links into the design', async () => {
+  const safety = {
+    id: 'SWR-SAFE-001',
+    source: 'hazard-derived',
+    requirementText: 'The software shall inhibit actuation after communication loss.',
+    linkedHazards: 'HZ-SYNTHETIC',
+    sourceArchitectureRefs: [{ traceId: 'architecture-safety-edge', controlAction: 'Inhibit actuation' }],
+  };
+  const systemRequirements = await deriveSystemRequirements({ softwareRequirements: [...input('system', 24), safety] });
+  const subsystemRequirements = await deriveSubsystemRequirements({ systemRequirements });
+  const design = await deriveDesignElements({ subsystemRequirements });
+  for (const rows of [systemRequirements, subsystemRequirements, design]) {
+    expect(rows.some(row => row.linkedHazards?.includes(safety.linkedHazards) &&
+      row.sourceArchitectureRefs.some(ref => ref.traceId === 'architecture-safety-edge'))).toBe(true);
+  }
 });
 
 test.each(definitions.slice(1))('%s reports failed AI passes and labels locally synthesized output', async (kind, derive, key) => {

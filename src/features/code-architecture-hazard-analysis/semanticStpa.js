@@ -1,9 +1,8 @@
 import {hazardPromptBytes} from './fastHazardBudgets';
 import {scenarioGuides} from './scenarioStpaGuides';
+import {semanticEvidenceTerms as terms} from '../code-architecture-context/semanticEvidenceTerms';
 
 const stopWords=new Set(('the and are for from with without into that this has have when where what while then its not may also only during through between after before each under over all any one other than both who was can must should given within either their').split(' '));
-const terms = value => String(value || '').replace(/([a-z])([A-Z])/g,'$1 $2')
-  .toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || [];
 const unique = values => [...new Set(values)];
 const validText = x => typeof x==='string' && x.trim() && !/needs review/i.test(x);
 const check = (condition,detail) => {

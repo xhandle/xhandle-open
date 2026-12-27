@@ -15,7 +15,7 @@ const fixture=()=>ensureCodeArchitectureTraceIds(reconcileArchitectureRows(compl
 const response=value=>Promise.resolve({ok:true,json:async()=>({answer:JSON.stringify(value)})});
 beforeEach(()=>{localStorage.clear();jest.spyOn(console,'log').mockImplementation(()=>{});jest.spyOn(console,'warn').mockImplementation(()=>{});});
 afterEach(()=>jest.restoreAllMocks());
-it('preserves the six-area chain through reordered reruns, edits, save/reload and JSON restoration',async()=>{
+it('preserves system traceability and saved legacy artifacts through reruns, edits and restoration',async()=>{
  const original=fixture(), trace=original[0].traceId;
  global.fetch=jest.fn(async(url,options)=>{
    const payload=JSON.parse(JSON.parse(options.body).messages[1].content),task=payload.task;

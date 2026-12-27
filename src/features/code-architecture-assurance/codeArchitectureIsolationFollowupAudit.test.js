@@ -9,13 +9,17 @@ import { webcrypto } from 'crypto';
 import { TextEncoder } from 'util';
 import useScopedArchitectureRows from './useScopedArchitectureRows';
 import { openCbaIndexedDB, readCbaRowsFromIndexedDB, writeCbaRowsToIndexedDB,
-  prepareArchitecturePublication, recoverArchitecturePublication, flushArchitectureWrites, writeImportedArchitectureRunRecords } from './codeArchitectureStorage';
+  prepareArchitecturePublication, recoverArchitecturePublication, flushArchitectureWrites, writeImportedArchitectureRunRecords,
+  readPublishedArchitectureState } from './codeArchitectureStorage';
 import { putRawRecord } from '../code-architecture-storage/chunkedRecord';
 const fs=require('fs'), parser=require('@babel/parser'), traverse=require('@babel/traverse').default;
 const source=fs.readFileSync('src/App.js','utf8');
-let loadBody, baselineBody;
+let loadBody, baselineBody, kickoffBody;
 traverse(parser.parse(source,{sourceType:'module',plugins:['jsx']}),{
- FunctionDeclaration({node}){if(node.id?.name==='handleBaselineRepo')baselineBody=source.slice(node.start,node.end);},
+ FunctionDeclaration({node}){
+  if(node.id?.name==='handleBaselineRepo')baselineBody=source.slice(node.start,node.end);
+  if(node.id?.name==='saveCodeArchitectureRepoConfig')kickoffBody=source.slice(node.start,node.end);
+ },
  CallExpression({node}){
   if(node.callee.name!=='useEffect'||!node.arguments[0])return;
   const body=source.slice(node.arguments[0].start,node.arguments[0].end);
@@ -64,6 +68,7 @@ test.each(['Publication failed', 'SOURCE_PUBLICATION_CONFLICT', 'AbortError'])('
   registerDesktopUpdateSave,
   codeArchitectureAnalysisAbortRef:{current:null},
   codeArchitectureAnalysisInFlightRef:inFlight,codeArchitectureAnalysisScopeRef:analysisScope,codeArchitectureScopeRef:scopeRef,
+  codeArchitectureFollowOnPlans:{current:new Map()},
   activeCodeArchitectureProjectId:'A',codeArchitectureProjects:[{id:'A'}],activeCodeArchitectureProject:{id:'A'},
   activeCodeArchitectureRepo:{id:'repoA',owner:'owner',repo:'repo',selectedExtensions:['.py']},
   isLocalCodeSource:()=>false,codeArchitectureRowsKey:(p,r)=>`cba:${p}:${r}`,
@@ -96,6 +101,78 @@ test.each(['Publication failed', 'SOURCE_PUBLICATION_CONFLICT', 'AbortError'])('
   immutableFunctionalRowsAsync:async rows=>rows,setSelectedCbaElement(){},setActiveCodeArchitectureSelection(){},
  })();await hydrated;});
  expect(api.rows).toEqual(oldRows);expect(await readCbaRowsFromIndexedDB(A)).toEqual(oldRows);
+});
+
+test('hands only the published source to the selected follow-on workflow and releases the architecture load lock',async()=>{
+ const fresh=[{from:'Sampler',action:'Send sample',to:'Observer',traceId:'FD-1'}];
+ const activeScope={current:A},analysisScope={current:null};
+ const project={id:'A',name:'Synthetic project'};
+ const repo={id:'repoA',owner:'example',repo:'source',selectedExtensions:['.py']};
+ const finishes=jest.fn(), status=jest.fn();
+ const followOn=jest.fn(async options=>{
+  expect(analysisScope.current).toBeNull();
+  expect(await readCbaRowsFromIndexedDB(A)).toEqual(fresh);
+  await options.verifyArchitecture();
+  expect(options.options).toEqual({software:true});
+  return {software:1};
+ });
+ const env={
+  registerDesktopUpdateSave,codeArchitectureAnalysisAbortRef:{current:null},codeArchitectureAnalysisInFlightRef:{current:false},
+  codeArchitectureAnalysisScopeRef:analysisScope,codeArchitectureScopeRef:activeScope,
+  codeArchitectureFollowOnPlans:{current:new Map()},setCodeArchitectureFollowOnStatus:status,hasArchitectureFollowOn:()=>true,
+  activeCodeArchitectureProjectId:project.id,codeArchitectureProjects:[project],activeCodeArchitectureProject:project,activeCodeArchitectureRepo:repo,
+  isLocalCodeSource:()=>false,codeArchitectureRowsKey:(p,r)=>`cba:${p}:${r}`,codeArchitectureMetaKey:()=> 'synthetic-meta',
+  setSection(){},setCodeArchitectureWorkspaceTab(){},setCodeArchitectureFunctionalTableOpenKey(){},
+  setHighlightedCodeArchitectureFunctionalRowIndex(){},setPendingCodeArchitectureDiagramTarget(){},setCodeArchitectureFunctionalReviewRunId(){},
+  setCbaLoadingLabel(){},setCbaLoadingProgress(){},setCbaLoadError(){},setCodeArchitectureRunFailure(){},setCbaLoading(){},
+  flushArchitectureWrites,readPublishedArchitectureState,codeSourceProvenance:()=>({}),upsertCodeArchitectureRepo(){},
+  resultsReview:{legacyReviewEnabled:false},codeArchitectureMetricsSummary:()=>'',normalizeCodeArchitectureGroundingStats:()=>null,
+  XHANDLE_IDB_NAME:'synthetic-database',XHANDLE_IDB_CBA_STORE:'copilot_baseline',
+  beginCbaLoad(){},publishCbaTableData(){},startActivity(){},finishActivity:finishes,
+  getProjectOrganizationCalibration:()=>({}),codeHazardRunsRef:{current:{}},runArchitectureFollowOn:followOn,
+  generateFunctionalDecompositionFromGitHub:async publish=>{
+   await writeCbaRowsToIndexedDB(A,fresh);
+   publish(fresh);
+   return {rows:fresh,metadata:{storageSaved:true}};
+  },
+ };
+ await makeFunction(baselineBody,env)({followOn:{software:true}});
+ expect(followOn).toHaveBeenCalledWith(expect.objectContaining({project,repo:expect.objectContaining({id:repo.id}),cbaRows:fresh}));
+ expect(finishes).toHaveBeenLastCalledWith('cba-A/repoA-follow-on','success','Saved 1 software requirement.');
+ expect(status).toHaveBeenLastCalledWith(expect.objectContaining({scope:A,state:'complete'}));
+ expect(env.codeArchitectureFollowOnPlans.current.size).toBe(0);
+});
+
+test.each([
+ ['selected',true,[{id:'chosen',scenario:'Synthetic loading',mode:'Manual'}],true],
+ ['cancelled',true,null,false],
+ ['unchecked',false,null,true],
+])('the repository kickoff handles %s Hazard Analysis scenarios',async(_label,safety,contexts,starts)=>{
+ const project={id:'A',name:'Synthetic project',repos:[]};
+ const repo={id:'repoA',owner:'example',repo:'source'};
+ const configureScenarios=jest.fn(async()=>{
+  expect(start).not.toHaveBeenCalled();
+  return contexts;
+ });
+ const start=jest.fn();
+ const env={
+  codeArchitectureConfigWorkflowRef:{current:null},repoContextDraftRef:{current:{}},analysisConfigurationIsCurrent:()=>true,
+  codeArchitectureRepoConfigProjectId:project.id,activeCodeArchitectureProjectId:project.id,codeArchitectureProjects:[project],
+  codeArchitectureRepoDraft:{analysisContextText:'Synthetic operating context',analysisContextFiles:[]},
+  verifyCodeArchitectureRepo:async()=>({repoConfig:repo,repoFiles:[{path:'source.py'}]}),
+  setIsCodeArchitectureRepoAnalyzing(){},setCodeArchitectureRepoConfigMessage:jest.fn(),setInitialFileTypes(){},
+  filterSelectableRepoFiles:files=>files,awaitCodeArchitectureFileTypes:async()=>({extensions:['.py'],followOn:{safety}}),
+  codeArchitectureRowsKey:()=>A,flushArchitectureWrites:async()=>{},
+  readPublishedArchitectureState:async()=>({identity:'synthetic-revision',hasAnalysis:false}),
+  awaitCodeArchitectureScenarios:configureScenarios,upsertCodeArchitectureRepo:jest.fn(),setActiveCodeArchitectureProjectId(){},
+  setActiveCodeArchitectureFolderId(){},setShowCodeArchitectureRepoConfig(){},handleBaselineRepo:start,
+ };
+ await makeFunction(kickoffBody,env)({analyze:true});
+ expect(configureScenarios).toHaveBeenCalledTimes(safety?1:0);
+ expect(start).toHaveBeenCalledTimes(starts?1:0);
+ expect(env.upsertCodeArchitectureRepo).toHaveBeenCalledTimes(starts?1:0);
+ if(starts)expect(start.mock.calls[0][0].followOn).toEqual(safety?{safety,operationalContexts:contexts}:{safety});
+ expect(env.setCodeArchitectureRepoConfigMessage).not.toHaveBeenCalled();
 });
 
 test('a save delayed before its baseline read cannot overtake newer publication',async()=>{

@@ -1,4 +1,5 @@
 import {ensureHazardAnalysisRowIds} from '../project-hazard-analysis/classificationResolutionStatus';
+import {hazardResultCell} from './hazardCsvStream';
 
 // The exchange report has a fixed schema. Keep the native Summary intact for
 // round-trip edits, context filtering and links to the architecture.
@@ -50,7 +51,7 @@ export function scenarioReport(sheet) {
   if (indexes.some(group => group.includes(-1))) throw new Error('Missing scenario report columns.');
   const extras = columns.map(([name])=>(supplemental[name] || []).map(field=>headers.indexOf(field)).filter(i=>i>=0));
   const report = rows.map(row => indexes.map((group,column) => {
-    const text = [...group.map(i => row[i]),...extras[column].map(i=>row[i] && headers[i]+' — '+row[i])].filter(Boolean).join('\n') || 'Not evidenced';
+    const text = hazardResultCell([...group.map(i => row[i]),...extras[column].map(i=>row[i] && headers[i]+' — '+row[i])].filter(Boolean).join('\n')) || 'Not evidenced';
     // Preserve the original data in the saved summary. Escape spreadsheet formulas on export.
     return /^\s*[=+@-]/.test(text) ? "'" + text : text;
   }));

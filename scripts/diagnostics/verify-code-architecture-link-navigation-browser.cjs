@@ -14,8 +14,16 @@ const engine=process.env.XHANDLE_BROWSER || 'chromium';
    const id='copy-code-project',rid='copy-code-repo';
    localStorage.setItem('xhandle.codeArchitectureProjects',JSON.stringify([{id,name:'Copy code fixture',activeRepoId:rid,repos:[{id:rid,owner:'fixture',repo:'copy',repoId:'fixture/copy',repoName:'fixture/copy',branch:'main'}]}]));
    localStorage.setItem('xhandle.activeCodeArchitectureProjectId',id);
+   const hazardRunId='copy-code-hazard-run';
+   localStorage.setItem('xhandle:code-architecture-hazard-analysis:v1',JSON.stringify({hazardAnalysisRuns:[{
+    id:hazardRunId,projectId:id,repoId:'fixture/copy',hazardMethod:'STPA-Textbook',updatedAt:new Date().toISOString(),
+    generatedSheets:{Summary:[
+     ['Raw Analysis Row ID','Hazard','Function (From)','Control Action','Function (To)'],
+     ['HA-1','Stop command is omitted','Plan','Stop','Control'],
+    ]},
+   }]}));
    for(const [kind,prefix] of [['software-requirements','SWR'],['system-requirements','SYS'],['subsystem-requirements','SUB'],['design-elements','DES']]){
-    localStorage.setItem(`xhandle:cba-${kind}:${id}:${rid}`,JSON.stringify([{id:prefix+'-1',requirementText:'Keep a safe state',designDescription:'Protective control',source:'hazard-derived',sourceTraceId:'FD-1',linkedHazards:'HZ-1',sourceArchitectureRefs:[{mode:'edge',traceId:'FD-1',rowIndex:99,edgeId:'stale-edge',fromFunction:'Plan',controlAction:'Stop',toFunction:'Control'}],parentSwRequirement:'SWR-1',parentSystemRequirement:'SYS-1',parentRequirement:'SUB-1'}]));
+    localStorage.setItem(`xhandle:cba-${kind}:${id}:${rid}`,JSON.stringify([{id:prefix+'-1',requirementText:'Keep a safe state',designDescription:'Protective control',source:'hazard-derived',sourceTraceId:'FD-1',linkedHazards:'HZ-1',hazardAnalysisRunId:hazardRunId,sourceArchitectureRefs:[{mode:'edge',traceId:'FD-1',rowIndex:99,edgeId:'stale-edge',fromFunction:'Plan',controlAction:'Stop',toFunction:'Control'}],parentSwRequirement:'SWR-1',parentSystemRequirement:'SYS-1',parentRequirement:'SUB-1'}]));
    }
    await new Promise((resolve,reject)=>{
     const req=indexedDB.open('xhandle',4);
@@ -39,14 +47,18 @@ const engine=process.env.XHANDLE_BROWSER || 'chromium';
 
 
   const observations=[];
+  const actions = page.getByLabel('Code architecture actions',{exact:true});
+  const openMode = async mode => {
+    await actions.click();
+    await actions.locator('xpath=..').getByRole('button',{name:mode,exact:true}).click();
+  };
   const sample=async(label)=>observations.push({label,...await page.evaluate(()=>({
     selected:[...document.querySelectorAll('.react-flow__node.selected')].map(n=>n.getAttribute('data-id')),
     viewport:document.querySelector('.react-flow__viewport')?.getAttribute('style'),
     target:document.querySelector('[data-id="n:Plan"]')?.getAttribute('style'),
   }))});
   for(let attempt=1;attempt<=2;attempt++) {
-    await page.getByLabel('Code architecture actions',{exact:true}).click();
-    await page.getByRole('button',{name:'Table',exact:true}).click();
+    await openMode('Table');
     await page.getByRole('button',{name:'Open Function (From) in the CSU diagram',exact:true}).first().click();
     for(const delay of [1800,500,1500]) {await page.waitForTimeout(delay);await sample(`attempt ${attempt} after +${delay}ms`);}
   }
@@ -54,10 +66,6 @@ const engine=process.env.XHANDLE_BROWSER || 'chromium';
     .map(node => [node.dataset.id, node.style.transform])));
   const originalPositions = await positions();
   assert.equal(Object.keys(originalPositions).length,2);
-  const openMode = async mode => {
-    await page.getByLabel('Code architecture actions',{exact:true}).click();
-    await page.getByRole('button',{name:mode,exact:true}).click();
-  };
   // Two links in one tick must leave the newest target selected.
   await openMode('Split view');
   await page.evaluate(() => {
@@ -70,21 +78,21 @@ const engine=process.env.XHANDLE_BROWSER || 'chromium';
   await page.getByRole('button',{name:'Open Control Action in the CSU diagram',exact:true}).first().click();
   await page.waitForFunction(() => document.querySelectorAll('.react-flow__node.selected').length === 2);
   assert.deepEqual(await positions(), originalPositions, 'Edge link must not rearrange nodes');
-  for (const tab of ['Software Requirements','System Requirements','Subsystem Requirements','System / Subsystem Design']) {
+  for (const tab of ['Software Requirements','System Requirements']) {
     await page.getByRole('button',{name:tab,exact:true}).click();
     await page.getByRole('button',{name:'Interface FD-1',exact:true}).first().click();
     await page.waitForFunction(() => document.querySelectorAll('.react-flow__node.selected').length === 2);
     assert.deepEqual(await positions(), originalPositions, `${tab} link must restore saved function positions`);
   }
-  console.log('Rapid node links, edge link, and four cross-tab stale-ID links preserve positions');
+  console.log('Rapid node links, edge link, and cross-tab stale-ID links preserve positions');
   await page.getByRole('button',{name:'Hazard & Remediation',exact:true}).click();
   await page.getByRole('button',{name:'Safety Remediation',exact:true}).click();
   await page.getByRole('button',{name:'Software Requirements',exact:true}).click();
   await page.getByRole('button',{name:'HZ-1',exact:true}).click();
-  await page.waitForTimeout(200);
+  const hazardTab=page.getByRole('button',{name:'Code Architecture Hazard Analysis',exact:true});
+  await hazardTab.and(page.locator('.bg-blue-600')).waitFor();
   const wrongSubtab=await page.getByRole('button',{name:'Copy safety remediation findings table',exact:true}).isVisible();
   assert.equal(wrongSubtab,false,'Hazard link must open hazard analysis, not remediation');
-  assert.ok(await page.getByRole('button',{name:'Code Architecture Hazard Analysis',exact:true}).isVisible());
   assert.deepEqual(errors,[]);
   for (const observation of observations) assert.ok(observation.selected.length, `No target selected: ${observation.label}`);
   console.log(JSON.stringify({observations,engine,hazardLinkOpensWrongSubtab:wrongSubtab,errors},null,2));

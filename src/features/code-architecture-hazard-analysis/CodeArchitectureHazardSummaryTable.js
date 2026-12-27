@@ -5,6 +5,8 @@ import {createColumnDragAutoScroll} from '../../components/columnDragAutoScroll'
 import TablePreparationProgress from '../code-architecture-assurance/TablePreparationProgress';
 import {registerTableSearchProvider,modelTableSearchEntries} from '../../components/quickSearchUtils';
 import { SHOW_TABLE_REVIEW_COLUMNS } from "../../components/tablePresentation";
+import { isResultReviewColumn } from "../../lib/generatedResultPresentation";
+import { hazardResultCell } from "./hazardCsvStream";
 import useHazardRowWindow from './useHazardRowWindow';
 import useContinuousHazardRowWindow from './useContinuousHazardRowWindow';
 import CopyTableButton from '../../components/CopyTableButton';
@@ -199,7 +201,7 @@ export default function CodeArchitectureHazardSummaryTable({
       header: displayColumnLabel(header),
       label: displayColumnLabel(header) || `Column ${index + 1}`,
       index,
-      }));
+      })).filter(column => !isResultReviewColumn(headers[column.index]));
       return isStpa ? stpaColumnOptions(columns, columnRows, {remote: isRemote}) : columns;
     },
     [headers, displayColumnLabel, isStpa, columnRows, isRemote]
@@ -402,7 +404,7 @@ export default function CodeArchitectureHazardSummaryTable({
       getValue: ({ row }) => `${getCellByHeader(row, 'Operational Scenario') || 'Unspecified scenario'} · ${getCellByHeader(row, 'Operational Mode') || 'Unspecified mode'}`,
     }] : []),
     ...copySourceColumns.map(column => ({
-      key: column.key, label: column.label, getValue: ({ row }) => row[column.index],
+      key: column.key, label: column.label, getValue: ({ row }) => hazardResultCell(row[column.index]),
     })),
   ], [getCellByHeader, copySourceColumns, showCombinedContext]);
   const scenarioColumn = isScenario ? headers.indexOf('Scenario ID') : -1;
@@ -562,14 +564,15 @@ export default function CodeArchitectureHazardSummaryTable({
           ...(column ? {
             columnIndex: column.index,
             columnLabel: column.label,
-            value: row?.[column.index] ?? "",
+            value: hazardResultCell(row?.[column.index]),
           } : {}),
         },
         selectedRows: [{
           rowId,
           rowIndex,
           rowNumber: rowIndex + 1,
-          values: Object.fromEntries(headers.map((header, index) => [header, row?.[index] ?? ""])),
+          values: Object.fromEntries(headers.flatMap((header, index) =>
+            isResultReviewColumn(header) ? [] : [[header, hazardResultCell(row?.[index])]])),
         }],
       });
     };
@@ -629,7 +632,7 @@ export default function CodeArchitectureHazardSummaryTable({
           const pinned = pinnedOffsets.has(colIndex);
           const details = isScenario && !compact ? SCENARIO_DETAILS.get(field) : null;
           const traceType = traceColumnType(header);
-          const rawValue = String(row?.[colIndex] ?? "");
+          const rawValue = String(hazardResultCell(row?.[colIndex]));
           const value = isScenario ? displayStatement(field, rawValue) : rawValue;
           return (
             <td
@@ -662,7 +665,7 @@ export default function CodeArchitectureHazardSummaryTable({
                 className="mt-1 block text-xs underline" aria-label={'Hazard groups for '+findingId}
                 onClick={event=>{event.stopPropagation();onOpenHazardGroups(rowIndex);}}>View groups</button>}
               {details?.map(name => {
-                const detail = getCellByHeader(row, name);
+                const detail = hazardResultCell(getCellByHeader(row, name));
                 if (!detail || !hiddenColumnSet.has(String(headers.indexOf(name)))) return null;
                 return <div key={name} className="mt-2 text-xs">
                   <strong className="block">{name}</strong>{detail}
@@ -763,6 +766,7 @@ export default function CodeArchitectureHazardSummaryTable({
                 key={`${header}-${index}`}
                 label={header || `Column ${index + 1}`}
                 index={index}
+                formatOption={hazardResultCell}
                 className={`border-b border-slate-200 bg-slate-50 px-3 py-2 ${pinnedOffsets.has(index) ? 'scenario-identity' : ''}`}
                 style={{
                   '--identity-left': pinnedOffsets.has(index) ? pinnedOffsets.get(index) + 'px' : undefined,

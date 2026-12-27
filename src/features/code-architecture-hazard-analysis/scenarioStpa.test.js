@@ -5,6 +5,7 @@ import {fetchLLMResponse} from '../../components/aiAnalysisSTPA';
 import {saveCodeArchitectureHazardRun} from './codeArchitectureHazardStore';
 import {runCodeArchitectureHazardAnalysis as run} from './codeArchitectureHazardRunner';
 import {parseCsv, toCsvText} from '../../lib/csv';
+import {isCodeArchitectureHazardAnalysisStale, normalizeCodeArchitectureHazardRun} from './codeArchitectureHazardUtils';
 
 // Replay the pre-v6 contract, including older flat and pipe fixtures. Fresh
 // generation under the current contract is exercised in the integration suite.
@@ -45,11 +46,11 @@ test('abstracts before assessing, saves cited evidence and assumptions separatel
   expect(result.hazardMethod).toBe(options.method);
   const sheets = result.generatedSheets;
   expect(sheets['Guide Phrase Decisions']).toHaveLength(9);
-  expect(sheets['Functional Decomposition'][2]).toContain('Unassessed');
+  expect(sheets['Functional Decomposition'][2]).toContain('No finding citation');
   const [headers,first,,,second] = sheets.Summary;
   expect(parseCsv(toCsvText(sheets.Summary))).toEqual(sheets.Summary);
   expect(first[headers.indexOf('Source Evidence')]).toBe('Record 2: '+row.controlActionDetails);
-  expect(first).toEqual(expect.arrayContaining(['Transfer','t1','SD-001','1 of 2 eligible relationships cited']));
+  expect(first).toEqual(expect.arrayContaining(['Transfer','t1','SD-001','1 of 2 eligible relationships cited · 2 supplied']));
   expect(second).toContain('UCA-004');
   expect(second[headers.indexOf('Trace ID')]).toBe('');
   expect(second[headers.indexOf('Source Evidence')]).toBe('');
@@ -62,6 +63,22 @@ test('uses one request for a selected scenario and requires complete output', as
   expect(result.generatedSheets.Summary[1]).toContain('Return');
   expect(fetchLLMResponse).toHaveBeenCalledTimes(1);
   expect(fetchLLMResponse.mock.calls[0][4].requireCompleteOutput).toBe(true);
+});
+test('includes eligible relationships in every generated CSCI and saves the confirmed scenario for the run', async () => {
+  respond(plan);
+  const cbaRows = [
+    {...row,architecture:{csci:'Scheduler'}},
+    {...row,traceId:'t2',from:'Observer',fromFile:'observer.js',architecture:{csci:'Monitoring'}},
+  ];
+  const result = await run({...options,cbaRows,scenarioSelectionScope:'run',focusedEvidence:false,
+    operationalContexts:[{id:'s',scenario:'Return',mode:'Auto'}]});
+  expect(fetchLLMResponse.mock.calls[0][0]).toContain('observer.js');
+  expect(result.generatedSheets['Functional Decomposition']).toHaveLength(3);
+  const saved=normalizeCodeArchitectureHazardRun(saveCodeArchitectureHazardRun.mock.calls[0][0]);
+  expect(saved).toMatchObject({scenarioSelectionScope:'run',operationalContexts:[expect.objectContaining({id:'s',scenario:'Return'})]});
+  expect(isCodeArchitectureHazardAnalysisStale({
+    run:saved, cbaRows, operationalContexts:[{id:'other',scenario:'Load',mode:'Slow'}],
+  })).toBe(false);
 });
 test.each([
   {raw:[line('NP','999')]}, {raw:[line('NP').replace('H-01','H-99')]}, {raw:['bad']},

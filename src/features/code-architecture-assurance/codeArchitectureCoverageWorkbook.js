@@ -1,4 +1,5 @@
 import { summarizeCodeAnalysisCoverage } from '../code-architecture-context/codeAnalysisCoverage';
+import { resultEvidenceText } from '../../lib/generatedResultPresentation';
 // Portable provenance, separate from editable labels and descriptions.
 export function architectureEvidenceColumns(row) {
   const e = row.relationshipEvidence || {};
@@ -17,7 +18,7 @@ export function architectureEvidenceColumns(row) {
     'Target Resolution': e.targetResolution || (e.supported ? 'Legacy lexical evidence' : ''),
     'Source Lines': (e.lines || []).join(', '),
     'Source Text SHA-256': e.textDigest || '',
-    'Hazard Eligibility': row.hazardAnalysisEligibility || '',
+    'Hazard Eligibility': resultEvidenceText(row.hazardAnalysisEligibility, 'Undetermined') || '',
     'Eligibility Source': row.hazardAnalysisEligibilitySource || '',
     'Eligibility Policy Version': row.classificationPolicyVersion ?? '',
     'Eligibility Rationale': row.hazardAnalysisEligibilityRationale || '',
@@ -46,7 +47,7 @@ export function architectureCoverageSheets(records = []) {
       'Published Syntax Calls': ledgers.filter(l => l.supported).reduce((n,l) => n + (l.publishedCalls || 0), 0),
       'Published Model Relationships': ledgers.filter(l => !l.supported).reduce((n,l) => n + (l.modelOnly || 0), 0),
       'Inventory Relationships Outside Call View': ledgers.every(l => l.decompositionScopeVersion) ? ledgers.reduce((n,l) => n + l.excludedRelationships, 0) : '',
-      'Proposals Held for Review': ledgers.reduce((n,l) => n + (l.reviewProposals || []).length, 0),
+      'Unpublished Relationship Proposals': ledgers.reduce((n,l) => n + (l.reviewProposals || []).length, 0),
       'Model-only Proposals Before Deduplication': ledgers.reduce((n, l) => n + (l.modelOnlyBeforeDedup ?? l.modelOnly ?? 0), 0),
       'Proposal Count Basis': ledgers.length && ledgers.every(l => l.proposalCountBasis === 'published-after-deduplication') ? 'Published after deduplication' : 'Legacy/pre-deduplication counts may be included',
       'Coverage Meaning': `Status describes selected-file processing, not a complete semantic call graph. ${coverage.limitation}`,
@@ -66,7 +67,7 @@ export function architectureCoverageSheets(records = []) {
         'Published Calls': ledger?.supported ? ledger.publishedCalls ?? '' : '',
         'Extraction Method': !ledger ? 'No coverage record' : ledger.supported ? 'Source syntax' : 'Model extraction; completeness unverified',
         'Inventory Relationships Outside Call View': ledger?.excludedRelationships ?? '',
-        'Proposals Held for Review': ledger?.reviewProposals?.length ?? '',
+        'Unpublished Relationship Proposals': ledger?.reviewProposals?.length ?? '',
         'Unresolved Call Targets': ledger?.unresolvedTargets ?? '', 'Model-only Proposals': ledger?.modelOnly ?? '',
         'Model-only Proposals Before Deduplication': ledger?.modelOnlyBeforeDedup ?? ledger?.modelOnly ?? '',
         'Proposal Count Basis': ledger?.proposalCountBasis || 'legacy-pre-deduplication',

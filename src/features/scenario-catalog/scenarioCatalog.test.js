@@ -1,6 +1,7 @@
 /* global global */
 import {addCatalogScenarios,contextsForScenarioSelection,latestScenario,readScenarioCatalog,scenarioCatalogSnapshot,scenarioEvidenceEntries,scenarioReferencesForContexts,SCENARIO_CATALOG_KEY,updateCatalogScenario,validateScenarioSources} from './scenarioCatalog';
 import {isScenarioCatalogShortcut} from './scenarioShortcut';
+import {createScenarioGroup, removeScenarioGroup, updateScenarioGroupMembership} from './scenarioCatalog';
 const scenario={id:'legacy-local-id',scenario:'Nominal operation',mode:'Automatic',conditions:'Clear conditions',assumptions:'Operator available'};
 global.crypto = require('crypto').webcrypto;
 beforeEach(()=>localStorage.clear());
@@ -61,4 +62,27 @@ test('selection never drops a scenario when an imported local ID collides with a
  const selected=contextsForScenarioSelection([{scenarioId:first.id,version:1},{scenarioId:second.id,version:1}],previous,catalog);
  expect(selected).toHaveLength(2);expect(new Set(selected.map(item=>item.id)).size).toBe(2);
  expect(selected[1].id).toBe(first.id);
+});
+
+test('adds groups to an existing catalog and preserves references through bulk membership changes',()=>{
+ const original=addCatalogScenarios([scenario,{...scenario,scenario:'Degraded operation'}]);
+ const {groups:ignored,...legacy}=original;
+ localStorage.setItem(SCENARIO_CATALOG_KEY,JSON.stringify(legacy));
+ expect(readScenarioCatalog().groups).toEqual([]);
+ const ids=original.records.map(record=>record.id);
+ const group=createScenarioGroup('  Field testing  ');
+ const overlap=createScenarioGroup('Regression',[ids[0]]);
+ expect(()=>createScenarioGroup('field testing')).toThrow('already uses');
+ updateScenarioGroupMembership(group.id,[...ids,ids[0]],true);
+ updateCatalogScenario(ids[0],1,{...scenario,mode:'Manual'});
+ expect(readScenarioCatalog().groups).toEqual([
+  {id:group.id,name:'Field testing',scenarioIds:ids},
+  overlap,
+ ]);
+ expect(JSON.parse(scenarioCatalogSnapshot([{scenarioId:ids[0],version:1}]))).not.toHaveProperty('groups');
+ updateScenarioGroupMembership(group.id,ids,false);
+ removeScenarioGroup(overlap.id);
+ expect(readScenarioCatalog().groups).toEqual([{id:group.id,name:group.name,scenarioIds:[]}]);
+ expect(readScenarioCatalog().records).toHaveLength(2);
+ expect(contextsForScenarioSelection([{scenarioId:ids[0],version:1}],[scenario])).toEqual([scenario]);
 });

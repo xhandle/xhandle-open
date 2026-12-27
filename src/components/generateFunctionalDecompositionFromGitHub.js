@@ -24,6 +24,7 @@ import { claudeAnalysisRatePolicy } from '../lib/claudeAnalysisRatePolicy';
 import { functionalHierarchyIsReady } from '../features/code-architecture-context/functionalHierarchy';
 import { createFunctionalRequestRuntime, createValidatedFunctionalCache } from '../features/code-architecture-context/functionalRequestRuntime';
 import { SHOW_TABLE_REVIEW_COLUMNS } from "./tablePresentation";
+import { resultEvidenceText } from "../lib/generatedResultPresentation";
 import { ArchitectureWorkspace, ArchitectureDivider, ArchitectureTablePane, useArchitectureColumnWidths, diagramFocusView, architectureHeaderClass, architectureCellClass, architectureLinkClass } from './ArchitectureWorkspace';
 import { architectureScenePage } from './architectureSceneScope';
 import useArchitectureScopeIndices from './useArchitectureScopeIndices';
@@ -513,7 +514,7 @@ function buildFileTypeGroups(counts) {
   return groups;
 }
 
-export function FileTypeSelectorModal({ open, files, initialExtensions, onCancel, onConfirm }) {
+export function FileTypeSelectorModal({ open, files, initialExtensions, onCancel, onConfirm, analysisOptions }) {
   const counts = React.useMemo(() => tallyExtensions(filterSelectableRepoFiles(files)), [files]);
   const groups = React.useMemo(() => buildFileTypeGroups(counts), [counts]);
   const defaultSelected = React.useMemo(() => {
@@ -563,6 +564,7 @@ export function FileTypeSelectorModal({ open, files, initialExtensions, onCancel
           <p className="text-sm text-slate-600">
             Select the source types to analyze. Markdown, tests, examples, generated output and unsupported files are excluded.
           </p>
+          {analysisOptions}
           <div className="flex gap-2">
             <button
               onClick={selectAll}
@@ -4393,9 +4395,9 @@ React.useEffect(() => {
     { id: "csci", label: "CSCI", defaultWidth: 220, minWidth: 150, getValue: (row) => row.architecture?.csci || "" },
     { id: "csc", label: "CSC", defaultWidth: 220, minWidth: 150, getValue: (row) => row.architecture?.csc || "" },
     { id: "csu", label: "CSU", defaultWidth: 220, minWidth: 150, getValue: (row) => row.architecture?.csu || "" },
-    { id: "lifecyclePhase", label: "Lifecycle Phase", defaultWidth: 190, minWidth: 160, getValue: (row) => row.lifecyclePhase || "Needs Review", options: CODE_ARCHITECTURE_LIFECYCLE_PHASES },
-    { id: "interfaceType", label: "Interface Type", defaultWidth: 200, minWidth: 170, getValue: (row) => row.interfaceType || "Needs Review", options: CODE_ARCHITECTURE_INTERFACE_TYPES },
-    { id: "hazardAnalysisEligibility", label: "Hazard Analysis Eligibility", defaultWidth: 210, minWidth: 180, getValue: (row) => row.hazardAnalysisEligibility || "Needs Review", options: Object.values(CODE_ARCHITECTURE_HAZARD_ELIGIBILITY) },
+    { id: "lifecyclePhase", label: "Lifecycle Phase", defaultWidth: 190, minWidth: 160, getValue: (row) => resultEvidenceText(row.lifecyclePhase, "Undetermined") || "Undetermined", options: CODE_ARCHITECTURE_LIFECYCLE_PHASES },
+    { id: "interfaceType", label: "Interface Type", defaultWidth: 200, minWidth: 170, getValue: (row) => resultEvidenceText(row.interfaceType, "Undetermined") || "Undetermined", options: CODE_ARCHITECTURE_INTERFACE_TYPES },
+    { id: "hazardAnalysisEligibility", label: "Hazard Analysis Eligibility", defaultWidth: 210, minWidth: 180, getValue: (row) => resultEvidenceText(row.hazardAnalysisEligibility, "Undetermined") || "Undetermined", options: Object.values(CODE_ARCHITECTURE_HAZARD_ELIGIBILITY) },
     { id: "hazardAnalysisEligibilityRationale", label: "Eligibility Rationale", defaultWidth: 440, minWidth: 260, getValue: (row) => row.hazardAnalysisEligibilityRationale || "" },
   ], []);
   const [columnWidths, handleColumnResizeStart] = useArchitectureColumnWidths(tableColumns, columnWidthsStorageKey, `${columnWidthsStorageKey}:${view}:${architectureAbstraction}`, !reviewMode);
@@ -4972,14 +4974,14 @@ React.useEffect(() => {
                             {column.options ? (
                               <select
                                 className="w-full rounded border border-slate-200 bg-white px-2 py-1.5 text-[13px] leading-5 focus:border-indigo-400 focus:outline-none"
-                                value={value}
+                                value={column.options.find(option => resultEvidenceText(option, "Undetermined") === value) ?? value}
                                 onChange={(event) => updateTableCell(i, column.id, event.target.value)}
                                 onFocus={() => selectTableCell(row, i, columnIndex)}
                                 onClick={(event) => event.stopPropagation()}
                                 disabled={reviewMode}
                                 aria-label={`${column.label}, row ${i + 1}`}
                               >
-                                {column.options.map((option) => <option key={option} value={option}>{option}</option>)}
+                                {column.options.map((option) => <option key={option} value={option}>{resultEvidenceText(option, "Undetermined")}</option>)}
                               </select>
                             ) : <textarea
                               className={`min-h-[2.5rem] w-full resize-none overflow-hidden break-words bg-transparent text-[13px] leading-5 [overflow-wrap:anywhere] focus:outline-none ${rejected ? "line-through decoration-rose-400" : ""}`}

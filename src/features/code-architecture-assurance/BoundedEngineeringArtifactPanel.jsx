@@ -1,14 +1,17 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
-import EngineeringArtifactTable from './EngineeringArtifactTable';
+import EngineeringArtifactTable, { artifactResultValue } from './EngineeringArtifactTable';
+import EngineeringTabActions, { tabActionClass } from './EngineeringTabActions';
 import { runArtifactDerivation, artifactDerivationScope } from './artifactDerivationJobs';
 import { beginArtifactStorageWork,saveArtifactRowsAsync } from './artifactUtils';
-import {deriveSoftwareRequirements} from './artifactAI';
+import { DERIVE_BY_KIND } from './artifactAI';
 import { ARTIFACT_DEFINITIONS,ARTIFACT_KINDS } from './artifactDefinitions';
 import { resolveSoftwareHazardSource } from './softwareHazardSource';
 import { softwareRequirementSource } from './softwareRequirementSource';
 import { openBoundedArtifactStore, notifyBoundedArtifact, deriveBoundedSoftwareRequirements } from './boundedSoftwareRequirements';
 import { createCompressedDiskArchiveSink } from '../code-architecture-transfer/diskArchiveSink';
+import { createRequirementCheckpoint } from '../code-architecture-transfer/requirementCheckpoint';
 const csv = row => row.map(value => '"' + String(value ?? '').replace(/"/g, '""') + '"').join(',') + '\r\n';
+const controlClass = 'rounded border border-slate-200 bg-white px-2 py-1 text-xs disabled:opacity-50';
 export default function BoundedEngineeringArtifactPanel({
   saved,
   kind,
@@ -22,7 +25,8 @@ export default function BoundedEngineeringArtifactPanel({
   project,
   repo,
   organizationContext,
-  hazardAnalysis
+  hazardAnalysis,
+  actionsTarget,
 }) {
   const [run, setRun] = useState(saved),
     [query, setQuery] = useState(null),
@@ -79,11 +83,16 @@ export default function BoundedEngineeringArtifactPanel({
         publish(message);
       };
       onProgress.signal = controller.signal;
+      onProgress.requestCheckpoint = createRequirementCheckpoint(run.metadata.projectId, run.metadata.repoId, kind);
       if(source?.__xhandlePagedHazard?.kind!=='ordinal'){
-        const rows=await deriveSoftwareRequirements({cbaRows:softwareRequirementSource(cbaRows).rows,hazardAnalysis:source,projectName:project?.name,repoName:repo?.repoName,onProgress});
+        const rows=await DERIVE_BY_KIND[kind]({cbaRows:softwareRequirementSource(cbaRows).rows,hazardAnalysis:source,projectName:project?.name,repoName:repo?.repoName,onProgress});
+        if (!rows.length) throw new Error('No software requirements were generated.');
+        if (rows.derivationReport?.failedBatches && rows.every(row => row.derivationStatus === 'partial')) {
+          throw new Error('Requirement derivation could not be completed. The saved requirements remain available.');
+        }
         if(controller.signal.aborted)throw new DOMException('Requirement derivation stopped.','AbortError');
         await saveArtifactRowsAsync(kind,run.metadata.projectId,run.metadata.repoId,rows);
-        await Promise.all([ARTIFACT_KINDS.SYSTEM,ARTIFACT_KINDS.SUBSYSTEM,ARTIFACT_KINDS.DESIGN].map(downstream=>saveArtifactRowsAsync(downstream,run.metadata.projectId,run.metadata.repoId,[])));
+        await saveArtifactRowsAsync(ARTIFACT_KINDS.SYSTEM, run.metadata.projectId, run.metadata.repoId, []);
         setDerivationMessage('Current requirements saved.');return;
       }
       const next = await deriveBoundedSoftwareRequirements({
@@ -96,7 +105,7 @@ export default function BoundedEngineeringArtifactPanel({
         onProgress,
         regenerate: true
       });
-      await Promise.all([ARTIFACT_KINDS.SYSTEM,ARTIFACT_KINDS.SUBSYSTEM,ARTIFACT_KINDS.DESIGN].map(downstream=>saveArtifactRowsAsync(downstream,run.metadata.projectId,run.metadata.repoId,[])));
+      await saveArtifactRowsAsync(ARTIFACT_KINDS.SYSTEM, run.metadata.projectId, run.metadata.repoId, []);
       setRun(next);
       setDerivationMessage('Current requirements saved.');
     } catch (e) {
@@ -236,7 +245,7 @@ export default function BoundedEngineeringArtifactPanel({
       await sink.write('\uFEFF' + csv(columns.map(column => column.label)));
       for (let start = 0; start < query.count; start += 256) {
         const page = await store.queryPage(query, start);
-        for (const row of page.rows) await sink.write(csv(columns.map(column => column.getValue ? column.getValue(row.cells) : row.cells[column.key])));
+        for (const row of page.rows) await sink.write(csv(columns.map(column => column.getValue ? column.getValue(row.cells) : artifactResultValue(row.cells, column.key))));
       }
       const file = await sink.finish(),
         link = document.createElement('a');
@@ -252,12 +261,31 @@ export default function BoundedEngineeringArtifactPanel({
       setBusy(false);
     }
   };
-  return <section aria-label="Saved paged engineering artifacts" className="flex h-full min-h-0 flex-col gap-2">
-  <h2>{definition.title}</h2><p>{run.committed.toLocaleString()} saved requirements. Hazard source: {run.metadata.hazardRunId}.</p>
-  {freshness && <p role="status">{freshness}</p>}{!reviewMode && <div><button disabled={deriving} onClick={derive}>Derive current requirements</button>{deriving && <button onClick={() => deriveAbort.current?.abort()}>Stop requirement derivation</button>}<span role="status">{derivationMessage}</span></div>}
-  <div className="flex flex-wrap gap-2"><input aria-label="Search all saved requirements" value={search} onChange={e => setSearch(e.target.value)} /><select aria-label="Sort saved requirements" value={sort} onChange={e => setSort(e.target.value)}><option value="">Saved order</option>{definition.columns.map(column => <option value={column.key} key={column.key}>{column.label}</option>)}</select><select aria-label="Requirement sort direction" value={direction} onChange={e => setDirection(e.target.value)}><option value="asc">Ascending</option><option value="desc">Descending</option></select><button disabled={busy || !query} onClick={exportRows}>Export matching requirements CSV.gz</button><button disabled={busy || !visiblePage || !offset} onClick={() => setOffset(n => n - 256)}>Previous requirements page</button><button disabled={busy || !visiblePage || offset + 256 >= (query?.count || 0)} onClick={() => setOffset(n => n + 256)}>Next requirements page</button><span>Rows {query?.count ? offset + 1 : 0}–{Math.min(offset + 256, query?.count || 0)} of {query?.count || 0}</span></div>
-  {error && <p role="alert">{error}</p>}{busy && <p role="status">Loading saved requirements…</p>}
-  <EngineeringArtifactTable remotePage={{
+  const rangeLabel = busy ? 'Loading saved requirements…'
+    : `Rows ${query?.count ? offset + 1 : 0}–${Math.min(offset + 256, query?.count || 0)} of ${query?.count || 0}`;
+  return <section aria-label="Saved paged engineering artifacts" className="flex h-full min-h-0 flex-col gap-1.5 text-xs">
+    <EngineeringTabActions target={actionsTarget} label={`${definition.title} actions`}>
+      {!reviewMode && <>
+        <button type="button" className={tabActionClass} disabled={deriving} onClick={derive}>Derive current requirements</button>
+        {deriving && <button type="button" className={tabActionClass} onClick={() => deriveAbort.current?.abort()}>Stop requirement derivation</button>}
+      </>}
+      <button type="button" className={tabActionClass} disabled={busy || !query} onClick={exportRows}>Export matching requirements CSV.gz</button>
+    </EngineeringTabActions>
+    {(derivationMessage || freshness) && <p role="status" className="text-slate-600">{derivationMessage || freshness}</p>}
+    {error && <p role="alert" className="text-rose-700">{error}</p>}
+    <EngineeringArtifactTable compact toolbarControls={<>
+      <input className={controlClass} aria-label="Search all saved requirements" placeholder="Search requirements" value={search} onChange={e => setSearch(e.target.value)} />
+      <select className={controlClass} aria-label="Sort saved requirements" value={sort} onChange={e => setSort(e.target.value)}>
+        <option value="">Saved order</option>
+        {definition.columns.map(column => <option value={column.key} key={column.key}>{column.label}</option>)}
+      </select>
+      <select className={controlClass} aria-label="Requirement sort direction" value={direction} onChange={e => setDirection(e.target.value)}>
+        <option value="asc">Ascending</option><option value="desc">Descending</option>
+      </select>
+      <button className={controlClass} disabled={busy || !visiblePage || !offset} onClick={() => setOffset(n => n - 256)}>Previous requirements page</button>
+      <button className={controlClass} disabled={busy || !visiblePage || offset + 256 >= (query?.count || 0)} onClick={() => setOffset(n => n + 256)}>Next requirements page</button>
+    </>} remotePage={{
+      rangeLabel,
       total: query?.count || 0,
       unfilteredTotal: run.committed,
       filters,
@@ -279,13 +307,13 @@ export default function BoundedEngineeringArtifactPanel({
       ...column,
       readOnly: true
     } : column)} readOnly={true} showActions={false} showReview={false} focusRequestKey={focusTarget?.key} highlightedRowIds={focusTarget?.tab===kind?focusTarget.rowIds:[]} onFocusResolved={onFocusResolved} onUpdateRow={edit} onOpenTrace={onOpenTrace} storageKey={'bounded-artifact:' + run.id} onCollaboratorSelectionChange={onCollaboratorSelectionChange} collaboratorSelection={collaboratorSelection} />
- {!reviewMode && <div className="flex gap-2"><select aria-label="Requirement to edit" value={editId} onChange={e => {
+ {!reviewMode && <div className="flex shrink-0 flex-wrap items-start gap-1.5"><select className={controlClass} aria-label="Requirement to edit" value={editId} onChange={e => {
         setEditId(e.target.value);
         setEditValue(visiblePage?.rows.find(row => row.cells.id === e.target.value)?.cells[editField] || '');
-      }}><option value="">Select requirement</option>{visiblePage?.rows.map(row => <option key={row.id} value={row.cells.id}>{row.cells.id}</option>)}</select><select aria-label="Requirement field" value={editField} onChange={e => {
+      }}><option value="">Select requirement</option>{visiblePage?.rows.map(row => <option key={row.id} value={row.cells.id}>{row.cells.id}</option>)}</select><select className={controlClass} aria-label="Requirement field" value={editField} onChange={e => {
         setEditField(e.target.value);
         setEditValue(visiblePage?.rows.find(row => row.cells.id === editId)?.cells[e.target.value] || '');
-      }}>{definition.columns.filter(column => !column.readOnly && !column.linkType && column.key !== 'id').map(column => <option key={column.key} value={column.key}>{column.label}</option>)}</select>{editId && <><textarea aria-label="Requirement analyst value" value={editValue} onChange={e => setEditValue(e.target.value)} /><button disabled={busy || !visiblePage} onClick={() => edit(editId, {
+      }}>{definition.columns.filter(column => !column.readOnly && !column.linkType && column.key !== 'id').map(column => <option key={column.key} value={column.key}>{column.label}</option>)}</select>{editId && <><textarea className={`${controlClass} min-h-8 flex-1`} rows={1} aria-label="Requirement analyst value" value={editValue} onChange={e => setEditValue(e.target.value)} /><button className={controlClass} disabled={busy || !visiblePage} onClick={() => edit(editId, {
           [editField]: editValue
         })}>Save requirement edit</button></>}</div>}
  </section>;

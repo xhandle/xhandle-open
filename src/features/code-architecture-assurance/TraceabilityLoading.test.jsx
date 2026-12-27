@@ -1,8 +1,9 @@
 import React from 'react';
 import {act} from 'react';
 import {createRoot} from 'react-dom/client';
-import Panel from './TraceabilityMatrixPanel';
+import Panel, {buildTraceabilityRows} from './TraceabilityMatrixPanel';
 import {loadArtifactRowsAsync} from './artifactUtils';
+import {ARTIFACT_KINDS} from './artifactDefinitions';
 jest.mock('./artifactUtils',()=>({...jest.requireActual('./artifactUtils'),loadArtifactRowsAsync:jest.fn()}));
 jest.mock('lucide-react',()=>{const Icon=()=>null;return new Proxy({},{get:()=>Icon});});
 global.IS_REACT_ACT_ENVIRONMENT=true;
@@ -21,7 +22,33 @@ it('uses one stable loading state for storage and chain building before displayi
  await act(async()=>releases.slice(1).forEach(resolve=>resolve([])));
  expect(host.querySelector('[role="progressbar"]').getAttribute('aria-label')).toBe('Loading traceability matrix');
  act(()=>jest.runAllTimers());expect(host.querySelector('table')).not.toBeNull();
+ expect(host.querySelector('h2')).toBeNull();
+ expect(host.textContent).not.toContain('Chains:');
+ expect(host.textContent).not.toMatch(/Subsystem Requirement|Design Element/);
+ expect(loadArtifactRowsAsync.mock.calls.map(([kind])=>kind)).toEqual([ARTIFACT_KINDS.SOFTWARE, ARTIFACT_KINDS.SYSTEM]);
  expect(host.querySelector('[role="progressbar"]')).toBeNull();
+});
+
+it('ends complete chains at system requirements and reports current trace gaps', () => {
+ const inputs = {
+  cbaRows: [{traceId:'FD-1', from:'Sampler', action:'Sample', to:'Monitor'}, {traceId:'FD-2', from:'Monitor', action:'Report', to:'Log'}],
+  softwareRows: [{id:'SWR-1', sourceTraceId:'FD-1'}, {id:'SWR-2', sourceTraceId:'FD-2'}, {id:'SWR-3', sourceTraceId:'missing'}],
+  systemRows: [
+   {id:'SYS-1', traceLinks:[{targetType:'software-requirement', targetId:'SWR-1'}]},
+   {id:'SYS-2', parentSwRequirement:'SWR-3'},
+   {id:'SYS-3', parentSwRequirement:'SWR-4'},
+  ],
+ };
+ const rows = buildTraceabilityRows(inputs);
+ expect(rows).toEqual([
+  expect.objectContaining({softwareRequirement:'SWR-1', systemRequirement:'SYS-1', traceCompleteness:'Complete', openIssues:''}),
+  expect.objectContaining({softwareRequirement:'SWR-2', traceCompleteness:'Missing System Requirement'}),
+  expect.objectContaining({softwareRequirement:'SWR-3', systemRequirement:'SYS-2', traceCompleteness:'Missing Functional Source Trace'}),
+  expect.objectContaining({softwareRequirement:'SWR-4', systemRequirement:'SYS-3', traceCompleteness:'Broken Parent Link'}),
+ ]);
+ expect(buildTraceabilityRows({
+  ...inputs, subsystemRows:[{id:'SUB-1', parentSystemRequirement:'SYS-1'}], designRows:[{id:'DES-1', parentRequirement:'SUB-1'}],
+ })).toEqual(rows);
 });
 it('ends loading on a failed read and offers a retry',async()=>{
  loadArtifactRowsAsync.mockRejectedValue(new Error('Read failed'));

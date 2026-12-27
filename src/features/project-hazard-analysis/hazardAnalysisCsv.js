@@ -18,6 +18,7 @@
  */
 
 import { csvCellText, csvHeaderKey, parseCsv } from "../../lib/csv";
+import { resultEvidenceText } from "../../lib/generatedResultPresentation";
 import { ensureHazardAnalysisRowIds, removeClassificationStatusColumns, isObsoleteClassificationStatusHeader } from "./classificationResolutionStatus";
 import { derivedSignificanceConflict, describeSignificanceConflict } from "./safetyColumnSchema";
 
@@ -212,12 +213,12 @@ export function planHazardAnalysisCsvRows(summary = [], grid = [], { draftHeader
     const changes = mapped
       // Retired status columns in older exports are ignored on import.
       .filter(({header}) => !isObsoleteClassificationStatusHeader(header))
-      .map(({ csvIndex, summaryIndex, header }) => ({
-        summaryIndex,
-        header,
-        value: csvCellText(cells?.[csvIndex]),
-        previous: csvCellText(current?.[summaryIndex]),
-      }))
+      .map(({ csvIndex, summaryIndex, header }) => {
+        const previous = csvCellText(current?.[summaryIndex]);
+        const imported = csvCellText(cells?.[csvIndex]);
+        const value = imported === resultEvidenceText(previous, 'Undetermined') ? previous : imported;
+        return { summaryIndex, header, value, previous };
+      })
       // A previous import may have saved Summary but left the displayed draft
       // stale. Include those differences so importing the same file repairs it.
       .filter((change) => change.value !== change.previous || matchingDraftEntries.some(([, { row }]) => {

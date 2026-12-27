@@ -16,6 +16,7 @@ export function lineItemResults(sheets, contextId) {
   const summary = sheets?.Summary;
   if (!sources?.length || !summary?.length) throw Error('This analysis has no saved source inventory.');
   const fields = sourceFields.map(name=>sources[0].indexOf(name));
+  const coverage = sources[0].indexOf('Finding coverage');
   const columns = new Map(summary[0].map((name,i)=>[name,i]));
   const refs = columns.get('Source Records (Header = 1)');
   if (fields.includes(-1) || refs == null || !columns.has('UCA / SD ID')) throw Error('The saved source mapping is unavailable.');
@@ -44,7 +45,8 @@ export function lineItemResults(sheets, contextId) {
   });
   // Preserve coverage without creating findings for uncited relationships.
   for (let i=1;i<sources.length;i++) {
-    if (!cited.has(i+1)) rows.push(['','','','','',String(i+1),...fields.map(j=>String(sources[i][j] ?? '')),'Unassessed','']);
+    if (!cited.has(i+1)) rows.push(['','','','','',String(i+1),...fields.map(j=>String(sources[i][j] ?? '')),
+      sources[i][coverage] === 'Not supplied' ? 'Not supplied' : 'No finding citation','']);
   }
   return {rows,eligible:sources.length-1,cited:cited.size,unlinked,findings:findings.length,counts,split:columns.has('Scenario Part')};
 }
@@ -119,17 +121,16 @@ function LineItemTable({result,onExport,decisions,contextId,sources,onOpenArchit
       <strong>Source citation coverage · {(100*cited/eligible).toFixed(1)}%</strong>
       <progress className="min-w-0 flex-1" aria-label="Source citation coverage" value={cited} max={eligible}/>
     </div>}
-    <p><strong>{findings} findings</strong> · {eligible} eligible line items · {cited} cited · {eligible-cited} unassessed
+    <p><strong>{findings} findings</strong> · {eligible} eligible line items · {cited} cited · {eligible-cited} uncited
       {unlinked > 0 && ' · '+unlinked+' findings without a source'}</p>
     {counts.size>0 && <div aria-label="Findings by scenario" className="flex flex-wrap gap-2 text-xs">
       {[...counts].map(([scenario,count])=><span key={scenario} className="rounded border px-2 py-1">{scenario} · {count}</span>)}
     </div>}
-    <p className="text-xs opacity-80">Each finding appears once. Unassessed records have no cited finding in this selection.</p>
     <div className="flex flex-wrap items-center gap-2">
       <input aria-label="Search line items" value={search} onChange={event=>{setSearch(event.target.value);setPage(0);}}
         placeholder="Search line items" className="rounded border px-2 py-1" />
       <select aria-label="Line item status" value={status} onChange={event=>{setStatus(event.target.value);setPage(0);}} className="rounded border px-2 py-1">
-        <option value="">All statuses</option><option>Cited</option><option>No source</option><option>Unassessed</option>
+        <option value="">All statuses</option><option>Cited</option><option>No source</option><option>No finding citation</option><option>Not supplied</option>
       </select>
       <PageControls page={page} total={visible.length} onChange={next=>{setPage(next);scroll.current.scrollTop=0;}}/>
       <span role="status">{visible.length} of {rows.length} rows</span>

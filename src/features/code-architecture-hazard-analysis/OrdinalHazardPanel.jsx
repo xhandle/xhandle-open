@@ -12,6 +12,7 @@ import CodeArchitectureHazardSummaryTable from './CodeArchitectureHazardSummaryT
 import {openBoundedHazardStore} from './boundedHazardStore';
 import {ordinalRunDescriptor,notifyOrdinalRun,ORDINAL_HAZARD} from './boundedHazardRunAdapter';
 import {createCompressedDiskArchiveSink} from '../code-architecture-transfer/diskArchiveSink';
+import {hazardResultCell,hazardResultSheet} from './hazardCsvStream';
 const controlClass='rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 disabled:cursor-not-allowed disabled:opacity-50';
 const fields=['Safety Constraint','Software Safety Requirement','Verification','Assumptions','Safety Significance Rationale','Guide Phrase Applicability Rationale'];
 const encode=row=>row.map(value=>'"'+String(value??'').replace(/"/g,'""')+'"').join(',')+'\r\n';
@@ -49,9 +50,20 @@ export default function OrdinalHazardPanel(props){
  const requestOptions=React.useCallback(async(column,needle)=>{optionAbort.current?.abort();const controller=new AbortController();optionAbort.current=controller;setOptionsRequest({column,search:needle,sourceKey:optionsSourceKey});setOptions([]);setOptionsLoading(true);let store;try{store=await openBoundedHazardStore();const result=await store.filterOptions(run.id,headers[column],{search:needle,signal:controller.signal});if(!controller.signal.aborted){setOptions(result.options);setOptionsTruncated(result.truncated);}}catch(e){if(!controller.signal.aborted)setError(e.message);}finally{store?.close();if(!controller.signal.aborted)setOptionsLoading(false);}},[run.id,headers,optionsSourceKey]);
  const save=async()=>{if(!visiblePage?.rowIndices.includes(Number(editOrdinal))){setError('Select an assessment from the loaded page before editing.');return;}const finish=beginArtifactStorageWork(run.projectId,run.repoId);let store;setBusy(true);try{store=await openBoundedHazardStore();const updated=await store.editCells(run.id,Number(editOrdinal),{[field]:value},{expectedRevision:revision});setEditedRun(ordinalRunDescriptor(updated));notifyOrdinalRun(updated);setEditOrdinal('');}catch(e){setError(e.message);}finally{store?.close();finish();setBusy(false);}};
  const exportCsv=async()=>{if(!query)return;setBusy(true);setError('');const finish=beginArtifactStorageWork(run.projectId,run.repoId);let store,sink;
-  try{store=await openBoundedHazardStore();sink=await createCompressedDiskArchiveSink('hazard-assessments.csv.gz');await sink.write('\uFEFF'+encode(query.headers));for(let start=0;start<query.count;start+=256){const batch=await store.queryPage(query,start);for(const row of batch.rows)await sink.write(encode(query.headers.map(header=>row.cells[header]??'')));}const file=await sink.finish();const anchor=document.createElement('a');anchor.href=file.url;anchor.download=file.name;anchor.click();}catch(e){await sink?.abort().catch(()=>{});setError(e.message);}finally{store?.close();finish();setBusy(false);}
+  try{
+   store=await openBoundedHazardStore();
+   sink=await createCompressedDiskArchiveSink('hazard-assessments.csv.gz');
+   const [exportHeaders]=hazardResultSheet([query.headers]);
+   await sink.write('\uFEFF'+encode(exportHeaders));
+   for(let start=0;start<query.count;start+=256){
+    const batch=await store.queryPage(query,start);
+    const [, ...exportRows]=hazardResultSheet([query.headers,...batch.rows.map(row=>query.headers.map(header=>row.cells[header]))]);
+    for(const row of exportRows)await sink.write(encode(row));
+   }
+   const file=await sink.finish();const anchor=document.createElement('a');anchor.href=file.url;anchor.download=file.name;anchor.click();
+  }catch(e){await sink?.abort().catch(()=>{});setError(e.message);}finally{store?.close();finish();setBusy(false);}
  };
- const copy=async columns=>{try{if(!query || !visiblePage)throw Error('Wait for the matching rows to finish loading.');if(query.count>256)throw Error('Use streaming export for more than one page of matching rows.');await navigator.clipboard.writeText([columns.map(i=>headers[i]).join('\t'),...rows.map(row=>columns.map(i=>String(row[i]??'')).join('\t'))].join('\n'));}catch(e){setError(e.message);}};
+ const copy=async columns=>{try{if(!query || !visiblePage)throw Error('Wait for the matching rows to finish loading.');if(query.count>256)throw Error('Use streaming export for more than one page of matching rows.');await navigator.clipboard.writeText([columns.map(i=>headers[i]).join('\t'),...rows.map(row=>columns.map(i=>hazardResultCell(row[i])).join('\t'))].join('\n'));}catch(e){setError(e.message);}};
  const remotePage={loading:!visiblePage,total:query?.count || 0,unfilteredTotal:run.validatedAssessments,rowIndices:visiblePage?.rowIndices || [],filters:Object.fromEntries(Object.entries(filters).map(([name,values])=>[headers.indexOf(name),values])),setFilter:(column,values)=>setFilters(old=>{const next={...old};if(values.length)next[headers[column]]=values;else delete next[headers[column]];return next;}),clearFilters:()=>{setFilters({});setSearch('');},options,optionsLoading,optionsTruncated,requestOptions,cancelOptions,optionsRequest,optionsSourceKey,copy};
  return <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden"><FunctionalDiagramWorkspace showControls={false} viewMode={props.splitView && props.diagram?'split':'table'} diagram={props.splitView?props.diagram:null} tableLabel="Code architecture hazard analysis table" onDiagramResize={()=>window.dispatchEvent(new Event('resize'))} table={
  <section className="flex h-full min-h-0 min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white" aria-label="Saved paged STPA results" data-run-id={run.id}>
@@ -63,7 +75,7 @@ export default function OrdinalHazardPanel(props){
      <select className={`${controlClass} w-full`} aria-label="Hazard method" disabled={props.isRunning || props.reviewMode} value={SCENARIO_STPA} onChange={e=>props.onMethodChange?.(e.target.value)}>{CODE_ARCHITECTURE_HAZARD_METHOD_OPTIONS.map(({value,label})=><option key={value} value={value}>{label}</option>)}</select>
     </ProjectTabToolbarField>
     {!collapsed && <p className="text-xs">Seven guide phrases per control action. Large scenarios use multiple requests with local validation.</p>}
-    <ProjectTabToolbarField label="Project scenario" collapsed={collapsed}>
+    <ProjectTabToolbarField label={run.scenarioSelectionScope==='run'?'Saved scenarios':'Project scenario'} collapsed={collapsed}>
      <select className={`${controlClass} w-full`} aria-label="Operational context" disabled={props.isRunning || props.reviewMode} value={context} onChange={e=>props.onSelectedOperationalContextChange?.(e.target.value)}><option value="all">All contexts</option>{(props.operationalContexts || []).map(item=><option key={item.id} value={item.id}>{item.scenario}</option>)}</select>
     </ProjectTabToolbarField>
     <ProjectTabToolbarButton icon={<Settings size={17}/>} label="Project scenario catalog" collapsed={collapsed} disabled={props.isRunning || props.reviewMode || !props.onManageOperationalContexts} onClick={props.onManageOperationalContexts}/>

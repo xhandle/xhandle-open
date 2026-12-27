@@ -98,7 +98,7 @@ export async function runLegacyCodeArchitectureHazardAnalysis({
   if (!input.tableRows.length) {
     throw new Error("No Code-Based Architecture rows are marked Include for hazard analysis. Review or override the eligibility classifications in the functional decomposition table.");
   }
-  const eligibilityMessage = `${input.analysisAbstraction} model: ${input.eligibilitySummary.include} included, ${input.eligibilitySummary.exclude} excluded, ${input.eligibilitySummary.needsReview} need review`;
+  const eligibilityMessage = `${input.analysisAbstraction} model: ${input.eligibilitySummary.include} included, ${input.eligibilitySummary.exclude} excluded, ${input.eligibilitySummary.needsReview} undetermined`;
   onActivityUpdate({ step: 0, message: `Preparing code architecture hazard analysis (${eligibilityMessage})...` });
   const sourceAuditedTableRows = await enrichHazardTableRowsWithSourceContent(
     input.sourceTableRows || input.tableRows,
@@ -119,7 +119,7 @@ export async function runLegacyCodeArchitectureHazardAnalysis({
     input = await screenCodeHazardApplicability(input, {organizationContext, sourceRows: sourceAuditedTableRows,
       checkpoint: generationCheckpoint, modelContext, signal, onProgress: setProgress});
     const counts = input.applicabilityScreening.counts;
-    setProgress({phase: 'hazard-generation', message: `Applicability screened: ${counts.yes} applicable, ${counts.no} excluded, ${counts.unresolved} need review. Generating applicable hazards...`});
+    setProgress({phase: 'hazard-generation', message: `Applicability screened: ${counts.yes} applicable, ${counts.no} excluded, ${counts.unresolved} undetermined. Generating applicable hazards...`});
   }
 
   const id = makeCodeArchitectureHazardId("cba-hazard-run");
@@ -292,6 +292,6 @@ export async function runLegacyCodeArchitectureHazardAnalysis({
   await saveCodeArchitectureHazardRun(run);
   // Cleanup must not turn an already-published result into a failed run.
   try { await generationCheckpoint?.prune(); } catch (error) { console.warn('[hazard-checkpoint] Cleanup deferred', error); }
-  onActivityUpdate({ step: 9, message: input.applicabilityScreening?.counts.unresolved ? `Applicable rows analyzed; ${input.applicabilityScreening.counts.unresolved} guide-phrase decisions need review.` : "Code architecture hazard analysis complete." });
+  onActivityUpdate({ step: 9, message: input.applicabilityScreening?.counts.unresolved ? `Applicable rows analyzed. Applicability was undetermined for ${input.applicabilityScreening.counts.unresolved} guide phrases.` : "Code architecture hazard analysis complete." });
   return run;
 }

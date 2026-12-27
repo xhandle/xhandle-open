@@ -183,7 +183,7 @@ function ReviewWorkspace({ reviewPackage }) {
   const hasSystem = artifacts.systemRows.length > 0;
   const hasSubsystem = artifacts.subsystemRows.length > 0;
   const hasDesign = artifacts.designRows.length > 0;
-  const hasTraceability = hasSoftware || hasSystem || hasSubsystem || hasDesign;
+  const hasTraceability = hasSoftware || hasSystem;
   const sectionIncluded = (section, hasData) => (
     includedAnalysis
       ? Boolean(includedAnalysis[section] && hasData)
@@ -251,7 +251,8 @@ function ReviewWorkspace({ reviewPackage }) {
       key={tab}
       type="button"
       onClick={() => setActiveTab(tab)}
-      className={`rounded-lg px-3 py-1.5 text-sm font-semibold ${
+      aria-pressed={activeTab === tab}
+      className={`min-h-6 whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-semibold ${
         activeTab === tab ? "bg-blue-600 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"
       }`}
     >
@@ -363,7 +364,7 @@ function ReviewWorkspace({ reviewPackage }) {
             ) : null}
           </div>
           <div className="flex min-h-0 flex-1 flex-col gap-2">
-            <div className="shrink-0 flex flex-wrap items-center gap-2 border-b border-slate-200 pb-1.5">
+            <div className="shrink-0 flex flex-wrap items-center gap-1 border-b border-slate-200 pb-1">
               {tabButton("architecture", "Architecture Diagram")}
               {showHazard && tabButton("safety", "Hazard & Remediation")}
               {showSoftware && tabButton(ARTIFACT_KINDS.SOFTWARE, "Software Requirements")}

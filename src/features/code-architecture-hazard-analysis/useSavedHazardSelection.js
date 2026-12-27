@@ -15,7 +15,9 @@ export function selectionFromHazardRun(saved){
  const run=saved?.pendingAttempt || saved;
  if(!run)return null;
  const scope=run.analysisScope;
- return validate({version:1,mode:scope?.mode==='selected'?'selected':scope?'entire':'legacy',selected:scope?.csciKeys || [],contextId:run.selectedOperationalContextId || 'all',...(Array.isArray(run.operationalContexts)?{contexts:normalizeHazardOperationalContexts(run.operationalContexts)}:{})});
+ const projectContexts = run.scenarioSelectionScope !== 'run' && Array.isArray(run.operationalContexts)
+  ? {contexts:normalizeHazardOperationalContexts(run.operationalContexts)} : {};
+ return validate({version:1,mode:scope?.mode==='selected'?'selected':scope?'entire':'legacy',selected:scope?.csciKeys || [],contextId:run.selectedOperationalContextId || 'all',...projectContexts});
 }
 // Read only a paged descriptor: never hydrate the saved result table to restore controls.
 export default function useSavedHazardSelection(projectId,{enabled=true,prepareFirstPage,readRun=getLatestCodeArchitectureHazardRun}={}){

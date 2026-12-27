@@ -245,7 +245,7 @@ Relationships (descriptions may be excerpts; classify only the supplied evidence
             target = { id: known ? id('function', targetKey) : id('interface', [ownerKey, targetKey, 'preserved-boundary']),
               label: input.to || 'Unresolved source target', file: input.toFile, symbol: input.to,
               architecture: endpointAllocation(input.toFile, input.to),
-              description: input.toDetails || 'Source endpoint retained; functional responsibility requires review.' };
+              description: input.toDetails || 'The source identifies the endpoint. It does not specify its functional responsibility.' };
             action = text(assignment.action) || text(input.action) || 'Source interaction';
             kind = 'unknown';
             interactionDescription = `Potentially meaningful interaction retained despite an internal classification. Functional significance requires engineering review.${input.details ? ` Source details: ${input.details}` : ''}`;

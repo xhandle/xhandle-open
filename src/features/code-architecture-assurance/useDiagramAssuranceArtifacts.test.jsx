@@ -11,9 +11,9 @@ afterEach(()=>act(()=>root.unmount()));
 test('loads durable artifacts and refreshes after scoped updates',async()=>{
  loadArtifactRowsAsync.mockImplementation(async(kind)=>[{id:kind+'-saved'}]);
  await act(async()=>root.render(<Fixture projectId="p" repoId="r"/>));
- expect(host.textContent).toContain('software-requirements-saved');expect(loadArtifactRowsAsync).toHaveBeenCalledTimes(4);
+ expect(host.textContent).toContain('software-requirements-saved');expect(loadArtifactRowsAsync).toHaveBeenCalledTimes(2);
  await act(async()=>window.dispatchEvent(new CustomEvent('xhandle:code-architecture-assurance:changed',{detail:{projectId:'other'}})));
- expect(loadArtifactRowsAsync).toHaveBeenCalledTimes(4);
+ expect(loadArtifactRowsAsync).toHaveBeenCalledTimes(2);
  loadArtifactRowsAsync.mockResolvedValue([{id:'updated'}]);
  await act(async()=>window.dispatchEvent(new CustomEvent('xhandle:code-architecture-assurance:changed',{detail:{projectId:'p',repoId:'r'}})));
  expect(host.textContent).toContain('updated');

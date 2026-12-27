@@ -2,7 +2,7 @@ import {hazardJsonKey as digest} from './hazardJson';
 import {createValueAssembler} from '../code-architecture-transfer/archiveValueStream';
 export const PAGED_HAZARD = '__xhandlePagedHazard';
 const containers=new Set(['object','array','string','map','set','binary']);
-const fields=new Set(['id','projectId','repoId','repoName','hazardMethod','runState','totalAssessments','validatedAssessments','failureMessage','pipelineVersion','architectureSnapshotHash','functionalModelSnapshotHash','analysisAbstraction','createdAt','updatedAt','reviewStatus','finalSavePending','finalSaveStatus','organizationProfileProvenance','operationalContexts','selectedOperationalContextId']);
+const fields=new Set(['id','projectId','repoId','repoName','hazardMethod','runState','totalAssessments','validatedAssessments','failureMessage','pipelineVersion','architectureSnapshotHash','functionalModelSnapshotHash','analysisAbstraction','createdAt','updatedAt','reviewStatus','finalSavePending','finalSaveStatus','organizationProfileProvenance','operationalContexts','selectedOperationalContextId','scenarioSelectionScope']);
 const detailFields=new Set(['csvImportPreviousSummary','csvImportPreviousPreprocessing','userPreprocessing','narrativeReview','failedAssessments']);
 for(const name of ['reviewMessage','reviewRetryAt'])fields.add(name);
 // Retain coordinates, never result cells. Only the header and small scalar

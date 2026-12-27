@@ -1,4 +1,4 @@
-export const stpaResultStyle = 'Write final, declarative results. No uncertainty labels, hedging or HYPOTHETICAL prefixes. State operating conditions explicitly. Keep assumptions and evidence limits in scope and basis fields. ';
+export const stpaResultStyle = 'Write final, declarative results. Do not add review statuses, requests for review, uncertainty labels, hedging or HYPOTHETICAL prefixes. State operating conditions explicitly. Keep assumptions and evidence limits in scope and basis fields. ';
 
 // Remove editorial labels only. Preserve operating conditions, negation,
 // evidence status and domain terms such as "uncertain sensor state".

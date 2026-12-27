@@ -33,7 +33,7 @@ import React from 'react';import {createRoot} from 'react-dom/client';
 import Panel from ${imp('features/code-architecture-assurance/EngineeringArtifactPanel.js')};
 import {ActivityProvider} from ${imp('components/activity/ActivityCenter.jsx')};
 import {ResultsReviewProvider} from ${imp('features/results-review/ResultsReviewProvider.js')};
-import {deriveSoftwareRequirements} from ${imp('features/code-architecture-assurance/artifactAI.js')};
+import {DERIVE_BY_KIND} from ${imp('features/code-architecture-assurance/artifactAI.js')};
 import {createRequirementCheckpoint} from ${imp('features/code-architecture-transfer/requirementCheckpoint.js')};
 import {loadArtifactRowsAsync} from ${imp('features/code-architecture-assurance/artifactUtils.js')};
 import {saveCodeArchitectureHazardRun} from ${imp('features/code-architecture-hazard-analysis/codeArchitectureHazardStore.js')};
@@ -48,18 +48,18 @@ window.addEventListener('unhandledrejection',e=>window.failures.push(String(e.re
 window.fetch=async(url,opts={})=>{
  if(!String(url).endsWith('/api/chat'))throw Error('Unexpected network request: '+url);
  const payload=JSON.parse(JSON.parse(opts.body).messages[1].content);requests++;
- if(payload.task!=='derive_software_requirements_from_functional_decomposition_batch')throw Error('Unexpected AI phase '+payload.task);
- const requirements=payload.functionalDecomposition.map((row,i)=>({
- id:'SWR-'+(payload.rowStart+i),sourceTraceId:row.traceId,
- requirementText:'The software shall reject invalid observations and publish a validated operational state within the configured processing interval.',
- rationale:'Validate operational inputs before publishing state. '.repeat(8),requirementType:'Functional',priority:'High'
+ if(payload.task!=='derive_evidence_obligations_v1')throw Error('Unexpected AI phase '+payload.task);
+ const obligations=payload.sources.map(source=>({
+  actor:'The software',text:'The software shall reject invalid observations for '+source.sourceId+' before publishing operational state.',
+  trigger:'',applicability:'',verificationObjectives:['Submit an invalid observation.'],sourceIds:[source.id],contextualArchitectureIds:[],
+  rationale:'Validate operational inputs before publishing state. '.repeat(8),reviewIssues:[],
  }));
- await sleep(1);return {ok:true,json:async()=>({answer:JSON.stringify({requirements})})};
+ await sleep(1);return {ok:true,json:async()=>({answer:JSON.stringify({obligations})})};
 };
 window.reopenStress=async(count)=>{
  const started=performance.now();
  const rows=await loadArtifactRowsAsync('software-requirements','stress-'+count,'repo');
- if(rows.length!==count+${hazardCount}||new Set(rows.filter(r=>r.source==='functional-derived').map(r=>r.sourceTraceId)).size!==count)throw Error('Cold saved-data verification failed');
+ if(rows.length!==count+${hazardCount}||new Set(rows.filter(r=>r.source==='ai-generated').map(r=>r.sourceTraceId)).size!==count)throw Error('Cold saved-data verification failed');
  const root=createRoot(document.getElementById('app'));
  root.render(React.createElement(ActivityProvider,null,React.createElement(ResultsReviewProvider,{mode:'collaborator'},React.createElement(Panel,{kind:'software-requirements',project:{id:'stress-'+count},repo:{id:'repo'},cbaRows:[]}))));
  await wait(()=>document.body.innerText.includes('The software shall'));
@@ -88,8 +88,8 @@ window.runStress=async(count,resume)=>{
  mark('derive');Array.from(document.querySelectorAll('button')).find(b=>b.textContent.includes('Derive from Functional')).click();
  await wait(()=>document.body.innerText.includes('derived for review'));
  mark('saved');const rows=await loadArtifactRowsAsync('software-requirements',project.id,repo.id);
- if(rows.length!==count+${hazardCount}||rows.some(r=>!['functional-derived','hazard-derived'].includes(r.source)))throw Error('Wrong result count or fallback rows: '+rows.length);
- if(new Set(rows.filter(r=>r.source==='functional-derived').map(r=>r.sourceTraceId)).size!==count)throw Error('Lost source coverage');
+ if(rows.length!==count+${hazardCount}||rows.some(r=>!['ai-generated','hazard-derived'].includes(r.source)))throw Error('Wrong result count or fallback rows: '+rows.length);
+ if(new Set(rows.filter(r=>r.source==='ai-generated').map(r=>r.sourceTraceId)).size!==count)throw Error('Lost source coverage');
  if(rows.filter(r=>r.source==='hazard-derived').length!==${hazardCount})throw Error('Lost hazard safety coverage');
  await wait(()=>document.querySelectorAll('tbody td').length>0&&document.body.innerText.includes('The software shall'));
  mark('scroll');let scrollCount=0,maxMountedRows=0;
@@ -110,10 +110,10 @@ window.runStress=async(count,resume)=>{
  await wait(()=>document.querySelectorAll('tbody td').length>0&&document.body.innerText.includes('The software shall'));
  if(!document.body.innerText.includes('The software shall'))throw Error('Saved table failed to reopen');
  const afterDerive=requests;let resumedRequests=null;
- if(afterDerive-initialRequests!==Math.ceil(count/5))throw Error('Expected a fresh synthetic profile and exactly one AI request per five source rows');
+ if(afterDerive===initialRequests||afterDerive-initialRequests>Math.ceil(count/12))throw Error('Invalid synthetic batch request count');
  if(resume){
  mark('checkpoint-reuse');const progress=()=>{};progress.requestCheckpoint=createRequirementCheckpoint(project.id,repo.id,'software-requirements');
- const restored=await deriveSoftwareRequirements({cbaRows,projectName:project.name,repoName:repo.repoName,onProgress:progress});
+ const restored=await DERIVE_BY_KIND['software-requirements']({cbaRows,projectName:project.name,repoName:repo.repoName,onProgress:progress});
  resumedRequests=requests-afterDerive;
  if(restored.length!==count||resumedRequests!==0)throw Error('Checkpoint reuse failed: '+resumedRequests+' extra model requests');
  }

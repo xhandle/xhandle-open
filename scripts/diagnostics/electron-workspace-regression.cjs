@@ -65,8 +65,11 @@ async function closeDialog() {const dialog=page.getByRole('dialog');await dialog
     await project('CBA performance fixture','Code-Based Architecture');await page.getByRole('button',{name:/^Open CSCI /}).first().click();await page.locator('.react-flow__node-bidirectional').first().waitFor();
     for(const level of ['CSC','CSCI','Subsystem','Functional','CSU']){await page.getByRole('button',{name:level,exact:true}).click();const picker=page.getByRole('button',{name:/^Open CSCI /}).first();if(await picker.isVisible())await picker.click();await page.locator('.react-flow__node').first().waitFor();}
   });
-  await step('All code requirements, design and traceability tabs render their persisted artifacts',async()=>{
-    for(const [name,id]of [['Software Requirements','SWR-0'],['System Requirements','SYS-0'],['Subsystem Requirements','SUB-0'],['System / Subsystem Design','DES-0'],['Traceability Matrix','TRACE-']]){
+  await step('Code requirements and traceability tabs render their persisted artifacts',async()=>{
+    for(const name of ['Subsystem Requirements','System / Subsystem Design']){
+      assert.equal(await page.getByRole('button',{name,exact:true}).count(),0);
+    }
+    for(const [name,id]of [['Software Requirements','SWR-0'],['System Requirements','SYS-0'],['Traceability Matrix','TRACE-']]){
       await page.getByRole('button',{name,exact:true}).click();await page.locator('tbody').filter({hasText:id}).first().waitFor();
     }
   });

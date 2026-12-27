@@ -46,6 +46,15 @@ describe('engineering table Markdown copying', () => {
     act(() => root.render(<EngineeringArtifactTable columns={[{ key:'id', label:'ID' }]} rows={[]} />));
     expect(host.querySelector('[aria-label="Copy table"]').disabled).toBe(true);
   });
+  it('omits saved verification review placeholders and copies concrete evidence notes', async () => {
+    act(() => root.render(<EngineeringArtifactTable
+      rows={[{id: 'SYS-1', verificationMethod: 'Needs review', rationale: 'Needs review: The source gives no timing limit.'}]}
+      columns={[{key:'id', label:'ID'}, {key:'verificationMethod', label:'Verification Method'}, {key:'rationale', label:'Rationale'}]}
+      showActions={false} />));
+    await act(async () => host.querySelector('[aria-label="Copy table"]').click());
+    expect(host.textContent).not.toMatch(/needs review/i);
+    expect(writeText.mock.calls[0][0]).toContain('| SYS-1 |  | The source gives no timing limit. |');
+  });
 });
 
 it('clears the engineering cell highlight with collaborator context and allows reselection', () => {
@@ -60,6 +69,27 @@ it('clears the engineering cell highlight with collaborator context and allows r
     act(()=>render(null));expect(cell().className).not.toContain('bg-blue-100');
     act(()=>cell().click());expect(onSelection.mock.calls.at(-1)[0]).toMatchObject({kind:'table-cell'});
   } finally {act(()=>root.unmount());host.remove();}
+});
+
+it('uses compact cells without clipping a long requirement or hiding the editor', () => {
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const requirementText = 'The intake shall reject records without a signature and report the failure to the sender.';
+  try {
+    act(() => root.render(<EngineeringArtifactTable compact rows={[{id: 'SWR-1', requirementText}]}
+      columns={[{key: 'requirementText', label: 'Requirement', width: 540, longText: true}]} showActions={false} showReview={false} />));
+    const cell = host.querySelector('tbody td');
+    const trigger = cell.querySelector('button');
+    expect(cell.className).toContain('py-0.5');
+    expect(trigger.className).not.toContain('min-h-[54px]');
+    expect(trigger.textContent).toBe(requirementText);
+    act(() => trigger.click());
+    expect(cell.querySelector('textarea').value).toBe(requirementText);
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
 });
 
 describe('large engineering table windowing', () => {
@@ -103,6 +133,19 @@ describe('large engineering table windowing', () => {
     act(()=>target.activate());
     expect(host.textContent).toContain('Requirement 999');
     expect(host.querySelectorAll('[data-virtual-key]').length).toBeLessThan(30);
+  });
+
+  it('keeps the toolbar search focused while preparing a replacement page', () => {
+    const search = <input aria-label="Search saved requirements" />;
+    render({ rows: [], toolbarControls: search });
+    const input = host.querySelector('input[aria-label="Search saved requirements"]');
+    input.focus();
+    render({ toolbarControls: search });
+    expect(host.querySelector('[role="progressbar"]')).not.toBeNull();
+    expect(document.activeElement).toBe(input);
+    act(() => jest.runAllTimers());
+    expect(host.querySelector('table')).not.toBeNull();
+    expect(document.activeElement).toBe(input);
   });
 
 });

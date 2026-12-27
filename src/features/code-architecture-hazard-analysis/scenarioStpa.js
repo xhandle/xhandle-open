@@ -214,6 +214,7 @@ async function analyze(options,openResume) {
   const audit = [['Scenario','Generation audit JSON']];
   const results = [];
   const cited = new Set();
+  const supplied = new Set();
   const decisions = [['Operational Context ID','Control Action ID','Control Action','Action records','Guide Phrase','Applicable','Rationale']];
   const contexts = input.analysisOperationalContexts;
   // Hash the same JSON as older checkpoints without allocating a second
@@ -999,6 +1000,7 @@ async function analyze(options,openResume) {
     progress('Resolving evidence and assigning trace IDs', 'xHandle · Source mapping',
       model.groups.size + ' actions · ' + model.findings.length + ' validated findings');
     const scenario = context.id === UNSPECIFIED_HAZARD_CONTEXT_ID ? proposedScenarios.get(contextIndex) || model.plan.scenario : context.scenario;
+    selection.ids.forEach(id => supplied.add(id));
     const review = auditSources(model);
     if (semantic) {
       const refs=new Set(model.findings.flatMap(({finding})=>finding.refs));
@@ -1060,7 +1062,7 @@ async function analyze(options,openResume) {
     jobs[i]={slot:job.slot,contextIndex};
   }
   guard(signal);
-  const coverage = cited.size + ' of ' + records.size + ' eligible relationships cited' +
+  const coverage = cited.size + ' of ' + records.size + ' eligible relationships cited · ' + supplied.size + ' supplied' +
     (split ? ' · '+jobs.length+' requests across '+contexts.length+' scenarios.' : '');
   const headers = [...Object.keys(results[0]), 'Source Coverage'];
   setProgress({indeterminate:true,statusLabel:'xHandle · Report validation',message:'Checking the 35-column report',progressLabel:coverage});
@@ -1082,16 +1084,17 @@ async function analyze(options,openResume) {
   const decomposition = [['Function (From)','Control Action','Function (To)','Control Action Details',
     'Related Source File(s)','Source Line Ranges','Trace ID','Architecture Row Ref','Repository','Finding coverage'],
     ...[...records].map(([ref,row]) => [...evidence(row).map(v => Array.isArray(v) ? joined(v) : v),
-      row.traceId, row.rowRef, row.repoId, cited.has(ref) ? 'Cited' : 'Unassessed'])];
+      row.traceId, row.rowRef, row.repoId, cited.has(ref) ? 'Cited' : supplied.has(ref) ? 'No finding citation' : 'Not supplied'])];
   const id = makeCodeArchitectureHazardId();
   const run = normalizeCodeArchitectureHazardRun({
     ...input, id, sourceRunId:id, pipelineVersion:'scenario-stpa-v'+version, runState:'complete',
+    scenarioSelectionScope:options.scenarioSelectionScope,
     hazardMethod:SCENARIO_STPA, hazardEligibilitySummary:input.eligibilitySummary,
     operationalContexts:input.configuredOperationalContexts,
     organizationProfileProvenance:provenance,
     generatedSheets:{Summary,'Scenario Audit':audit, 'Functional Decomposition':decomposition, 'Guide Phrase Decisions':decisions},
   }, {repoMeta});
-  setProgress({indeterminate:true,statusLabel:'xHandle · Local storage',progressLabel:findingCount + ' findings',message:'Saving STPA draft · ' + coverage});
+  setProgress({indeterminate:true,statusLabel:'xHandle · Local storage',progressLabel:findingCount + ' findings',message:'Saving STPA results · ' + coverage});
   await ready();
   guard(signal);
   let nextSaveUpdate=0;
@@ -1102,12 +1105,12 @@ async function analyze(options,openResume) {
       if(Date.now()<nextSaveUpdate)return;
       nextSaveUpdate=Date.now()+1000;
       setProgress({indeterminate:true,statusLabel:'xHandle · Local storage',
-        message:'Saving STPA draft',
+        message:'Saving STPA results',
         progressLabel:findingCount+' findings · '+completed.toLocaleString()+' pages written'});
     },
   });
   if (cache) await cache.clear().catch(cacheWarning);
   if (recovery || crossScenario) clearCheckpoint(checkpointKey(input.projectId,input.repoId,options.selectedOperationalContextId),scope);
-  setProgress({step:100,total:100,message:'STPA draft saved · ' + coverage + (reused.size ? ' · '+reused.size+' parts reused' : '')});
+  setProgress({step:100,total:100,message:'STPA results saved · ' + coverage + (reused.size ? ' · '+reused.size+' parts reused' : '')});
   return run;
 }

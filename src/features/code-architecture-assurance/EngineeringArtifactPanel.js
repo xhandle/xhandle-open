@@ -1,4 +1,5 @@
 import BoundedEngineeringArtifactPanel from './BoundedEngineeringArtifactPanel';
+import EngineeringTabActions, { tabActionClass } from './EngineeringTabActions';
 import {latestBoundedArtifact,deriveBoundedSoftwareRequirements,BOUNDED_ARTIFACT_CHANGED} from './boundedSoftwareRequirements';
 import { withDiagnosticOperation, withDiagnosticSync } from '../../lib/diagnosticOperations';
 import { createRequirementCheckpoint } from '../code-architecture-transfer/requirementCheckpoint';
@@ -9,6 +10,7 @@ import { artifactDerivationScope, getArtifactDerivationJob, subscribeArtifactDer
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ARTIFACT_DEFINITIONS, ARTIFACT_KINDS } from "./artifactDefinitions";
 import { DERIVE_BY_KIND } from "./artifactAI";
+import { mergeGeneratedRows } from './mergeGeneratedRows';
 import EngineeringArtifactTable from "./EngineeringArtifactTable";
 import { useArtifactReview } from "./useArtifactReview";
 import { useActivityCenter } from "../../components/activity/ActivityCenter";
@@ -24,13 +26,12 @@ import {
   ensureArtifactStorageReady,
   getUnsavedArtifactRows,
   loadArtifactRows,
-  makeId,
   saveArtifactRowsAsync,
   storageKeyFor,
 } from "./artifactUtils";
 
-function columnsForKind(kind, columns) {
-  return columns.map((column) => {
+function columnsForKind(kind, columns, showLegacyLinks) {
+  return columns.filter(column => showLegacyLinks || !column.legacyLink).map((column) => {
     if (kind === ARTIFACT_KINDS.SYSTEM && column.key === "linkedSubsystemRequirement") {
       return {
         ...column,
@@ -60,19 +61,7 @@ function columnsForKind(kind, columns) {
 }
 
 const DOWNSTREAM_ARTIFACT_KINDS = {
-  [ARTIFACT_KINDS.SOFTWARE]: [
-    ARTIFACT_KINDS.SYSTEM,
-    ARTIFACT_KINDS.SUBSYSTEM,
-    ARTIFACT_KINDS.DESIGN,
-  ],
-  [ARTIFACT_KINDS.SYSTEM]: [
-    ARTIFACT_KINDS.SUBSYSTEM,
-    ARTIFACT_KINDS.DESIGN,
-  ],
-  [ARTIFACT_KINDS.SUBSYSTEM]: [
-    ARTIFACT_KINDS.DESIGN,
-  ],
-  [ARTIFACT_KINDS.DESIGN]: [],
+  [ARTIFACT_KINDS.SOFTWARE]: [ARTIFACT_KINDS.SYSTEM],
 };
 
 async function clearDownstreamArtifacts(kind, projectId, repoId) {
@@ -88,71 +77,6 @@ function rowsMatchingKind(rows = [], kind = "") {
   return (Array.isArray(rows) ? rows : []).filter((row) => {
     const id = cellText(row?.id);
     return !id || new RegExp(`^${prefix}-`, "i").test(id);
-  });
-}
-
-function mergeGeneratedRows(nextRows, existingRows, kind) {
-  const byTrace = new Map();
-  const internalPrefix = ARTIFACT_DEFINITIONS[kind]?.internalPrefix || "artifact";
-  const keyFor = (value) => {
-    const text = cellText(value);
-    return text ? text : "";
-  };
-  const rowKeys = (row = {}) => {
-    const keys = kind === ARTIFACT_KINDS.SOFTWARE
-      ? [row.id, row.hazardSummaryRef]
-      : [
-      row.id,
-      row.sourceTraceId,
-      row.parentSwRequirement,
-      row.parentSystemRequirement,
-      row.parentRequirement,
-    ];
-    return keys.map(keyFor).filter(Boolean);
-  };
-  existingRows.forEach((row) => {
-    rowKeys(row).forEach((key) => {
-      if (!byTrace.has(key)) byTrace.set(key, row);
-    });
-  });
-  const usedRowIdentities = new Set();
-  const matchedExistingKeys = new Set();
-  return nextRows.map((row) => {
-    const keys = rowKeys(row);
-    const existingKey = keys.find((key) => byTrace.has(key) && !matchedExistingKeys.has(key));
-    const existing = existingKey ? byTrace.get(existingKey) : null;
-    if (existingKey) {
-      rowKeys(existing).forEach((key) => matchedExistingKeys.add(key));
-    }
-    if (!existing) {
-      const rowIdentity = cellText(row.internalId || row.id);
-      const internalId = !rowIdentity || usedRowIdentities.has(rowIdentity)
-        ? makeId(internalPrefix)
-        : row.internalId;
-      usedRowIdentities.add(cellText(internalId || row.id));
-      return { ...row, internalId };
-    }
-    const merged = { ...row };
-    Object.entries(existing).forEach(([key, value]) => {
-      if (!cellText(merged[key]) && cellText(value)) merged[key] = value;
-    });
-    const existingIdentity = cellText(existing.internalId || existing.id);
-    const rowIdentity = cellText(row.internalId || row.id);
-    const internalId = existingIdentity && !usedRowIdentities.has(existingIdentity)
-      ? existing.internalId
-      : (rowIdentity && !usedRowIdentities.has(rowIdentity) ? row.internalId : makeId(internalPrefix));
-    usedRowIdentities.add(cellText(internalId || row.id || existing.id));
-    return {
-      ...merged,
-      id: row.id || existing.id,
-      internalId,
-      traceLinks: Array.isArray(row.traceLinks) && row.traceLinks.length ? row.traceLinks : existing.traceLinks,
-      sourceArchitectureRefs: Array.isArray(row.sourceArchitectureRefs) && row.sourceArchitectureRefs.length
-        ? row.sourceArchitectureRefs
-        : existing.sourceArchitectureRefs,
-      source: row.source || existing.source || merged.source,
-      updatedAt: existing.updatedAt || row.updatedAt,
-    };
   });
 }
 
@@ -203,6 +127,7 @@ function LegacyEngineeringArtifactPanel({
   initialArtifactCollections = null,
   onCollaboratorSelectionChange,
   collaboratorSelection,
+  actionsTarget,
 }) {
   const definition = ARTIFACT_DEFINITIONS[kind];
   const projectId = project?.id || "no-project";
@@ -241,8 +166,6 @@ function LegacyEngineeringArtifactPanel({
   const [artifactCollections, setArtifactCollections] = useState(() => initialArtifactCollections || ({
     softwareRows: kind === ARTIFACT_KINDS.SOFTWARE ? [] : loadArtifactRows(ARTIFACT_KINDS.SOFTWARE, projectId, repoId),
     systemRows: kind === ARTIFACT_KINDS.SYSTEM ? [] : loadArtifactRows(ARTIFACT_KINDS.SYSTEM, projectId, repoId),
-    subsystemRows: kind === ARTIFACT_KINDS.SUBSYSTEM ? [] : loadArtifactRows(ARTIFACT_KINDS.SUBSYSTEM, projectId, repoId),
-    designRows: kind === ARTIFACT_KINDS.DESIGN ? [] : loadArtifactRows(ARTIFACT_KINDS.DESIGN, projectId, repoId),
   }));
   const softwareSource = useMemo(() => kind === ARTIFACT_KINDS.SOFTWARE ? softwareRequirementSource(cbaRows) : { rows: [] }, [cbaRows, kind]);
   const currentSourceRows = kind === ARTIFACT_KINDS.SOFTWARE ? softwareSource.rows : parentSourceRows;
@@ -267,9 +190,10 @@ function LegacyEngineeringArtifactPanel({
       designElements: designRows,
     });
   }, [artifactCollections, kind, rows]);
+  const showLegacyLinks = reviewMode && Boolean(initialArtifactCollections?.subsystemRows?.length || initialArtifactCollections?.designRows?.length);
   const displayColumns = useMemo(
-    () => columnsForKind(kind, definition.columns),
-    [definition.columns, kind]
+    () => columnsForKind(kind, definition.columns, showLegacyLinks),
+    [definition.columns, kind, showLegacyLinks]
   );
 
   useEffect(() => {
@@ -330,7 +254,7 @@ function LegacyEngineeringArtifactPanel({
     const readController = new AbortController();
     if (collectionsScope.current !== storageKey) {
       collectionsScope.current = storageKey;
-      setArtifactCollections({ softwareRows: [], systemRows: [], subsystemRows: [], designRows: [] });
+      setArtifactCollections({ softwareRows: [], systemRows: [] });
     }
     let collectionRequest = 0;
     let collectionController;
@@ -345,8 +269,6 @@ function LegacyEngineeringArtifactPanel({
         loadedCollections = await Promise.all([
           ['softwareRows', ARTIFACT_KINDS.SOFTWARE],
           ['systemRows', ARTIFACT_KINDS.SYSTEM],
-          ['subsystemRows', ARTIFACT_KINDS.SUBSYSTEM],
-          ['designRows', ARTIFACT_KINDS.DESIGN],
         ].map(async ([field, artifactKind]) => {
           // The active collection is already loaded by the main rows effect and
           // supplied to artifactContext. Reading it again retains a second copy.
@@ -368,14 +290,12 @@ function LegacyEngineeringArtifactPanel({
         }
         return;
       }
-      const [softwareRows, systemRows, subsystemRows, designRows] = loadedCollections;
+      const [softwareRows, systemRows] = loadedCollections;
       if (cancelled || request !== collectionRequest) return;
       setReadErrors(previous => ({ ...previous, links: null }));
       setArtifactCollections({
         softwareRows: Array.isArray(softwareRows) ? softwareRows : [],
         systemRows: Array.isArray(systemRows) ? systemRows : [],
-        subsystemRows: Array.isArray(subsystemRows) ? subsystemRows : [],
-        designRows: Array.isArray(designRows) ? designRows : [],
       });
     }
     const reportCollectionError = error => {
@@ -385,6 +305,7 @@ function LegacyEngineeringArtifactPanel({
     const onChanged = (event) => {
       const detail = event?.detail || {};
       if (detail.projectId !== projectId || detail.repoId !== repoId) return;
+      if (detail.kind && ![kind, ARTIFACT_KINDS.SOFTWARE, ARTIFACT_KINDS.SYSTEM].includes(detail.kind)) return;
       loadArtifactCollections().catch(reportCollectionError);
       if (detail.kind === definition.sourceKind) setReadAttempt(value => value + 1);
       if (
@@ -513,7 +434,7 @@ function LegacyEngineeringArtifactPanel({
     setSourceSnapshot(source);
     setIsDeriving(true);
     const initialMessage = kind === ARTIFACT_KINDS.SOFTWARE
-      ? "Deriving software requirements from functional decomposition, then importing hazard-analysis requirements..."
+      ? "Deriving software requirements from functional decomposition and available hazard evidence..."
       : `Deriving ${definition.title.toLowerCase()} with AI...`;
     setDeriveMessage(initialMessage);
     publishProgress(initialMessage);
@@ -556,7 +477,7 @@ function LegacyEngineeringArtifactPanel({
         if(savedHazardAnalysis?.__xhandlePagedHazard?.kind==='ordinal'){
           const bounded=await deriveBoundedSoftwareRequirements({...args,projectId,repoId,cbaRows:source,hazardAnalysis:savedHazardAnalysis,legacyRows:rows});
           await clearDownstreamArtifacts(kind,projectId,repoId);
-          const message=`${bounded.committed} software requirements saved for paged review.`;publishProgress(message);finishActivity(activityId,'success',message);return;
+          const message=`${bounded.committed} software requirements saved.`;publishProgress(message);finishActivity(activityId,'success',message);return;
         }
         generated = await withDiagnosticOperation('requirements.derive-software', {sourceRows:sourceTotal}, () => derive({ ...args, cbaRows: source, hazardAnalysis: savedHazardAnalysis }));
       } else if (kind === ARTIFACT_KINDS.SYSTEM) {
@@ -569,6 +490,10 @@ function LegacyEngineeringArtifactPanel({
       if (!Array.isArray(generated) || !generated.length) {
         throw new Error(`No ${definition.title.toLowerCase()} were generated. Existing results were preserved.`);
       }
+      const report = generated.derivationReport;
+      if (rows.length && report?.failedBatches && generated.every(row => row.engineeringObligation && row.derivationStatus === 'partial')) {
+        throw new Error(`Requirement derivation could not be completed. ${report.failures?.[0] || ''} Existing results were preserved.`);
+      }
       const mergedRows = withDiagnosticSync('requirements.merge', {sourceRows:sourceTotal,resultRows:generated.length}, () => mergeGeneratedRows(generated, rows, kind));
       if (activeStorageKey.current === storageKey) {
         persistedRows.current = { key: storageKey, rows: mergedRows };
@@ -577,12 +502,13 @@ function LegacyEngineeringArtifactPanel({
       }
       await withDiagnosticOperation('requirements.save', {resultRows:mergedRows.length}, () => saveArtifactRowsAsync(kind, projectId, repoId, mergedRows));
       await withDiagnosticOperation('requirements.clear-downstream', {resultRows:mergedRows.length}, () => clearDownstreamArtifacts(kind, projectId, repoId));
-      const sourceSummary = kind === ARTIFACT_KINDS.SOFTWARE ? softwareDerivationSummary(generated) : "";
-      const report = generated.derivationReport;
-      const incomplete = report && (report.fallbackRows || report.failedBatches || report.partialRows);
-      const warning = incomplete ? ` AI derivation is incomplete. ${report.fallbackRows || 0} rows are fallback drafts, not completed AI requirements. ${report.failures?.[0] || "Some AI passes did not complete normally."}` : "";
+      const sourceSummary = kind === ARTIFACT_KINDS.SOFTWARE && !report?.evidenceBased ? softwareDerivationSummary(generated) : "";
+      const retainedCount = report?.partialRows || report?.fallbackRows || 0;
+      const incomplete = retainedCount || report?.failedBatches;
+      const retainedMessage = retainedCount ? `Source material was retained for ${retainedCount} ${retainedCount === 1 ? 'row' : 'rows'}.` : '';
+      const warning = incomplete ? ` ${['Derivation incomplete.', retainedMessage, report?.failures?.[0]].filter(Boolean).join(' ')}` : '';
       const importSummary = report && kind === ARTIFACT_KINDS.SOFTWARE ? ` Hazard import: ${report.importedSafetyRows} imported, ${report.excludedSafetyRows} excluded by safety significance, ${report.missingRequirementRows} missing requirement text.${report.hazardRows ? "" : " No hazard summary rows were available."}` : "";
-      const doneMessage = `${generated.length} ${definition.title.toLowerCase()} row${generated.length === 1 ? "" : "s"} derived for review${sourceSummary}.${importSummary}${warning}`;
+      const doneMessage = `${generated.length} ${definition.title.toLowerCase()} row${generated.length === 1 ? "" : "s"} saved${sourceSummary}.${importSummary}${warning}`;
       if (activeStorageKey.current === storageKey) setDeriveMessage(doneMessage);
       publishProgress(doneMessage);
       finishActivity(activityId, incomplete ? "error" : "success", doneMessage);
@@ -645,78 +571,69 @@ function LegacyEngineeringArtifactPanel({
   const tableLoadingLabel = `Loading ${definition.title.toLowerCase()} table`;
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-2">
-      <div className="shrink-0 rounded-xl border border-slate-200 bg-white p-3">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h2 className="text-base font-semibold text-slate-900">{definition.title}</h2>
-            <p className="mt-1 text-sm text-slate-500">{definition.description}</p>
-            {affectedReferenceCount > 0 && <p role="status" className="mt-1 text-sm text-amber-800">{affectedReferenceCount} saved rows reference historical or unresolved architecture. Their existing content and evidence are retained.</p>}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
+    <section aria-label={definition.title} className="flex h-full min-h-0 flex-col gap-1.5">
+      <EngineeringTabActions target={actionsTarget} label={`${definition.title} actions`}>
+        <button
+          type="button"
+          onClick={() => { setSourceSnapshot(currentSourceRows); setReadAttempt(value => value + 1); }}
+          className={tabActionClass}
+        >
+          Refresh Sources
+        </button>
+        {!reviewMode && (
+          <>
             <button
               type="button"
-              onClick={() => { setSourceSnapshot(currentSourceRows); setReadAttempt(value => value + 1); }}
-              className="rounded-md border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+              onClick={deriveRows}
+              disabled={!sourceCount || isDeriving || Boolean(readErrors.source)}
+              className={`${tabActionClass} font-semibold`}
             >
-              Refresh Sources
+              {isDeriving ? "Deriving..." : definition.deriveButton}
             </button>
-            {!reviewMode && (
-              <>
-                <button
-                  type="button"
-                  onClick={deriveRows}
-                  disabled={!sourceCount || isDeriving || Boolean(readErrors.source)}
-                  className="rounded-md bg-blue-600 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {isDeriving ? "Deriving..." : definition.deriveButton}
-                </button>
-                <label className="text-xs text-slate-600"><input type="checkbox" checked={reuseDerivationWork} disabled={isDeriving} onChange={event => setReuseDerivationWork(event.target.checked)} /> Continue saved derivation work</label>
-                <button
-                  type="button"
-                  onClick={addRow}
-                  className="rounded-md border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
-                >
-                  {definition.addButton}
-                </button>
-                <button
-                  type="button"
-                  onClick={clearRows}
-                  disabled={!rows.length || isDeriving}
-                  className="rounded-md border border-rose-200 bg-white px-3 py-2 text-sm font-semibold text-rose-700 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  Clear Contents
-                </button>
-              </>
-            )}
-          </div>
-        </div>
-        <div className="mt-3 flex flex-wrap gap-2">
-          <span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-600">
-            {kind === ARTIFACT_KINDS.SOFTWARE ? `${softwareSource.type} table` : definition.sourceLabel}: {sourceCount}
-          </span>
-        </div>
-        {getUnsavedArtifactRows(kind, projectId, repoId) && <div role="alert" className="mt-2 text-sm text-amber-800">
-          Results have not been saved. Keep this page open until saving succeeds.
-          <button type="button" disabled={isDeriving} className="ml-2 underline" onClick={async () => {
-            setIsDeriving(true);
-            try {
-              await ensureArtifactStorageReady();
-              await saveArtifactRowsAsync(kind, projectId, repoId, rows);
-              await clearDownstreamArtifacts(kind, projectId, repoId);
-              if (activeStorageKey.current === storageKey) setDeriveMessage("Requirements saved.");
-            } catch (error) {
-              if (activeStorageKey.current === storageKey) setDeriveMessage(error.message);
-            } finally { if (activeStorageKey.current === storageKey) setIsDeriving(false); }
-          }}>Retry save</button>
-        </div>}
-        {readFailureMessages.length > 0 && <div role="alert" className="mt-2 text-sm text-slate-600">
-          {readFailureMessages.join(" ")}
-          <button type="button" className="ml-2 underline" onClick={() => setReadAttempt(value => value + 1)}>Retry loading</button>
-        </div>}
-        {deriveMessage && <div className="mt-2 text-xs font-medium text-slate-600">{deriveMessage}</div>}
-      </div>
+            <label className="flex cursor-pointer items-start gap-2 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-50">
+              <input type="checkbox" className="mt-1" checked={reuseDerivationWork} disabled={isDeriving} onChange={event => setReuseDerivationWork(event.target.checked)} />
+              Continue saved derivation work
+            </label>
+            <button
+              type="button"
+              onClick={addRow}
+              className={tabActionClass}
+            >
+              {definition.addButton}
+            </button>
+            <button
+              type="button"
+              onClick={clearRows}
+              disabled={!rows.length || isDeriving}
+              className={`${tabActionClass} !text-rose-700`}
+            >
+              Clear Contents
+            </button>
+          </>
+        )}
+      </EngineeringTabActions>
+      {affectedReferenceCount > 0 && <p role="status" className="text-xs text-amber-800">{affectedReferenceCount} saved rows reference historical or unresolved architecture. Their existing content and evidence are retained.</p>}
+      {getUnsavedArtifactRows(kind, projectId, repoId) && <div role="alert" className="text-xs text-amber-800">
+        Results have not been saved. Keep this page open until saving succeeds.
+        <button type="button" disabled={isDeriving} className="ml-2 underline" onClick={async () => {
+          setIsDeriving(true);
+          try {
+            await ensureArtifactStorageReady();
+            await saveArtifactRowsAsync(kind, projectId, repoId, rows);
+            await clearDownstreamArtifacts(kind, projectId, repoId);
+            if (activeStorageKey.current === storageKey) setDeriveMessage("Requirements saved.");
+          } catch (error) {
+            if (activeStorageKey.current === storageKey) setDeriveMessage(error.message);
+          } finally { if (activeStorageKey.current === storageKey) setIsDeriving(false); }
+        }}>Retry save</button>
+      </div>}
+      {readFailureMessages.length > 0 && <div role="alert" className="text-xs text-slate-600">
+        {readFailureMessages.join(" ")}
+        <button type="button" className="ml-2 underline" onClick={() => setReadAttempt(value => value + 1)}>Retry loading</button>
+      </div>}
+      {deriveMessage && <div className="text-xs font-medium text-slate-600">{deriveMessage}</div>}
       <EngineeringArtifactTable
+        compact
         loading={loadingRows || retryingRead}
         loadingLabel={retryingRead ? `${tableLoadingLabel}. ${STORAGE_RECOVERY_MESSAGE}` : tableLoadingLabel}
         preparationLabel={tableLoadingLabel}
@@ -743,6 +660,6 @@ function LegacyEngineeringArtifactPanel({
         onCollaboratorSelectionChange={onCollaboratorSelectionChange}
                 collaboratorSelection={collaboratorSelection}
       />
-    </div>
+    </section>
   );
 }

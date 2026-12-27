@@ -7,6 +7,18 @@ const isDefinition = node => node.name === 'FunctionDefinition' || node.name ===
 const ROUTINE_BUILTINS = new Set(['len', 'range', 'enumerate', 'zip', 'iter', 'next', 'isinstance', 'issubclass', 'type', 'hasattr', 'getattr', 'super']);
 const RAISED_BUILTINS = new Set(['Exception', 'ValueError', 'TypeError', 'RuntimeError', 'AssertionError', 'KeyError', 'IndexError', 'NotImplementedError', 'AttributeError', 'StopIteration']);
 
+// Lezer can emit zero-width recovery nodes for these valid Python forms.
+export function isBenignPythonRecovery(node, source) {
+  if (node.from !== node.to) return false;
+  if (node.parent?.name === 'Script') return source.split('\n').every(line => /^\s*(?:#.*)?$/.test(line));
+  if (node.parent?.name !== 'YieldStatement' || source.slice(node.parent.from, node.parent.to).trim() !== 'yield') return false;
+  for (let ancestor = node.parent.parent; ancestor; ancestor = ancestor.parent) {
+    if (ancestor.name === 'FunctionDefinition') return true;
+    if (ancestor.name === 'ClassDefinition') return false;
+  }
+  return false;
+}
+
 // This is a syntax inventory, not a Python interpreter or a whole-program call graph.
 // Receiver calls are recorded even when their runtime target cannot be resolved.
 export function buildPythonSourceInventory(path, source, {includeSymbols=false}={}) {
@@ -61,11 +73,7 @@ export function buildPythonSourceInventory(path, source, {includeSymbols=false}=
   }
   function walk(node, scope, conditional = false) {
     if (node.type.isError) {
-      // Lezer 1.1.x emits zero-width recovery nodes for these valid Python forms.
-      // Do not suppress any other recovered syntax, or a yield outside a function.
-      const commentOnlyModule = node.parent?.name === 'Script' && source.split('\n').every(line => /^\s*(?:#.*)?$/.test(line));
-      const bareYield = scope.kind === 'def' && node.parent?.name === 'YieldStatement' && text(node.parent).trim() === 'yield';
-      if (node.from !== node.to || (!commentOnlyModule && !bareYield)) errors.push({ line: lineAt(node.from), offset: node.from });
+      if (!isBenignPythonRecovery(node, source)) errors.push({ line: lineAt(node.from), offset: node.from });
       return;
     }
     if (isDefinition(node)) {

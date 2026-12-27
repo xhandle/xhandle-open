@@ -125,7 +125,10 @@ async function until(predicate,message,ms=deadlineMs){const end=Date.now()+ms;le
  }
  if(process.argv.includes('--requirements')){stageStarted('software-requirement-derivation-and-ui');
   await page.getByRole('button',{name:'Software Requirements',exact:true}).click();
-  if(await page.getByRole('button',{name:'Derive from Functional Decomposition',exact:true}).count())await page.getByRole('button',{name:'Derive from Functional Decomposition',exact:true}).click();
+  if(!await page.getByRole('region',{name:'Saved paged engineering artifacts',exact:true}).count()){
+   await page.getByLabel('Code architecture actions',{exact:true}).click();
+   await page.getByRole('button',{name:'Derive from Functional Decomposition',exact:true}).click();
+  }
   await page.getByRole('region',{name:'Saved paged engineering artifacts',exact:true}).waitFor({timeout:deadlineMs});
   const total=relationships+result.importableSafetyRequirements;await page.getByText(`Rows 1–256 of ${total}`,{exact:true}).waitFor({timeout:deadlineMs});
   await page.getByRole('button',{name:'Next requirements page',exact:true}).click();await page.getByText(`Rows 257–512 of ${total}`,{exact:true}).waitFor();
@@ -133,7 +136,7 @@ async function until(predicate,message,ms=deadlineMs){const end=Date.now()+ms;le
   await page.getByLabel('Search all saved requirements',{exact:true}).fill('synthetic downstream analyst value');await page.getByText('Rows 1–1 of 1',{exact:true}).waitFor({timeout:deadlineMs});
   await sample();await page.reload();await nav();await page.getByRole('button',{name:'Software Requirements',exact:true}).click();await page.getByLabel('Search all saved requirements',{exact:true}).fill('synthetic downstream analyst value');await page.getByText('Rows 1–1 of 1',{exact:true}).waitFor({timeout:deadlineMs});
   result.derivedRequirements=total;result.checks.push('Normal software derivation imports all applicable saved obligations; paged edit survives app reload');
-  await page.getByLabel('Search all saved requirements',{exact:true}).fill('SWR-SAFE-001');
+  await page.getByLabel('Search all saved requirements',{exact:true}).fill('HZ-001');
   await page.getByText('Rows 1–1 of 1',{exact:true}).waitFor({timeout:deadlineMs});
   await page.getByRole('button',{name:'HZ-001',exact:true}).first().click();
   await page.getByRole('region',{name:'Saved paged STPA results'}).waitFor();

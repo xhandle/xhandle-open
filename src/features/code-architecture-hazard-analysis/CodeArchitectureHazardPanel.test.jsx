@@ -56,7 +56,7 @@ it('hides review notices without changing unresolved applicability or preprocess
 });
 
 describe("CodeArchitectureHazardPanel eligibility gate", () => {
-  it("shows include, exclude, and review counts and runs only when rows are included", () => {
+  it("shows include, exclude, and unresolved counts and runs only when rows are included", () => {
     const onRunAnalysis = jest.fn();
     const { host, root } = renderPanel({
       onRunAnalysis,
@@ -67,7 +67,7 @@ describe("CodeArchitectureHazardPanel eligibility gate", () => {
       ],
     });
     try {
-      expect(host.textContent).toContain("1 included · 1 excluded · 1 need review");
+      expect(host.textContent).toContain("1 included · 1 excluded · 1 without an eligibility decision");
       expect(host.textContent).toContain("unresolved rows will not be analyzed");
       const runButton = Array.from(host.querySelectorAll("button"))
         .find((button) => button.textContent.includes("Run hazard analysis"));
@@ -253,10 +253,12 @@ it('keeps a validated import visible when the draft temporarily reloads, and wai
  }finally{await act(async()=>{root.unmount();await new Promise(resolve=>setTimeout(resolve,10));});host.remove();factory.mockRestore();}
 });
 
-it('shows automatic review progress and withholds the unfinished table and export until review completes',()=>{
- const latestRun={id:'synthetic-review',hazardMethod:'STPA-Textbook',runState:'reviewing',reviewMessage:'CLI usage limit reached. Retrying automatically.',generatedSheets:{Summary:[['Raw Analysis Row ID','Hazard'],['row-1','Synthetic hazard']]}};
+it('shows automatic validation progress and withholds the unfinished table and export',()=>{
+ const latestRun={id:'synthetic-review',hazardMethod:'STPA-Textbook',runState:'reviewing',reviewRetryAt:Date.now()+30000,generatedSheets:{Summary:[['Raw Analysis Row ID','Hazard'],['row-1','Synthetic hazard']]}};
  const {host,root}=renderPanel({latestRun});try{
-  expect(host.textContent).toContain('Corrections are applied automatically.');expect(host.textContent).toContain('Retrying automatically.');expect(host.textContent).not.toContain('Summary');
+  expect(host.textContent).toContain('STPA validation will retry automatically.');
+  expect(host.textContent).not.toMatch(/needs? review|review is pending/i);
+  expect(host.textContent).not.toContain('Summary');
   expect([...host.querySelectorAll('button')].find(b=>b.textContent==='Export CSV').disabled).toBe(true);
   act(()=>root.render(<CodeArchitectureHazardPanel method="STPA-Textbook" cbaRows={[]} operationalContexts={[]} latestRun={{...latestRun,runState:'complete'}}/>));expect(host.textContent).toContain('Summary');
  }finally{act(()=>root.unmount());host.remove();}
@@ -383,9 +385,9 @@ describe('Scenario-first source inventory', () => {
       expect(rows()[0].textContent).toContain('Update 81');
       expect(rows()[0].textContent).not.toContain('SD-002');
       expect(rows()[2].textContent).toContain('No source');
-      expect(host.textContent).toContain('3 cited · 77 unassessed');
+      expect(host.textContent).toContain('3 cited · 77 uncited');
       const status=host.querySelector('[aria-label="Line item status"]');
-      act(()=>{status.value='Unassessed';status.dispatchEvent(new Event('change',{bubbles:true}));});
+      act(()=>{status.value='No finding citation';status.dispatchEvent(new Event('change',{bubbles:true}));});
       expect(rows()).toHaveLength(77);
       select('Detailed Findings (4)');
       expect(rows()).toHaveLength(0);
@@ -400,8 +402,8 @@ describe('Scenario-first source inventory', () => {
     expect(result).toMatchObject({findings:3,cited:2,unlinked:1});
     expect(result.rows[0][5]).toBe('2; 81');
     expect(result.rows[1][5]).toBe('2');
-    expect(result.rows[3][9]).toBe('Unassessed');
-    expect(lineItemResults(sheets,'b').rows[1][9]).toBe('Unassessed');
+    expect(result.rows[3][9]).toBe('No finding citation');
+    expect(lineItemResults(sheets,'b').rows[1][9]).toBe('No finding citation');
     expect(lineItemResults({...sheets,Summary:sheets.Summary.slice(0,1)},'all').rows).toHaveLength(80);
   });
   it('exports each finding once and opens the selected source even with shared functions and filtered rows',()=>{

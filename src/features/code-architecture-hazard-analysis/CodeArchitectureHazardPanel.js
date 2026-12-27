@@ -244,9 +244,7 @@ export function PreparedCodeArchitectureHazardPanel({
   );
   const resumeMethod = unfinishedLegacyMethod(latestRun);
   const savedProfile = latestRun?.organizationProfileProvenance;
-  const eligibilityLabel = method === SCENARIO_STPA
-    ? (eligibilitySummary.needsReview ? ' · '+eligibilitySummary.needsReview+' without an eligibility decision' : '')
-    : ' · '+eligibilitySummary.needsReview+' need review';
+  const eligibilityLabel = eligibilitySummary.needsReview ? ' · '+eligibilitySummary.needsReview+' without an eligibility decision' : '';
   const summaryCount = tablePage?.unfilteredTotal ?? Math.max(0, (Array.isArray(summarySheet) ? summarySheet.length : 1) - 1);
   const reviewPending=latestRun?.runState==='reviewing';
   const headers = summarySheet?.[0] || [];
@@ -262,7 +260,7 @@ export function PreparedCodeArchitectureHazardPanel({
     if(selectedOperationalContextId!=='all')onSelectedOperationalContextChange?.('all');
     setResultView({id:latestRun.id,items:false,focus:index,source:grouping.data.identity});
   };
-  const statusMessage = sourceFreshnessUnknown ? 'Saved scope results. Freshness against the current architecture has not been checked.' : reviewPending ? 'Automatic Claude Code review is pending. Final results will appear after review.' : isStale ? "Architecture, operational context or organization guidance changed since this run. Re-run before generating new remediation findings." : hasLineItems ? `${summaryCount} saved findings. Line items are counted separately.` : tablePage ? `${summaryCount} saved rows. Scroll to explore the complete table.` : latestRun?.runState === 'incomplete' ? 'Incomplete analysis; validated rows are available for inspection. Continue to finish.' : latestRun
+  const statusMessage = sourceFreshnessUnknown ? 'Saved scope results. Freshness against the current architecture has not been checked.' : reviewPending ? 'STPA results are still being validated.' : isStale ? "Architecture, operational context or organization guidance changed since this run. Re-run before generating new remediation findings." : hasLineItems ? `${summaryCount} saved findings. Line items are counted separately.` : tablePage ? `${summaryCount} saved rows. Scroll to explore the complete table.` : latestRun?.runState === 'incomplete' ? 'Incomplete analysis; validated rows are available for inspection. Continue to finish.' : latestRun
     ? isStale
       ? "Architecture, operational context or organization guidance changed since this run. Re-run before generating new remediation findings."
       : `Latest ${latestRun.hazardMethod === SCENARIO_STPA ? "STPA" : latestRun.hazardMethod || "hazard"} run has ${summaryCount} summary row${summaryCount === 1 ? "" : "s"}.`
@@ -396,13 +394,13 @@ export function PreparedCodeArchitectureHazardPanel({
           {method === SCENARIO_STPA && !toolbarCollapsed && (
             <p className="max-w-xs text-xs text-slate-600">Organization profile — {profileLabel(organizationContext)}. Seven guide phrases per control action. Large scenarios use multiple requests. Hazard Groups compares scenarios. Detailed Findings shows individual results. Coverage lists cited and uncited source records.</p>
           )}
-          <ProjectTabToolbarField label="Project scenario" collapsed={toolbarCollapsed}>
+          <ProjectTabToolbarField label={latestRun?.scenarioSelectionScope==='run'?'Saved scenarios':'Project scenario'} collapsed={toolbarCollapsed}>
             <select
               value={selectedOperationalContextId}
               onChange={(event) => onSelectedOperationalContextChange?.(event.target.value)}
               className="w-full rounded-md border border-slate-200 bg-white px-2 py-2 text-xs text-slate-700"
               disabled={isRunning || importing || reviewMode}
-              title="Filter results and scope the next analysis run to an operational scenario and mode"
+              title={latestRun?.scenarioSelectionScope==='run'?'Filter the scenarios saved with this analysis':'Filter results and scope the next analysis run to an operational scenario and mode'}
             >
               <option value="all">All contexts ({effectiveContexts.length})</option>
               {effectiveContexts.map((context) => (
@@ -581,9 +579,9 @@ export function PreparedCodeArchitectureHazardPanel({
           </button>
         )}
         {reviewPending ? <div role="status" className="m-3 rounded border border-blue-200 p-4 text-sm">
-          <p>{isRunning ? progress?.message || 'Reviewing STPA with Claude Code…' : latestRun.reviewMessage || 'Automatic STPA review is pending and will resume automatically.'}</p>
+          <p>{isRunning ? 'Validating STPA results…' : latestRun.reviewRetryAt
+            ? 'STPA validation will retry automatically.' : 'STPA validation will resume automatically.'}</p>
           {isRunning && progress?.progressLabel && <p className="mt-2 text-slate-500">{progress.progressLabel}</p>}
-          <p className="mt-2 text-slate-500">Corrections are applied automatically. Final results will appear when review and validation finish.</p>
         </div> : showScopeLoader ? (
           <div role="status" className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-sm text-slate-600">
             <XHandleWorkingMark src="/x_Logo.PNG" className="mb-2 h-12 w-12" />
@@ -643,7 +641,7 @@ export function PreparedCodeArchitectureHazardPanel({
           <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-sm text-slate-500">
             {hazardScope?.awaitingSelection ? 'Run hazard analysis for the entire project or choose specific CSCIs.' : eligibilitySummary.include === 0
               ? `No eligible interfaces are available: ${eligibilitySummary.exclude} excluded${eligibilityLabel}. Open Architecture Diagram → Table to review Hazard Analysis Eligibility and its rationale, or generate the Functional model. Adding a scenario does not change eligibility.`
-              : 'Run the code architecture hazard analysis to populate reviewable results.'}
+              : 'Run hazard analysis to generate results.'}
           </div>
         )}
       </div>

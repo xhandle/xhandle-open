@@ -1398,7 +1398,7 @@ function overAppliedTokenClampHazardText(rowObject = {}, sourceRow = {}) {
   const from = normalizeText(rowObject["Function (From)"] || sourceRow.fromFunction || sourceRow.from || "the source function");
   const action = normalizeText(rowObject["Control Action"] || sourceRow.controlAction || "the generated control action");
   const to = normalizeText(rowObject["Function (To)"] || sourceRow.toFunction || sourceRow.to || "the target function");
-  return `Needs review: the ${from} -> ${to} row describes "${action}", but token-clamping evidence is not tied to a verified clamp call on this row.`;
+  return `The ${from} -> ${to} row describes "${action}". Its evidence does not establish a token-clamp call on this path.`;
 }
 
 function recommendedVerificationFor(type = "", evidenceText = "", options = {}) {
@@ -1456,7 +1456,7 @@ function evaluateDomainNeutralHazardEvidence(rowObject, sourceRow) {
     : significant === 'Yes' ? 'Safety' : significant === 'No' ? 'Mission/Reliability' : 'Needs Review';
   const limitation = e.supported
     ? 'Call syntax is evidenced; runtime reachability, operational consequences and hazard validity require assessment in the project context.'
-    : 'Model-extracted relationship: call completeness and target resolution are unverified. Review source evidence and project context.';
+    : 'Model-extracted relationship. Call completeness and target resolution are unverified.';
   // Names and math/library vocabulary cannot establish severity, mitigation,
   // safety significance, or an unsafe control action in an arbitrary domain.
   return {
@@ -1548,7 +1548,7 @@ function evaluateHazardEvidence({ rowObject = {}, sourceRow = {} } = {}) {
     evidenceClassification = "Code-supported independent finding";
     confidence = "High";
     codeEvidence.push(usageAudit.label);
-    mitigationEvidence.push("Independent repo-wide usage evidence supports an unused safety validator finding even if the pairwise architecture edge needs review.");
+    mitigationEvidence.push("Independent repository evidence shows an unused safety validator. The pairwise architecture edge is unverified.");
   } else if (usageAudit.status !== "unavailable") {
     codeEvidence.push(usageAudit.label);
   }
@@ -1611,13 +1611,13 @@ function evaluateHazardEvidence({ rowObject = {}, sourceRow = {} } = {}) {
       "Symbol-supported, edge unverified",
     ].includes(evidenceClassification) ? "Needs Review" : "");
   const safetySignificanceRationaleOverride = evidenceClassification === "Code-supported independent finding"
-    ? "Independent repo-wide source audit supports the hazard even though the pairwise architecture edge may need review."
+    ? "Independent repository evidence supports the hazard. The pairwise architecture edge is unverified."
     : (evidenceClassification === "Contradicted by code relationship"
-      ? "Code relationship audit did not support the claimed architecture edge; review or correct the architecture row before carrying this hazard forward."
+      ? "The available code relationship evidence did not support the claimed architecture edge."
       : (evidenceClassification === "Generic/low confidence"
-        ? "Evidence review found generic or low-confidence hazard wording; keep this row in review until a concrete safety-control path is confirmed."
+        ? "The available evidence does not establish a concrete safety-control path for this hazard."
         : (evidenceClassification === "Symbol-supported, edge unverified"
-          ? "Source symbols were found, but the row lacks verified caller/callee evidence; keep this row in review unless a separate hazard justification supports it."
+          ? "The source contains the referenced symbols. This relationship lacks verified caller/callee evidence."
           : "")));
 
   return {
@@ -1757,6 +1757,7 @@ export function normalizeCodeArchitectureHazardRun(raw = {}, context = {}) {
       raw.analysisOperationalContexts || context.analysisOperationalContexts || raw.operationalContexts || context.operationalContexts || [],
     ),
     selectedOperationalContextId: raw.selectedOperationalContextId || context.selectedOperationalContextId || "all",
+    ...(raw.scenarioSelectionScope === 'run' ? {scenarioSelectionScope:'run'} : {}),
     organizationProfileProvenance: raw.organizationProfileProvenance || context.organizationProfileProvenance || null,
     contextSources: raw.contextSources || context.contextSources || context.repoMeta?.contextSources || null,
     applicabilityScreening: raw.applicabilityScreening || null,
@@ -1793,7 +1794,7 @@ export function isCodeArchitectureHazardAnalysisStale({
     && run.architectureSnapshotHash !== computeArchitectureSnapshotHash(cbaRows || [])
   ) return true;
 
-  if (operationalContexts !== undefined) {
+  if (operationalContexts !== undefined && run.scenarioSelectionScope !== 'run') {
     const runContexts = normalizeHazardOperationalContexts(run.operationalContexts || []);
     const currentContexts = normalizeHazardOperationalContexts(operationalContexts || []);
     if (JSON.stringify(stableValue(runContexts)) !== JSON.stringify(stableValue(currentContexts))) return true;

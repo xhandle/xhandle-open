@@ -154,13 +154,10 @@ test('grouped hazard links resolve to supporting calls and remain linked in down
   const { buildTraceabilityRows } = require('../code-architecture-assurance/TraceabilityMatrixPanel');
   const chains = buildTraceabilityRows({ cbaRows: processed,
     softwareRows: [{ id: 'SWR-1', sourceTraceId: row.traceId }],
-    systemRows: [{ id: 'SYS-1', parentSwRequirement: 'SWR-1' }],
-    subsystemRows: [{ id: 'SUB-1', parentSystemRequirement: 'SYS-1' }],
-    designRows: [{ id: 'DES-1', parentRequirement: 'SUB-1' }] });
+    systemRows: [{ id: 'SYS-1', parentSwRequirement: 'SWR-1' }] });
   row.functionalModel.sourceTraceIds.forEach(trace => {
     expect(chains.some(chain => chain.sourceArchitectureRefs.some(ref => ref.traceId === trace) && chain.softwareRequirement === 'SWR-1'
-      && chain.systemRequirement === 'SYS-1' && chain.subsystemRequirement === 'SUB-1'
-      && chain.designElement === 'DES-1')).toBe(true);
+      && chain.systemRequirement === 'SYS-1' && chain.traceCompleteness === 'Complete')).toBe(true);
   });
   expect(functionalRowIndexForTraceValue(processed.slice(1), row.traceId)).toBe(-1);
 });

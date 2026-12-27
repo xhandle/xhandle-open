@@ -2,6 +2,7 @@ import { buildFunctionalModelRows } from '../code-architecture-context/functiona
 import React, { useEffect, useState } from "react";
 import { ARTIFACT_KINDS, TRACEABILITY_MATRIX_COLUMNS } from "./artifactDefinitions";
 import EngineeringArtifactTable from "./EngineeringArtifactTable";
+import EngineeringTabActions, { tabActionClass } from './EngineeringTabActions';
 import {
   allocatedArchitectureFromRefs,
   allocatedFunctionFromRefs,
@@ -11,7 +12,6 @@ import {
   compactList,
   loadArtifactRowsAsync,
   resolveArtifactArchitectureRefs,
-  rowsById,
   indexArtifactCollections,
   sourceFilesFromRefs,
   splitIds,
@@ -19,7 +19,6 @@ import {
 } from "./artifactUtils";
 
 const EMPTY_ROWS = [];
-const EMPTY_ARTIFACTS = { softwareRows: [], systemRows: [], subsystemRows: [], designRows: [] };
 
 function functionalId(row = {}, index = 0) {
   return cellText(row.traceId || row.rowRef || index + 1);
@@ -62,11 +61,9 @@ function parentIdsFor(row = {}, parentField = "", targetType = "") {
   return Array.from(ids).filter(Boolean);
 }
 
-function buildIssue({ sw, sys, sub, design }) {
+function buildIssue({ sw, sys }) {
   if (!sw) return "Missing SW Requirement";
   if (!sys) return "Missing System Requirement";
-  if (!sub) return "Missing Subsystem Requirement";
-  if (!design) return "Missing Design Element";
   return "";
 }
 
@@ -74,11 +71,9 @@ function buildCompleteness(issue) {
   return issue ? issue : "Complete";
 }
 
-function rowForChain({ chainIndex, functionalRow, functionalIndex, architectureRef, sw, sys, sub, design, artifacts }) {
-  const issue = compactList([buildIssue({ sw, sys, sub, design }), functionalRow?.lineage?.status === "historical" ? "Historical architecture evidence; review current applicability" : ""]);
+function rowForChain({ chainIndex, functionalRow, functionalIndex, architectureRef, sw, sys, artifacts }) {
+  const issue = compactList([buildIssue({ sw, sys }), functionalRow?.lineage?.status === "historical" ? "Historical architecture evidence" : ""]);
   const refs = compactRefs([
-    design ? resolveArtifactArchitectureRefs(design, ARTIFACT_KINDS.DESIGN, artifacts) : [],
-    sub ? resolveArtifactArchitectureRefs(sub, ARTIFACT_KINDS.SUBSYSTEM, artifacts) : [],
     sys ? resolveArtifactArchitectureRefs(sys, ARTIFACT_KINDS.SYSTEM, artifacts) : [],
     sw?.sourceArchitectureRefs || [],
     architectureRef ? [architectureRef] : [],
@@ -86,7 +81,6 @@ function rowForChain({ chainIndex, functionalRow, functionalIndex, architectureR
   const inheritedFiles = sourceFilesFromRefs(refs);
   return {
     id: `trace-${chainIndex}`,
-    traceChainId: `TRACE-${String(chainIndex + 1).padStart(4, "0")}`,
     functionalRow: functionLabel(functionalRow, functionalIndex),
     functionalTraceId: functionalId(functionalRow, functionalIndex),
     architectureSource: architectureRefsLabel(refs),
@@ -96,14 +90,8 @@ function rowForChain({ chainIndex, functionalRow, functionalIndex, architectureR
     targetFunction: functionalTarget(functionalRow),
     softwareRequirement: cellText(sw?.id),
     systemRequirement: cellText(sys?.id),
-    subsystemRequirement: cellText(sub?.id),
-    designElement: cellText(design?.id),
-    sourceFiles: compactList([functionalFiles(functionalRow), inheritedFiles, sw?.linkedSourceCode, design?.linkedSourceCode]),
-    allocatedArchitecture: cellText(
-      design?.allocatedArchitecture ||
-      sub?.allocatedArchitecture ||
-      allocatedArchitectureFromRefs(refs)
-    ),
+    sourceFiles: compactList([functionalFiles(functionalRow), inheritedFiles, sw?.linkedSourceCode]),
+    allocatedArchitecture: cellText(sys?.allocatedArchitecture || allocatedArchitectureFromRefs(refs)),
     traceCompleteness: buildCompleteness(issue),
     openIssues: issue,
   };
@@ -137,23 +125,15 @@ function refsMatchFunctionalRow(refs = [], traceId = "", functionalIndex = 0, fu
   });
 }
 
-function missingParentRow({ chainIndex, type, row, parentField, parentLabel, refs, parentId }) {
-  const idLabel = cellText(row?.id);
-  const missingLabel = parentId
-    ? `${type} ${idLabel} references missing ${parentLabel} ${parentId}.`
-    : `${type} ${idLabel} is missing ${parentLabel}.`;
+function incompleteChain({ chainIndex, swId, systemId, refs, completeness, issue }) {
   return {
-    id: `broken-${type.toLowerCase()}-${chainIndex}`,
-    traceChainId: `TRACE-${String(chainIndex + 1).padStart(4, "0")}`,
-    softwareRequirement: type === "System Requirement" ? parentId : "",
-    systemRequirement: type === "System Requirement" ? idLabel : type === "Subsystem Requirement" ? parentId : "",
-    subsystemRequirement: type === "Subsystem Requirement" ? idLabel : type === "Design Element" ? parentId : "",
-    designElement: type === "Design Element" ? idLabel : "",
+    id: `broken-${chainIndex}`,
+    softwareRequirement: swId,
+    systemRequirement: systemId,
     sourceArchitectureRefs: refs,
     architectureSource: architectureRefsLabel(refs),
-    traceCompleteness: parentId ? "Broken Parent Link" : `Missing ${parentLabel}`,
-    openIssues: missingLabel,
-    [parentField]: parentId || "",
+    traceCompleteness: completeness,
+    openIssues: issue,
   };
 }
 
@@ -162,7 +142,6 @@ function mergeTraceGroup(group = [], groupIndex = 0) {
   const issues = compactList(group.map((row) => row.openIssues));
   return {
     id: `trace-group-${groupIndex}`,
-    traceChainId: `TRACE-${String(groupIndex + 1).padStart(4, "0")}`,
     functionalRow: compactList(group.map((row) => row.functionalRow)),
     functionalTraceId: compactList(group.map((row) => row.functionalTraceId)),
     architectureSource: architectureRefsLabel(refs),
@@ -172,8 +151,6 @@ function mergeTraceGroup(group = [], groupIndex = 0) {
     targetFunction: compactList(group.map((row) => row.targetFunction)),
     softwareRequirement: compactList(group.map((row) => row.softwareRequirement)),
     systemRequirement: compactList(group.map((row) => row.systemRequirement)),
-    subsystemRequirement: compactList(group.map((row) => row.subsystemRequirement)),
-    designElement: compactList(group.map((row) => row.designElement)),
     sourceFiles: compactList(group.map((row) => row.sourceFiles)),
     allocatedArchitecture: compactList(group.map((row) => row.allocatedArchitecture)) || allocatedArchitectureFromRefs(refs),
     traceCompleteness: issues ? "Open" : "Complete",
@@ -186,33 +163,23 @@ function consolidateTraceRowsByArtifactChain(rows = []) {
   const passthrough = [];
 
   rows.forEach((row) => {
-    const canGroup = row.traceCompleteness === "Complete" &&
-      cellText(row.systemRequirement || row.subsystemRequirement || row.designElement);
+    const key = cellText(row.systemRequirement);
+    const canGroup = row.traceCompleteness === "Complete" && key;
     if (!canGroup) {
       passthrough.push(row);
       return;
     }
-    const key = cellText(row.designElement)
-      ? `design:${cellText(row.designElement)}`
-      : cellText(row.subsystemRequirement)
-        ? `subsystem:${cellText(row.subsystemRequirement)}`
-        : `system:${cellText(row.systemRequirement)}`;
     if (!grouped.has(key)) grouped.set(key, []);
     grouped.get(key).push(row);
   });
 
-  return [
-    ...Array.from(grouped.values()).map((group, index) => mergeTraceGroup(group, index)),
-    ...passthrough.map((row, index) => ({
-      ...row,
-      id: row.id || `trace-passthrough-${index}`,
-      traceChainId: row.traceChainId || `TRACE-${String(grouped.size + index + 1).padStart(4, "0")}`,
-    })),
-  ];
+  const ordered = [...Array.from(grouped.values(), mergeTraceGroup), ...passthrough];
+  ordered.forEach((row, index) => { row.traceChainId = `TRACE-${String(index + 1).padStart(4, "0")}`; });
+  return ordered;
 }
 
-export function buildTraceabilityRows({ cbaRows, softwareRows, systemRows, subsystemRows, designRows }) {
-  const artifacts = indexArtifactCollections({ softwareRows, systemRows, subsystemRows, designRows });
+export function buildTraceabilityRows({ cbaRows, softwareRows = EMPTY_ROWS, systemRows = EMPTY_ROWS }) {
+  const artifacts = indexArtifactCollections({ softwareRows, systemRows });
   const links = artifacts.relationshipIndex;
   // Candidate indexes retain original source order. The existing matching
   // predicate remains the authority for legacy/alias semantics.
@@ -231,15 +198,13 @@ export function buildTraceabilityRows({ cbaRows, softwareRows, systemRows, subsy
       }
     });
   });
-  const softwareIds = new Set(softwareRows.map(row => row.id));
+  const softwareIds = new Set(softwareRows.map(row => cellText(row.id)));
   const coveredSoftware = new Set();
   const functionalAliases = new Map();
   buildFunctionalModelRows(cbaRows).forEach(model => model.functionalModel.sourceTraceIds.forEach(trace => {
     if (!functionalAliases.has(trace)) functionalAliases.set(trace, new Set());
     functionalAliases.get(trace).add(model.traceId);
   }));
-  const sysById = rowsById(systemRows);
-  const subById = rowsById(subsystemRows);
   const rows = [];
   let chainIndex = 0;
 
@@ -261,130 +226,45 @@ export function buildTraceabilityRows({ cbaRows, softwareRows, systemRows, subsy
     const swList = swMatches.length ? swMatches : [null];
 
     swList.forEach((sw) => {
+      if (sw) coveredSoftware.add(cellText(sw.id));
       const sysMatches = sw
         ? (links.systems.get(cellText(sw.id)) || [])
         : [];
       const sysList = sysMatches.length ? sysMatches : [null];
 
       sysList.forEach((sys) => {
-        const subMatches = sys
-          ? (links.subsystems.get(cellText(sys.id)) || [])
-          : [];
-        const subList = subMatches.length ? subMatches : [null];
-
-        subList.forEach((sub) => {
-          const designMatches = sub
-            ? (links.designs.get(cellText(sub.id)) || [])
-            : [];
-          const designList = designMatches.length ? designMatches : [null];
-
-          designList.forEach((design) => {
-            coveredSoftware.add(cellText(sw?.id));
-            rows.push(rowForChain({
-              chainIndex,
-              functionalRow,
-              functionalIndex,
-              architectureRef,
-              sw,
-              sys,
-              sub,
-              design,
-              artifacts,
-            }));
-            chainIndex += 1;
-          });
-        });
+        rows.push(rowForChain({ chainIndex: chainIndex++, functionalRow, functionalIndex, architectureRef, sw, sys, artifacts }));
       });
     });
   });
 
   softwareRows.forEach(sw => {
-    if (coveredSoftware.has(cellText(sw.id))) return;
-    rows.push(missingParentRow({ chainIndex: chainIndex++, type: "Software Requirement", row: sw, parentField: "softwareRequirement", parentLabel: "unambiguous retained architecture evidence", refs: sw.sourceArchitectureRefs || [], parentId: sw.sourceTraceId || "" }));
-    coveredSoftware.add(rows[rows.length - 1].softwareRequirement);
+    const swId = cellText(sw.id);
+    if (coveredSoftware.has(swId)) return;
+    const systems = links.systems.get(swId) || [];
+    (systems.length ? systems : [null]).forEach(sys => {
+      rows.push(incompleteChain({
+        chainIndex: chainIndex++, swId, systemId: cellText(sys?.id),
+        refs: sw.sourceArchitectureRefs || [],
+        completeness: "Missing Functional Source Trace",
+        issue: `Software Requirement ${swId} is missing unambiguous retained architecture evidence.`,
+      }));
+    });
   });
-  systemRows.forEach((sys) => {
+  systemRows.forEach(sys => {
+    const systemId = cellText(sys.id);
     const parents = parentIdsFor(sys, "parentSwRequirement", "software-requirement");
+    const missing = parents.length ? parents.filter(id => !softwareIds.has(id)) : [""];
+    if (!missing.length) return;
     const refs = resolveArtifactArchitectureRefs(sys, ARTIFACT_KINDS.SYSTEM, artifacts);
-    if (!parents.length) {
-      rows.push(missingParentRow({
-        chainIndex,
-        type: "System Requirement",
-        row: sys,
-        parentField: "softwareRequirement",
-        parentLabel: "Parent SW Requirement",
-        refs,
+    missing.forEach(swId => {
+      rows.push(incompleteChain({
+        chainIndex: chainIndex++, swId, systemId, refs,
+        completeness: swId ? "Broken Parent Link" : "Missing Parent SW Requirement",
+        issue: swId
+          ? `System Requirement ${systemId} references missing SW requirement ${swId}.`
+          : `System Requirement ${systemId} is missing its parent software requirement.`,
       }));
-      chainIndex += 1;
-    }
-    parents.forEach((parentId) => {
-      if (softwareIds.has(parentId)) return;
-      rows.push(missingParentRow({
-        chainIndex,
-        type: "System Requirement",
-        row: sys,
-        parentField: "softwareRequirement",
-        parentLabel: "SW requirement",
-        refs,
-        parentId,
-      }));
-      chainIndex += 1;
-    });
-  });
-  subsystemRows.forEach((sub) => {
-    const parents = parentIdsFor(sub, "parentSystemRequirement", "system-requirement");
-    const refs = resolveArtifactArchitectureRefs(sub, ARTIFACT_KINDS.SUBSYSTEM, artifacts);
-    if (!parents.length) {
-      rows.push(missingParentRow({
-        chainIndex,
-        type: "Subsystem Requirement",
-        row: sub,
-        parentField: "systemRequirement",
-        parentLabel: "Parent System Requirement",
-        refs,
-      }));
-      chainIndex += 1;
-    }
-    parents.forEach((parentId) => {
-      if (sysById.has(parentId)) return;
-      rows.push(missingParentRow({
-        chainIndex,
-        type: "Subsystem Requirement",
-        row: sub,
-        parentField: "systemRequirement",
-        parentLabel: "system requirement",
-        refs,
-        parentId,
-      }));
-      chainIndex += 1;
-    });
-  });
-  designRows.forEach((design) => {
-    const parents = parentIdsFor(design, "parentRequirement", "subsystem-requirement");
-    const refs = resolveArtifactArchitectureRefs(design, ARTIFACT_KINDS.DESIGN, artifacts);
-    if (!parents.length) {
-      rows.push(missingParentRow({
-        chainIndex,
-        type: "Design Element",
-        row: design,
-        parentField: "subsystemRequirement",
-        parentLabel: "Parent Subsystem Requirement",
-        refs,
-      }));
-      chainIndex += 1;
-    }
-    parents.forEach((parentId) => {
-      if (subById.has(parentId)) return;
-      rows.push(missingParentRow({
-        chainIndex,
-        type: "Design Element",
-        row: design,
-        parentField: "subsystemRequirement",
-        parentLabel: "subsystem requirement",
-        refs,
-        parentId,
-      }));
-      chainIndex += 1;
     });
   });
 
@@ -410,6 +290,7 @@ export default function TraceabilityMatrixPanel({
   repo,
   onOpenTrace,
   initialArtifacts = null,
+  actionsTarget,
 }) {
   const projectId = project?.id || "no-project";
   const repoId = repo?.id || repo?.repoId || repo?.repoName || "no-repo";
@@ -420,8 +301,6 @@ export default function TraceabilityMatrixPanel({
   const [artifacts, setArtifacts] = useState(initialArtifacts || {
     softwareRows: [],
     systemRows: [],
-    subsystemRows: [],
-    designRows: [],
   });
 
   useEffect(() => {
@@ -437,23 +316,19 @@ export default function TraceabilityMatrixPanel({
     setLoadState({ progress: 0, loading: true, error: null });
     const track = (request) => request.then(value => {
       completed += 1;
-      if (!cancelled && !failed) setLoadState({ progress: completed * 25, loading: true, error: null });
+      if (!cancelled && !failed) setLoadState({ progress: completed * 50, loading: true, error: null });
       return value;
     });
     Promise.all([
       loadArtifactRowsAsync(ARTIFACT_KINDS.SOFTWARE, projectId, repoId),
       loadArtifactRowsAsync(ARTIFACT_KINDS.SYSTEM, projectId, repoId),
-      loadArtifactRowsAsync(ARTIFACT_KINDS.SUBSYSTEM, projectId, repoId),
-      loadArtifactRowsAsync(ARTIFACT_KINDS.DESIGN, projectId, repoId),
-    ].map(track)).then(([softwareRows, systemRows, subsystemRows, designRows]) => {
+    ].map(track)).then(([softwareRows, systemRows]) => {
       if (cancelled) return;
       setLoadState({ progress: 100, loading: false, error: null });
       setArtifactScope(scope);
       setArtifacts({
         softwareRows: Array.isArray(softwareRows) ? softwareRows : [],
         systemRows: Array.isArray(systemRows) ? systemRows : [],
-        subsystemRows: Array.isArray(subsystemRows) ? subsystemRows : [],
-        designRows: Array.isArray(designRows) ? designRows : [],
       });
     }).catch(error => {
       failed = true;
@@ -467,6 +342,7 @@ export default function TraceabilityMatrixPanel({
   useEffect(() => {
     const onChanged = event => {
       if (event.detail?.projectId !== projectId || event.detail?.repoId !== repoId) return;
+      if (event.detail.kind && ![ARTIFACT_KINDS.SOFTWARE, ARTIFACT_KINDS.SYSTEM].includes(event.detail.kind)) return;
       setRefreshToken((value) => value + 1);
     };
     window.addEventListener("xhandle:code-architecture-assurance:changed", onChanged);
@@ -491,40 +367,17 @@ export default function TraceabilityMatrixPanel({
   const ready = built?.artifacts === artifacts && built?.cbaRows === cbaRows && built?.projectId === projectId && built?.repoId === repoId;
   const hasBuilt = built?.projectId === projectId && built?.repoId === repoId;
   const rows = hasBuilt ? built.rows : EMPTY_ROWS;
-  const displayedArtifacts = artifactScope === scope ? artifacts : EMPTY_ARTIFACTS;
-
-  const completeCount = rows.filter((row) => row.traceCompleteness === "Complete").length;
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-2">
-      <div className="shrink-0 rounded-xl border border-slate-200 bg-white p-3">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h2 className="text-base font-semibold text-slate-900">Traceability Matrix</h2>
-            <p className="mt-1 text-sm text-slate-500">
-              End-to-end computed traceability from functional decomposition through requirements and design.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => setRefreshToken((value) => value + 1)}
-            className="rounded-md border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
-          >
-            Refresh Traceability
-          </button>
-        </div>
-        <div className="mt-3 flex flex-wrap gap-2">
-          <span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-600">Chains: {rows.length}</span>
-          <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-700">Complete: {completeCount}</span>
-          <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-medium text-amber-700">Open: {rows.length - completeCount}</span>
-          <span className="rounded-full border border-blue-200 bg-blue-50 px-2 py-1 text-[11px] font-medium text-blue-700">SWR: {displayedArtifacts.softwareRows.length}</span>
-          <span className="rounded-full border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-medium text-indigo-700">SYS: {displayedArtifacts.systemRows.length}</span>
-          <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-700">SUB: {displayedArtifacts.subsystemRows.length}</span>
-          <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-medium text-amber-700">DES: {displayedArtifacts.designRows.length}</span>
-        </div>
-      </div>
+    <section aria-label="Traceability Matrix" className="flex h-full min-h-0 flex-col gap-1.5">
+      <EngineeringTabActions target={actionsTarget} label="Traceability Matrix actions">
+        <button type="button" onClick={() => setRefreshToken((value) => value + 1)} className={tabActionClass}>
+          Refresh Traceability
+        </button>
+      </EngineeringTabActions>
       {loadState.error && <div role="alert">{loadState.error} <button onClick={() => setRefreshToken(value => value + 1)}>Retry loading</button></div>}
       <EngineeringArtifactTable
+        compact
         key={scope}
         loading={!loadState.error && (loadState.loading || !ready)}
         loadingLabel="Loading traceability matrix"
@@ -541,6 +394,6 @@ export default function TraceabilityMatrixPanel({
         showReview={false}
         readOnly
       />
-    </div>
+    </section>
   );
 }

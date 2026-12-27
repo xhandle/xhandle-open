@@ -55,6 +55,15 @@ function respond(prompt,{applicability='all'}={}) {
   return {requirements:payload.functionalDecomposition.map((row,index)=>({id:'SWR-'+String(payload.rowStart+index).padStart(3,'0'),sourceTraceId:row.traceId,requirementText:'The software shall reject a braking command received after its validity deadline.',requirementType:'Functional',derivedFromFunction:row.fromFunction,derivedFromInterface:row.controlAction,linkedSourceCode:row.sourceFiles,rationale:'The complete synthetic function checks the supplied validity deadline.'}))};
  }
 
+ if(prompt.includes('derive_evidence_obligations_v1')){
+  const payload=JSON.parse(prompt.slice(prompt.indexOf('{'),prompt.lastIndexOf('}')+1));
+  return {obligations:payload.sources.map(source=>({
+   actor:'The software',text:'The software shall reject an expired command for '+source.sourceId+'.',
+   trigger:'',applicability:'',verificationObjectives:['Submit a command after its validity deadline.'],sourceIds:[source.id],
+   contextualArchitectureIds:[],rationale:'The synthetic interface checks command validity.',reviewIssues:[],
+  }))};
+ }
+
  if(prompt.startsWith('Identify the HARA Item represented by the FULL functional decomposition below.'))return {
   name:'Automated braking item',
   definition:'The vehicle controller and brake actuator together provide commanded stopping before occupied crossings. The item includes brake-command generation and execution; pedestrians and the crossing environment are external.',

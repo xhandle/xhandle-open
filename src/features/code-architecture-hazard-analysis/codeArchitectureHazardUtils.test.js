@@ -732,7 +732,7 @@ describe("code architecture hazard evidence review", () => {
     const row = rowObject(reviewed.Summary);
 
     expect(row["Evidence Classification"]).toBe("Generic/low confidence");
-    expect(row.Hazards).toMatch(/Needs review/i);
+    expect(row.Hazards).toMatch(/does not establish a token-clamp call/i);
     expect(row["Mitigation Evidence"]).not.toMatch(/Clamping mitigates raw invalid-token propagation/i);
   });
 
@@ -773,7 +773,7 @@ describe("code architecture hazard evidence review", () => {
 
     expect(row["Evidence Classification"]).toBe("Generic/low confidence");
     expect(row["Safety Significant"]).toBe("Needs Review");
-    expect(row.Hazards).toMatch(/Needs review/i);
+    expect(row.Hazards).toMatch(/does not establish a token-clamp call/i);
     expect(row["Code Evidence"]).not.toMatch(/Token handling evidence includes clamping/i);
     expect(row["Recommended Mitigation"]).not.toMatch(/trajectory token sequences/i);
     expect(row.Assumptions).toMatch(/not a verified clamp-call endpoint/i);

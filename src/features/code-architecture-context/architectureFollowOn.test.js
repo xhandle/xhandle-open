@@ -1,0 +1,248 @@
+import { runArchitectureFollowOn } from './architectureFollowOn';
+import { ARTIFACT_KINDS } from '../code-architecture-assurance/artifactDefinitions';
+import { DERIVE_BY_KIND } from '../code-architecture-assurance/artifactAI';
+import { beginArtifactStorageWork, saveArtifactRowsAsync } from '../code-architecture-assurance/artifactUtils';
+import { readArtifactRowsWithRecovery } from '../code-architecture-assurance/artifactReadRecovery';
+import { deriveBoundedSoftwareRequirements, latestBoundedArtifact } from '../code-architecture-assurance/boundedSoftwareRequirements';
+import { resolveSoftwareHazardSource } from '../code-architecture-assurance/softwareHazardSource';
+import { createHazardRunRegistry } from '../code-architecture-hazard-analysis/hazardRunRegistry';
+import { runCodeArchitectureHazardAnalysis } from '../code-architecture-hazard-analysis/codeArchitectureHazardRunner';
+import { SCENARIO_STPA } from '../code-architecture-hazard-analysis/codeArchitectureHazardTypes';
+import { createRequirementCheckpoint } from '../code-architecture-transfer/requirementCheckpoint';
+import { buildTraceabilityRows } from '../code-architecture-assurance/TraceabilityMatrixPanel';
+
+jest.mock('../code-architecture-assurance/artifactAI',()=>({DERIVE_BY_KIND:{
+  'software-requirements':jest.fn(),'system-requirements':jest.fn(),
+}}));
+jest.mock('../code-architecture-assurance/artifactUtils',()=>({
+  ...jest.requireActual('../code-architecture-assurance/artifactUtils'),
+  beginArtifactStorageWork:jest.fn(), ensureArtifactStorageReady:jest.fn(), saveArtifactRowsAsync:jest.fn(),
+}));
+jest.mock('../code-architecture-assurance/artifactReadRecovery',()=>({readArtifactRowsWithRecovery:jest.fn()}));
+jest.mock('../code-architecture-assurance/boundedSoftwareRequirements',()=>({deriveBoundedSoftwareRequirements:jest.fn(),latestBoundedArtifact:jest.fn()}));
+jest.mock('../code-architecture-assurance/softwareHazardSource',()=>({resolveSoftwareHazardSource:jest.fn()}));
+jest.mock('../code-architecture-hazard-analysis/codeArchitectureHazardRunner',()=>({runCodeArchitectureHazardAnalysis:jest.fn()}));
+jest.mock('../code-architecture-transfer/requirementCheckpoint',()=>({createRequirementCheckpoint:jest.fn()}));
+
+const { SOFTWARE, SYSTEM } = ARTIFACT_KINDS;
+const project={id:'synthetic-project',name:'Synthetic project'};
+const repo={id:'source',repoId:'synthetic/source',repoName:'Synthetic source'};
+const cbaRows=[
+ {traceId:'FD-1',from:'Sampler',action:'Send sample',to:'Observer',architecture:{csci:'Acquisition'}},
+ {traceId:'FD-2',from:'Logger',action:'Store sample',to:'Storage',architecture:{csci:'Logging'}},
+];
+const operationalContexts=[
+ {id:'scenario-1',scenario:'Synthetic run',mode:'Normal',conditions:'Clear',assumptions:''},
+ {id:'scenario-2',scenario:'Failover',mode:'Degraded',conditions:'Network loss',assumptions:''},
+];
+const safety={id:'HAZ-1',projectId:project.id,repoId:repo.repoId,hazardMethod:SCENARIO_STPA,runState:'complete'};
+const software=[{id:'SWR-1',internalId:'sw-row',requirementText:'The monitor shall validate a sample.'}];
+const system=[{id:'SYS-1',internalId:'sys-row',parentSwRequirement:'SWR-1',requirementText:'The system shall report invalid samples.'}];
+let stored, release, args;
+beforeEach(()=>{
+ jest.clearAllMocks();
+ stored=new Map();release=jest.fn();
+ beginArtifactStorageWork.mockReturnValue(release);
+ readArtifactRowsWithRecovery.mockImplementation(async kind=>stored.get(kind)||[]);
+ saveArtifactRowsAsync.mockImplementation(async (kind,_project,_repo,rows)=>stored.set(kind,rows));
+ latestBoundedArtifact.mockResolvedValue(null);
+ runCodeArchitectureHazardAnalysis.mockResolvedValue(safety);
+ createRequirementCheckpoint.mockImplementation(()=>jest.fn());
+ DERIVE_BY_KIND[SOFTWARE].mockResolvedValue(software);
+ DERIVE_BY_KIND[SYSTEM].mockResolvedValue(system);
+ resolveSoftwareHazardSource.mockResolvedValue(null);
+ args={project,repo,cbaRows,hazardRegistry:createHazardRunRegistry(),verifyArchitecture:jest.fn(),onStageComplete:jest.fn()};
+});
+
+test('leaves all optional stages idle when the selections are off', async ()=>{
+ await expect(runArchitectureFollowOn({...args,options:{}})).resolves.toBeUndefined();
+ expect(beginArtifactStorageWork).not.toHaveBeenCalled();
+ expect(runCodeArchitectureHazardAnalysis).not.toHaveBeenCalled();
+ expect(DERIVE_BY_KIND[SOFTWARE]).not.toHaveBeenCalled();
+ expect(DERIVE_BY_KIND[SYSTEM]).not.toHaveBeenCalled();
+});
+
+test('runs safety for the analyzed source, saves software with that safety, and derives system from saved software', async ()=>{
+ const result=await runArchitectureFollowOn({...args,options:{safety:true,software:true,system:true,operationalContexts}});
+ expect(runCodeArchitectureHazardAnalysis).toHaveBeenCalledWith(expect.objectContaining({
+  projectId:project.id,repoMeta:repo,cbaRows,method:SCENARIO_STPA,selectedOperationalContextId:'all',
+  operationalContexts,scenarioSelectionScope:'run',focusedEvidence:false,
+ }));
+ expect(DERIVE_BY_KIND[SOFTWARE]).toHaveBeenCalledWith(expect.objectContaining({
+  cbaRows,hazardAnalysis:expect.objectContaining({id:safety.id}),
+ }));
+ expect(DERIVE_BY_KIND[SOFTWARE].mock.calls[0][0].onProgress.requestCheckpoint).toEqual(expect.any(Function));
+ expect(resolveSoftwareHazardSource).not.toHaveBeenCalled();
+ expect(DERIVE_BY_KIND[SYSTEM]).toHaveBeenCalledWith(expect.objectContaining({softwareRequirements:stored.get(SOFTWARE)}));
+ expect(createRequirementCheckpoint.mock.calls.map(call=>call.slice(0,3))).toEqual([[project.id,repo.id,SOFTWARE],[project.id,repo.id,SYSTEM]]);
+ expect(args.onStageComplete.mock.calls.flat()).toEqual(['Safety analysis','Software Requirements','System Requirements']);
+ expect(result).toEqual({safety,software:1,system:1});
+ expect(release).toHaveBeenCalledTimes(1);
+});
+
+test('the automatic workflow reaches system requirements after targeted recovery of missing software evidence', async () => {
+ const real = jest.requireActual('../code-architecture-assurance/artifactAI').DERIVE_BY_KIND;
+ DERIVE_BY_KIND[SOFTWARE].mockImplementationOnce(real[SOFTWARE]);
+ DERIVE_BY_KIND[SYSTEM].mockImplementationOnce(real[SYSTEM]);
+ createRequirementCheckpoint.mockImplementation(() => (_basis, generate) => generate());
+ const arch = Array.from({length:49}, (_,i) => ({
+  traceId:`FD-${i+1}`, from:'Sampler', action:`Send sample from channel ${i+1}`, to:'Observer',
+ }));
+ const header = ['Source Trace IDs','Trace ID','Derived Safety Constraint ID','Software Safety Requirement','Verification','Safety Significant'];
+ const findings = Array.from({length:28}, (_,i) => [
+  i<20 ? `FD-${i+1}; FD-${i+2}` : '', i===20 ? 'FD-21' : '', `DSC-${i+1}`,
+  `The sampler shall reject expired samples on channel ${i+1}.`, `Inject an expired sample on channel ${i+1}.`, 'Yes',
+ ]);
+ runCodeArchitectureHazardAnalysis.mockResolvedValue({...safety, generatedSheets:{Summary:[header,...findings]}});
+ let omitted;
+ const previousFetch = global.fetch;
+ global.fetch = jest.fn(async (_url, options) => {
+  const payload = JSON.parse(JSON.parse(options.body).messages[1].content);
+  let sources = payload.sources;
+  if (payload.artifact==='software requirements' && !omitted) {
+   omitted=sources[1].id;
+   sources=sources.filter(source=>source.id!==omitted);
+  }
+  const obligations=sources.map(source=>({
+   actor:'Sampler', text:`The sampler shall report rejection for ${source.sourceId}.`,
+   verificationObjectives:[`Inject a rejected sample for ${source.sourceId} and observe the report.`],
+   sourceIds:[source.id], trigger:'', applicability:'', reviewIssues:[],
+   ...(payload.artifact==='software requirements' ? {
+    contextualArchitectureIds:[], rationale:'The source defines this channel and its response.',
+   } : {}),
+  }));
+  return {ok:true,json:async()=>({answer:JSON.stringify({obligations})})};
+ });
+ try {
+  await expect(runArchitectureFollowOn({...args,cbaRows:arch,options:{safety:true,system:true,operationalContexts}}))
+   .resolves.toMatchObject({software:77,system:77});
+  const sw=stored.get(SOFTWARE), sys=stored.get(SYSTEM);
+  expect(sw.filter(row=>row.derivationStatus==='partial')).toHaveLength(7);
+  const carried=new Map(sys.flatMap(row=>row.obligationEvidence
+   .filter(item=>item.type==='hazard').map(item=>[item.sourceId,item.verificationText])));
+  expect(carried).toEqual(new Map(findings.map(row=>[row[2],row[4]])));
+  expect(sys.every(row=>row.rationale==='' && row.derivationStatus!=='partial')).toBe(true);
+  const requests=global.fetch.mock.calls.map(([,options])=>JSON.parse(JSON.parse(options.body).messages[1].content));
+  expect(requests.some(payload=>payload.artifact==='software requirements' &&
+   payload.sources.length===1 && payload.sources[0].id===omitted)).toBe(true);
+  expect(args.onStageComplete.mock.calls.flat()).toEqual(['Safety analysis','Software Requirements','System Requirements']);
+ } finally {
+  global.fetch=previousFetch;
+ }
+});
+
+test('software alone uses only a compatible saved safety source and leaves saved system requirements in place', async ()=>{
+ stored.set(SYSTEM,system);
+ await runArchitectureFollowOn({...args,options:{software:true}});
+ expect(resolveSoftwareHazardSource).toHaveBeenCalledWith(expect.objectContaining({projectId:project.id,repo,cbaRows,compatibleOnly:true}));
+ expect(runCodeArchitectureHazardAnalysis).not.toHaveBeenCalled();
+ expect(DERIVE_BY_KIND[SYSTEM]).not.toHaveBeenCalled();
+ expect(stored.get(SYSTEM)).toBe(system);
+});
+
+test('regenerating software preserves an unchanged parent and does not rebind a changed parent', async () => {
+ const original = {...software[0],sourceTraceId:'FD-1',engineeringObligation:{identity:'sample-check'}};
+ const stable = {...software[0],id:'SWR-2',sourceTraceId:'FD-2',engineeringObligation:{identity:'sample-store'}};
+ const systems = [
+  system[0],
+  {...system[0],id:'SYS-2',parentSwRequirement:'',traceLinks:[{targetType:'software-requirement',targetId:stable.id}]},
+ ];
+ const regenerated = [
+  {...stable,id:original.id,internalId:'new-draft'},
+  {...original,id:stable.id,requirementText:'The logger shall archive a sample.',sourceTraceId:'FD-2',engineeringObligation:{identity:'sample-archive'}},
+ ];
+ stored.set(SOFTWARE,[original,stable]);
+ stored.set(SYSTEM,systems);
+ DERIVE_BY_KIND[SOFTWARE].mockResolvedValue(regenerated);
+ for (let run=0;run<2;run++) {
+  await runArchitectureFollowOn({...args,options:{software:true}});
+  expect(stored.get(SOFTWARE).map(row=>row.id)).toEqual(['SWR-2','SWR-003']);
+  expect(stored.get(SYSTEM)).toBe(systems);
+ }
+ const matrix = buildTraceabilityRows({cbaRows,softwareRows:stored.get(SOFTWARE),systemRows:systems});
+ expect(matrix.find(row=>row.systemRequirement==='SYS-1')).toMatchObject({
+  softwareRequirement:'SWR-1',traceCompleteness:'Broken Parent Link',
+ });
+ expect(matrix.find(row=>row.systemRequirement==='SYS-2')).toMatchObject({
+  softwareRequirement:'SWR-2',sourceFunction:'Logger',traceCompleteness:'Complete',
+ });
+});
+
+test('a change to system parent IDs during generation prevents software publication', async () => {
+ stored.set(SYSTEM,system);
+ DERIVE_BY_KIND[SOFTWARE].mockImplementationOnce(async () => {
+  stored.set(SYSTEM,[{...system[0],parentSwRequirement:'SWR-2'}]);
+  return software;
+ });
+ await expect(runArchitectureFollowOn({...args,options:{software:true}}))
+  .rejects.toThrow('Saved system requirement links changed during generation');
+ expect(saveArtifactRowsAsync).not.toHaveBeenCalled();
+});
+
+test('safety alone runs without opening the requirements sources', async ()=>{
+ await runArchitectureFollowOn({...args,options:{safety:true,operationalContexts}});
+ expect(readArtifactRowsWithRecovery).not.toHaveBeenCalled();
+ expect(saveArtifactRowsAsync).not.toHaveBeenCalled();
+ expect(DERIVE_BY_KIND[SOFTWARE]).not.toHaveBeenCalled();
+});
+
+test('keeps published software and stops before sending system requests if paged software cannot be loaded whole', async ()=>{
+ const pagedSafety={...safety,__xhandlePagedHazard:{kind:'ordinal'}};
+ runCodeArchitectureHazardAnalysis.mockResolvedValue(pagedSafety);
+ deriveBoundedSoftwareRequirements.mockResolvedValue({committed:30000,metadata:{derivationReport:{}}});
+ let softwareReads=0;
+ readArtifactRowsWithRecovery.mockImplementation(async kind=>{
+  if(kind===SOFTWARE && ++softwareReads===2)throw new Error('The saved table exceeds the size limit.');
+  return [];
+ });
+ await expect(runArchitectureFollowOn({...args,options:{safety:true,system:true,operationalContexts}})).rejects.toThrow('System Requirements: The saved table exceeds the size limit.');
+ expect(deriveBoundedSoftwareRequirements).toHaveBeenCalledWith(expect.objectContaining({cbaRows,hazardAnalysis:expect.objectContaining({id:safety.id}),beforePublish:expect.any(Function)}));
+ expect(DERIVE_BY_KIND[SYSTEM]).not.toHaveBeenCalled();
+ expect(args.onStageComplete.mock.calls.flat()).toEqual(['Safety analysis','Software Requirements']);
+});
+
+test('does not start dependent stages after the selected safety analysis fails', async ()=>{
+ runCodeArchitectureHazardAnalysis.mockRejectedValue(new Error('Synthetic failure'));
+ await expect(runArchitectureFollowOn({...args,options:{safety:true,system:true,operationalContexts}})).rejects.toThrow('Safety analysis: Synthetic failure');
+ expect(DERIVE_BY_KIND[SOFTWARE]).not.toHaveBeenCalled();
+ expect(DERIVE_BY_KIND[SYSTEM]).not.toHaveBeenCalled();
+ expect(saveArtifactRowsAsync).not.toHaveBeenCalled();
+ expect(release).toHaveBeenCalledTimes(1);
+});
+
+test('saves recoverable software results and reports the blocker before system derivation', async () => {
+ const partial = [
+  ...software,
+  {id:'SWR-2',requirementText:'The monitor shall acknowledge a sample.',derivationStatus:'partial'},
+ ];
+ partial.derivationReport={failedBatches:1,partialRows:1,failures:['A draft was missing an observable verification objective.']};
+ DERIVE_BY_KIND[SOFTWARE].mockResolvedValueOnce(partial);
+ await expect(runArchitectureFollowOn({...args,options:{system:true}}))
+  .rejects.toThrow('Derivation incomplete. Available results were saved. A draft was missing an observable verification objective.');
+ expect(stored.get(SOFTWARE)).toHaveLength(2);
+ expect(DERIVE_BY_KIND[SYSTEM]).not.toHaveBeenCalled();
+});
+
+test('checks the architecture again before publishing generated requirements', async ()=>{
+ DERIVE_BY_KIND[SOFTWARE].mockImplementationOnce(async ()=>{
+  args.verifyArchitecture.mockRejectedValue(new Error('Source changed'));
+  return software;
+ });
+ await expect(runArchitectureFollowOn({...args,options:{system:true}})).rejects.toThrow('Software Requirements: Source changed');
+ expect(saveArtifactRowsAsync).not.toHaveBeenCalled();
+ expect(DERIVE_BY_KIND[SYSTEM]).not.toHaveBeenCalled();
+});
+
+test('cancellation stops dependent requests and keeps the preceding completed stages', async ()=>{
+ const controller=new AbortController();
+ args.onStageComplete.mockImplementation(label=>{if(label==='Software Requirements')controller.abort();});
+ await expect(runArchitectureFollowOn({...args,signal:controller.signal,options:{system:true}})).rejects.toMatchObject({name:'AbortError'});
+ expect(stored.get(SOFTWARE)).toHaveLength(1);
+ expect(DERIVE_BY_KIND[SYSTEM]).not.toHaveBeenCalled();
+});
+
+test('does not run Hazard Analysis until scenarios have been explicitly selected',async()=>{
+ await expect(runArchitectureFollowOn({...args,options:{safety:true,system:true}})).rejects.toThrow('Select at least one scenario');
+ expect(runCodeArchitectureHazardAnalysis).not.toHaveBeenCalled();
+ expect(DERIVE_BY_KIND[SOFTWARE]).not.toHaveBeenCalled();
+});

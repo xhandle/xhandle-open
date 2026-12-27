@@ -1,4 +1,7 @@
 import {getStoredActiveAIProvider,getStoredAIProviderModelPreference,supportsAIProviderEffort} from '../../lib/aiProviderConfig';
+import {evidenceRequestInputBudget as hazardRequestInputBudget,evidencePromptBytes as hazardPromptBytes} from '../code-architecture-context/evidenceRequestBudget';
+
+export {hazardRequestInputBudget,hazardPromptBytes};
 
 // This is a batch scheduling target, not a hard limit for a single source.
 // Request admission uses a separate conservative envelope below.
@@ -30,23 +33,4 @@ export function createGenerationBudget() {
       }
     },
   };
-}
-
-// Application admission budgets, deliberately below large-context provider limits.
-// These are NOT advertised model capacities. Unknown/custom models keep the old
-// conservative allowance. Count UTF-8 bytes (at most one token per byte for the
-// supported byte-based tokenizers), not the optimistic four-chars/token heuristic.
-// Reserve both the requested output (including thinking) and wrapper overhead.
-export function hazardRequestInputBudget(maxTokens=16000, preferences) {
-  const provider=preferences?.provider || getStoredActiveAIProvider();
-  const model=preferences?.model || getStoredAIProviderModelPreference(provider,{includeDefault:true}) || '';
-  const knownClaude=['anthropic','claude'].includes(provider) && /^claude-(?:haiku|sonnet|opus|fable|mythos)-(?:4|5)(?:[.-]|$)/.test(model);
-  const envelope=knownClaude?200000:120000+16000+8192;
-  return Math.max(0,envelope-Math.max(0,Number(maxTokens)||0)-8192);
-}
-export function hazardPromptBytes(prompt) {
-  // Blob/TextEncoder availability varies in tests and older browsers.
-  let bytes=0;
-  for(const character of prompt){const point=character.codePointAt(0);bytes+=point<=0x7f?1:point<=0x7ff?2:point<=0xffff?3:4;}
-  return bytes;
 }

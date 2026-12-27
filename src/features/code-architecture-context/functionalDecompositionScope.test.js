@@ -62,7 +62,7 @@ it('retains unmatched proposals for audit, including files with no relationships
   expect(decompositionRowsAllowed({...proposal,sourceAuditGenerated:true},f.ledger)).toBe(false);
   const sheets=architectureCoverageSheets([{selectionManifest:[{path}],relationshipLedger:f.ledger}]);
   expect(sheets.proposals).toHaveLength(1);
-  expect(sheets.files[0]).toMatchObject({'Published Calls':0,'Proposals Held for Review':1});
+  expect(sheets.files[0]).toMatchObject({'Published Calls':0,'Unpublished Relationship Proposals':1});
 });
 it('does not silently remove non-Python extraction support or claim syntax coverage', () => {
   const proposal={from:'a',to:'b',fromFile:'src/a.js',toFile:'src/a.js',action:'Call b'};

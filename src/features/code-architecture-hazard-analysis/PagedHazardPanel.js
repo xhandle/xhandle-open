@@ -4,6 +4,7 @@ import {findPreparedHazardOptions,filterPreparedHazardLayout} from './hazardFilt
 import {createHazardReviewRowIndex} from './hazardReviewRowIndex';
 import {createHazardRowNormalizer} from '../project-hazard-analysis/classificationResolutionStatus';
 import {fillNotApplicableHazardCells} from '../project-hazard-analysis/hazardNotApplicableCells';
+import {hazardResultCell,hazardResultSheet} from './hazardCsvStream';
 import React,{useState,useEffect,useCallback,useRef,useMemo} from 'react';
 import {PreparedCodeArchitectureHazardPanel} from './CodeArchitectureHazardPanel';
 import {PAGED_HAZARD} from './hazardRowIndex';
@@ -144,7 +145,8 @@ export default function PagedHazardPanel(props){
   const encode=row=>row.map(value=>'"'+String(value??'').replace(/"/g,'""')+'"').join(',')+'\r\n';
   try{
    await visit(async result=>{
-    const [headers,...rows]=typeof project==='function' ? project([result.headers,...result.rows]) : [result.headers,...result.rows];
+    const sheet=[result.headers,...result.rows];
+    const [headers,...rows]=hazardResultSheet(typeof project==='function' ? project(sheet) : sheet);
     if(first){await sink.write('\uFEFF'+encode(headers));first=false;}
     for(const row of rows)await sink.write(encode(row));
    },signal);
@@ -152,7 +154,7 @@ export default function PagedHazardPanel(props){
   }catch(err){await sink.abort().catch(()=>{});throw err;}
  }).catch(()=>{});
  const copy=columns=>perform(async signal=>{
-  let text='';await visit(async result=>{if(!text)text=columns.map(i=>result.headers[i]).join('\t')+'\n';for(const row of result.rows){text+=columns.map(i=>String(row[i]??'')).join('\t')+'\n';if(text.length*2>8*1024*1024)throw Error('These rows exceed the safe clipboard size. Use Export CSV for all matching rows.');}},signal);await navigator.clipboard.writeText(text);
+  let text='';await visit(async result=>{if(!text)text=columns.map(i=>result.headers[i]).join('\t')+'\n';for(const row of result.rows){text+=columns.map(i=>String(hazardResultCell(row[i]))).join('\t')+'\n';if(text.length*2>8*1024*1024)throw Error('These rows exceed the safe clipboard size. Use Export CSV for all matching rows.');}},signal);await navigator.clipboard.writeText(text);
  }).catch(()=>{});
  const loadSummary=()=>perform(async signal=>{
   // CSV validation requires the complete current Summary, never the filtered page.

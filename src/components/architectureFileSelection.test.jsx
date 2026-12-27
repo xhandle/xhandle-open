@@ -3,6 +3,7 @@ import {createRoot} from 'react-dom/client';
 import {filterSelectableRepoFiles,fetchRepositoryContext,FileTypeSelectorModal} from './generateFunctionalDecompositionFromGitHub';
 import {sourceExtensions} from '../features/code-architecture-context/sourceLanguages';
 import {inspectUnit} from '../features/semantic-experiment/sourceIndex';
+import ArchitectureFollowOnOptions from '../features/code-architecture-context/ArchitectureFollowOnOptions';
 jest.mock('./ArchitectureReportViewer',()=>()=>null);
 
 global.IS_REACT_ACT_ENVIRONMENT=true;
@@ -65,4 +66,28 @@ test('canceling and reopening the same file list discards unchecked edits',async
     act(()=>button('Include 1 type').click());
     expect(onConfirm).toHaveBeenCalledWith(['.py']);
   }finally{act(()=>root.unmount());}
+});
+
+test('the analysis kickoff offers optional follow-on stages and shows the software dependency',()=>{
+  const host=document.createElement('div'),root=createRoot(host),confirm=jest.fn();
+  function Kickoff() {
+    const [options, setOptions]=React.useState({});
+    return <FileTypeSelectorModal open files={files} onConfirm={extensions=>confirm(extensions, options)}
+      analysisOptions={<ArchitectureFollowOnOptions value={options} onChange={setOptions}/>}/>;
+  }
+  try {
+    act(()=>root.render(<Kickoff/>));
+    const [safety,software,system]=host.querySelectorAll('fieldset input');
+    expect([safety,software,system].every(input=>!input.checked)).toBe(true);
+    act(()=>system.click());
+    expect(software.checked).toBe(true);
+    expect(software.disabled).toBe(true);
+    expect(safety.checked).toBe(false);
+    act(()=>system.click());
+    expect(software.checked).toBe(false);
+    act(()=>safety.click());
+    act(()=>software.click());
+    act(()=>[...host.querySelectorAll('button')].at(-1).click());
+    expect(confirm).toHaveBeenCalledWith(expect.arrayContaining(['.py']),{safety:true,software:true,system:false});
+  } finally {act(()=>root.unmount());}
 });

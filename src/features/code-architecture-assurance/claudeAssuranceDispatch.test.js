@@ -54,7 +54,7 @@ test('synthetic parallel batches finish faster while preserving every ordered re
     .toEqual(baseline.rows.map(row => [row.requirementText, row.sourceTraceId]));
   expect(adaptive.rows).toHaveLength(40);
   expect(adaptive.rows.every(row => row.source !== 'functional-derived-fallback')).toBe(true);
-  console.info('Synthetic provider latency benchmark (40 rows, eight 100ms batches)', {
+  console.info('Synthetic provider latency benchmark (40 rows, 100ms per request)', {
     sequentialMs: baseline.ms, adaptiveMs: adaptive.ms, peakRequests: peak,
   });
 });
@@ -104,14 +104,14 @@ test('parallel batches preserve source order when later batches finish first', a
     const body = JSON.parse(options.body), payload = JSON.parse(body.messages[1].content);
     return new Promise(resolve => setTimeout(() => {
       completed.push(payload.rowStart); resolve(reply(body));
-    }, payload.rowStart === 6 ? 100 : 10));
+    }, payload.rowStart === 13 ? 100 : 10));
   });
   let finished = false;
-  const pending = deriveSoftwareRequirements({ cbaRows: sourceRows(20) }).then(rows => { finished = true; return rows; });
+  const pending = deriveSoftwareRequirements({ cbaRows: sourceRows(36) }).then(rows => { finished = true; return rows; });
   for (let i = 0; i < 100 && !finished; i++) { await flush(); jest.advanceTimersByTime(10); }
   const rows = await pending;
-  expect(completed.indexOf(11)).toBeLessThan(completed.indexOf(6));
-  expect(rows.map(row => row.requirementText)).toEqual(sourceRows(20).map((_, i) =>
+  expect(completed.indexOf(25)).toBeLessThan(completed.indexOf(13));
+  expect(rows.map(row => row.requirementText)).toEqual(sourceRows(36).map((_, i) =>
     `The software shall validate telemetry record ${i + 1} before publication.`));
 });
 

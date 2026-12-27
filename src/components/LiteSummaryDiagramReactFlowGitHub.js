@@ -2486,7 +2486,7 @@ const DiagramBody = forwardRef(function DiagramBody(
         ['Linked Source Code', 'linkedSourceCode'],
       ],
     },
-  ]), [assuranceArtifacts]);
+  ].filter(group => group.rows.length || group.key === 'software-requirements' || group.key === 'system-requirements')), [assuranceArtifacts]);
   const editAnalysisGroups = useMemo(() => {
     const mission = [], hazards = [];
     editHazardRows.forEach(entry => {

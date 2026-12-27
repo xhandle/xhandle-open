@@ -39,6 +39,11 @@ test('restores the entire selected scenario set and original content for All con
  try{await probe.render('a');expect(probe.get().contextId).toBe('all');expect(probe.get().selection.contexts).toEqual(contexts);act(()=>probe.get().setScope('single',['source-a/control']));expect(probe.get().selection.contexts).toEqual(contexts);}finally{probe.close();}
 });
 
+test('keeps scenarios chosen for a saved run out of the project preferences',()=>{
+ expect(selectionFromHazardRun({scenarioSelectionScope:'run',operationalContexts:[{id:'one',scenario:'Synthetic case',mode:'Automatic'}]}))
+  .toEqual({version:1,mode:'legacy',selected:[],contextId:'all'});
+});
+
 test('selecting scenarios for a new project does not implicitly select the entire architecture',async()=>{
  const probe=mount(async()=>null);
  try{await probe.render('new');act(()=>probe.get().setContext('one'));expect(probe.get().selection.mode).toBe('unselected');}finally{probe.close();}

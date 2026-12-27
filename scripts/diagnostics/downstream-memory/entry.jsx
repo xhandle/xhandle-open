@@ -9,25 +9,22 @@ import {ActivityProvider} from '../../../src/components/activity/ActivityCenter'
 import {ResultsReviewProvider} from '../../../src/features/results-review/ResultsReviewProvider';
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const wait=async fn=>{const start=performance.now();while(!fn()){if(performance.now()-start>180000)throw Error('Timed out: '+document.body.innerText.slice(-800));await sleep(25);}};
-let requests=0, nextId=0, root;
+let requests=0, root;
 window.failures=[];
 window.addEventListener('error',e=>window.failures.push(e.message));
 window.addEventListener('unhandledrejection',e=>window.failures.push(String(e.reason?.stack||e.reason)));
 window.fetch=async(url,opts={})=>{
  if(!String(url).endsWith('/api/chat'))throw Error('Unexpected external request '+url);
  const payload=JSON.parse(JSON.parse(opts.body).messages[1].content);requests++;
- const key=['sourceRequirements','draftCategories','softwareRequirementCategories','systemRequirementCategories','subsystemRequirementCategories','candidateSystemRequirements','candidateSubsystemRequirements','candidateDesignElements'].find(k=>Array.isArray(payload[k]));
- if(!key)throw Error('Unhandled synthetic AI task '+payload.task);
- const responseKey=Object.keys(payload.schema)[0],template=payload.schema[responseKey][0];
- const parent=Object.keys(template).find(k=>/^parent/.test(k));
- const rows=payload[key].map(row=>{
-  const n=++nextId,parents=row[parent]||row.id;
-  if(responseKey==='categories')return {id:'CAT-'+n,categoryName:'Observation '+n,categoryDescription:'Observe independent channel '+n,requirementIntent:'observe independent channel '+n,[parent]:parents};
-  if(responseKey==='designElements')return {id:'DES-'+n,designElementName:'Observer'+n,description:'The observer coordinates independently timed channel '+n,[parent]:parents};
-  return {id:'REQ-'+n,requirementText:'The system shall reject stale measurements for independent channel '+n,[parent]:parents};
- });
+ if(payload.task!=='derive_evidence_obligations_v1')throw Error('Unhandled synthetic AI task '+payload.task);
+ const obligations=payload.sources.map(source=>({
+  actor:'Observation monitor',
+  text:payload.artifact==='design' ? 'The monitor coordinates measurements for '+source.sourceId+'.' : 'The monitor shall reject stale measurements for '+source.sourceId+'.',
+  trigger:'', applicability:'', verificationObjectives:['Submit a stale measurement.'], sourceIds:[source.id],
+  contextualArchitectureIds:[], rationale:'The source supports the observable rejection.', reviewIssues:[],
+ }));
  await sleep(1);
- return {ok:true,json:async()=>({answer:JSON.stringify({[responseKey]:rows})})};
+ return {ok:true,json:async()=>({answer:JSON.stringify({obligations})})};
 };
 const kinds=['software-requirements','system-requirements','subsystem-requirements','design-elements'];
 const parentFields={'system-requirements':'parentSwRequirement','subsystem-requirements':'parentSystemRequirement','design-elements':'parentRequirement'};

@@ -117,13 +117,20 @@ module.exports = async function verifyCbaTabLoading({page, cdp, result, out}) {
   try {
     await phase('Architecture Diagram', () => page.getByRole('button', {name: 'CBA performance fixture', exact: true}).first().click(), () => page.locator('.react-flow__node-bidirectional').first().waitFor());
     await phase('Architecture Table', async () => {
-      await page.getByLabel('Code architecture actions', {exact: true}).click();
-      await page.getByRole('button', {name: 'Table', exact: true}).click();
+      const actions = page.getByLabel('Code architecture actions', {exact: true});
+      await actions.click();
+      await actions.locator('xpath=..').getByRole('button', {name: 'Table', exact: true}).click();
     }, () => page.getByRole('button', {name: 'Copy code architecture functional decomposition table', exact: true}).waitFor());
-    for (const [name, content] of [['Software Requirements','SWR-0'],['System Requirements','SYS-0'],['Subsystem Requirements','SUB-0'],['System / Subsystem Design','DES-0'],['Traceability Matrix','TRACE-']]) {
+    for (const name of ['Subsystem Requirements', 'System / Subsystem Design']) {
+      assert.equal(await page.getByRole('button', {name, exact: true}).count(), 0);
+    }
+    for (const [name, content] of [['Software Requirements','SWR-0'],['System Requirements','SYS-0'],['Traceability Matrix','TRACE-']]) {
       await phase(name, () => page.getByRole('button', {name, exact: true}).click(), () => page.locator('tbody').filter({hasText: content}).waitFor(), {requireLoading: true});
     }
-    await phase('Traceability refresh', () => page.getByRole('button', {name: 'Refresh Traceability', exact: true}).click(), () => page.locator('tbody').filter({hasText: 'TRACE-'}).waitFor(), {requireLoading: true});
+    await phase('Traceability refresh', async () => {
+      await page.getByLabel('Code architecture actions', {exact: true}).click();
+      await page.getByRole('button', {name: 'Refresh Traceability', exact: true}).click();
+    }, () => page.locator('tbody').filter({hasText: 'TRACE-'}).waitFor(), {requireLoading: true});
     await phase('Hazard cold load', async () => {
       await page.getByRole('button', {name: 'Hazard & Remediation', exact: true}).click();
       const analysis = page.getByRole('button', {name: 'Code Architecture Hazard Analysis', exact: true});

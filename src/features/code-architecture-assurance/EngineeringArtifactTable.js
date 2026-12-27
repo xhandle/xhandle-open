@@ -2,6 +2,7 @@ import VirtualTableBody from '../../components/VirtualTableBody';
 import TablePreparationProgress from './TablePreparationProgress';
 import usePreparedArtifactRows from './usePreparedArtifactRows';
 import { SHOW_TABLE_REVIEW_COLUMNS } from "../../components/tablePresentation";
+import { resultEvidenceText } from "../../lib/generatedResultPresentation";
 import CopyTableButton from '../../components/CopyTableButton';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { FilterableHeaderCell, useColumnFilters } from "../../components/FilterableTableHeader";
@@ -18,6 +19,7 @@ import {
 
 const EMPTY_PREPARED_ROWS = [];
 const EMPTY_CONTEXT = {};
+const RESULT_TEXT_COLUMNS = new Set(['rationale', 'verificationMethod', 'requirementText', 'linkedVerification']);
 const MIN_COLUMN_WIDTH = 120;
 const MAX_COLUMN_WIDTH = 720;
 
@@ -27,13 +29,18 @@ const PARENT_LINK_FIELDS = {
   parentRequirement: "subsystem-requirement",
 };
 
+export function artifactResultValue(row, key) {
+  const value = row?.[key];
+  return RESULT_TEXT_COLUMNS.has(key) && row?.source !== 'manual' ? resultEvidenceText(value) : value;
+}
+
 function valueForColumn(row, column, context) {
   if (typeof column.getValue === "function") return column.getValue(row, context);
   if (column.key === "architectureSource") return architectureRefsLabel(row.sourceArchitectureRefs);
   if (PARENT_LINK_FIELDS[column.key]) {
     return cellText(row?.[column.key]) || parentIdsFromRow(row, column.key, PARENT_LINK_FIELDS[column.key]).join(", ");
   }
-  return row?.[column.key];
+  return artifactResultValue(row, column.key);
 }
 
 function AutoResizeTextarea({
@@ -109,6 +116,7 @@ export default function EngineeringArtifactTable({
   copyLabel = "Copy table",
   preparationLabel = "Preparing table",
   loading = false,
+  compact = false,
   loadingLabel = "Loading table",
   loadingProgress = null,
   loadingError = null,
@@ -131,12 +139,14 @@ export default function EngineeringArtifactTable({
   onCollaboratorSelectionChange,
   collaboratorSelection,
   remotePage,
+  toolbarControls,
 }) {
   const highlightedSet = useMemo(
     () => new Set((Array.isArray(highlightedRowIds) ? highlightedRowIds : []).map((id) => String(id))),
     [highlightedRowIds]
   );
-  const preparation = usePreparedArtifactRows(rows, storageKey);
+  const rowEstimate = compact ? 64 : 120;
+  const preparation = usePreparedArtifactRows(rows, storageKey, rowEstimate);
   const lastDisplayed = useRef(null);
   // An empty cache is not a confirmed empty saved table. Keep a previously
   // displayed source available during refresh, but never show superseded rows.
@@ -150,10 +160,11 @@ export default function EngineeringArtifactTable({
   const columnOptions = useMemo(
     () => columns.map((column, index) => ({
       ...column,
+      width: compact ? Math.max(MIN_COLUMN_WIDTH, Math.round((column.width || 180) * (column.longText ? 0.9 : 0.8))) : column.width,
       originalIndex: index,
       visibilityKey: column.key || String(index),
     })),
-    [columns]
+    [columns, compact]
   );
   const defaultHiddenColumns = useMemo(() => [], []);
   const [hiddenColumnKeys, setHiddenColumnKeys] = useState(() => {
@@ -268,7 +279,7 @@ export default function EngineeringArtifactTable({
 
   const showReview = SHOW_TABLE_REVIEW_COLUMNS && requestedShowReview;
   const reviewColumnWidth = showReview && reviewItems.length > 0 ? 110 : 0;
-  const actionsColumnWidth = showActions ? 110 : 0;
+  const actionsColumnWidth = showActions ? (compact ? 72 : 110) : 0;
   const tablePixelWidth = visibleColumns.reduce(
     (sum, column) => sum + (columnWidths[column.visibilityKey] || column.width || 180),
     reviewColumnWidth + actionsColumnWidth
@@ -298,28 +309,30 @@ export default function EngineeringArtifactTable({
   const virtualKey = React.useCallback(item => virtualModel?.keyByItem.get(item), [virtualModel]);
   const searchText = React.useCallback(({row}) => visibleColumns.map(column => cellText(valueForColumn(row, column, tableContext))).join(' '), [visibleColumns, tableContext]);
   const reviewItemIds = useMemo(() => reviewItems.map((item) => item.id), [reviewItems]);
-  const thBase = "border-b border-slate-200 bg-slate-50 px-3 py-2";
-  const tdBase = "border-b border-slate-100 px-3 py-2 align-top text-[13px] text-slate-800";
+  const cellPadding = compact ? "px-2 py-0.5" : "px-3 py-2";
+  const thBase = `border-b border-slate-200 bg-slate-50 ${cellPadding}`;
+  const tdBase = `border-b border-slate-100 align-top text-[13px] text-slate-800 ${cellPadding}`;
 
   const updateCell = React.useCallback((row, key, value) => {
     if (!row || !key || readOnly) return;
     onUpdateRow?.(row.id, { [key]: value });
   }, [onUpdateRow, readOnly]);
 
-  const editableCellButtonClass = "block min-h-[34px] w-full whitespace-pre-wrap break-words rounded-md border border-transparent px-2 py-1 text-left text-xs text-slate-700 hover:border-slate-200 hover:bg-slate-50 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100";
+  const editableCellButtonClass = `block w-full whitespace-pre-wrap break-words rounded-md border border-transparent text-left text-xs text-slate-700 hover:border-slate-200 hover:bg-slate-50 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100 ${compact ? "min-h-6 px-1 py-0.5 leading-4" : "min-h-[34px] px-2 py-1"}`;
 
   // One owner for both storage loading and row preparation. Keep a prepared
   // table visible while a background read is in progress.
   const loadingIndicator = !loadingError && (loading || !preparation.prepared)
     ? <TablePreparationProgress label={loading ? loadingLabel : preparationLabel} progress={loading ? loadingProgress : preparation.progress} />
     : null;
-  if (!canDisplay) return loadingIndicator;
+  if (!canDisplay && !toolbarControls) return loadingIndicator;
 
   return (
     <div className="min-h-0 flex flex-1 flex-col overflow-hidden rounded-lg border border-slate-200 bg-white">
       {loadingIndicator}
-      <div className="flex shrink-0 items-center justify-end gap-2 border-b border-slate-100 bg-white px-3 py-2">
-        <span role="status" className="mr-auto text-sm text-slate-600">{filterState.filterError || (filterState.filtering ? 'Filtering rows…' : `${(remotePage?.total ?? visibleRows.length).toLocaleString()} of ${(remotePage?.unfilteredTotal ?? displayRows.length).toLocaleString()} rows match filters`)}</span>
+      <div className={`flex shrink-0 flex-wrap items-center justify-end gap-1.5 border-b border-slate-100 bg-white ${cellPadding}`}>
+        {toolbarControls}
+        <span role="status" className="mr-auto text-xs text-slate-600">{filterState.filterError || (filterState.filtering ? 'Filtering rows…' : (remotePage?.rangeLabel ?? `${(remotePage?.total ?? visibleRows.length).toLocaleString()} of ${(remotePage?.unfilteredTotal ?? displayRows.length).toLocaleString()} rows match filters`))}</span>
         {filterState.activeFilterCount > 0 && <button type="button" className="text-sm font-medium text-blue-700" onClick={filterState.clearAllFilters}>Clear filters</button>}
         <ColumnVisibilityMenu
           columns={columnOptions.map((column) => ({
@@ -331,7 +344,7 @@ export default function EngineeringArtifactTable({
         />
         <CopyTableButton label={remotePage ? "Copy current page" : copyLabel} columns={copyColumns} rows={visibleRows} />
       </div>
-      <div className="min-h-0 flex-1 overflow-auto">
+      {canDisplay && <div className="min-h-0 flex-1 overflow-auto">
       <table className="table-fixed text-left text-sm" style={{ minWidth: tablePixelWidth }}>
         <colgroup>
           {showActions && <col style={{ width: actionsColumnWidth, minWidth: actionsColumnWidth }} />}
@@ -371,7 +384,7 @@ export default function EngineeringArtifactTable({
         <VirtualTableBody items={visibleRows} getKey={virtualKey} preparedModel={virtualModel}
           columns={visibleColumns.length + (showActions ? 1 : 0) + (showReview && reviewItems.length > 0 ? 1 : 0)}
           revealKey={revealRow ? virtualKey(revealRow) : null} requestKey={focusRequestKey}
-          onReveal={onFocusResolved} searchText={searchText} label={copyLabel}>
+          onReveal={onFocusResolved} searchText={searchText} label={copyLabel} estimate={rowEstimate}>
           {({ row, rowIndex }) => {
             const rowId = rowIdentity(row, rowIndex);
             const reviewItem = reviewByRow?.get?.(rowId) || reviewByRow?.get?.(rowIndex) || null;
@@ -469,7 +482,7 @@ export default function EngineeringArtifactTable({
                           onChange={(event) => updateCell(row, column.key, event.target.value)}
                           onBlur={() => setEditingCellKey("")}
                           autoFocus
-                          className="min-h-[54px]"
+                          className={compact ? "min-h-8" : "min-h-[54px]"}
                           disabled={!editable}
                         />
                       ) : isEditing ? (
@@ -484,7 +497,7 @@ export default function EngineeringArtifactTable({
                       ) : (
                         <button
                           type="button"
-                          className={`${editableCellButtonClass} ${column.longText ? "min-h-[54px]" : ""}`}
+                          className={`${editableCellButtonClass} ${column.longText && !compact ? "min-h-[54px]" : ""}`}
                           onClick={() => setEditingCellKey(cellKey)}
                           title={value}
                         >
@@ -502,7 +515,7 @@ export default function EngineeringArtifactTable({
           {visibleRows.length === 0 && (
             <tr>
               <td
-                className="px-3 py-8 text-center text-sm text-slate-500"
+                className={`text-center text-sm text-slate-500 ${compact ? "px-2 py-3" : "px-3 py-8"}`}
                 colSpan={visibleColumns.length + (showActions ? 1 : 0) + (showReview && reviewItems.length > 0 ? 1 : 0)}
               >
                 {filterState.filterError || (filterState.filtering ? 'Filtering rows…' : rows.length ? noMatchMessage : emptyMessage)}
@@ -512,7 +525,7 @@ export default function EngineeringArtifactTable({
         </tbody>}
       </table>
 
-      </div>
+      </div>}
     </div>
   );
 }

@@ -138,6 +138,7 @@ export function FilterableHeaderCell({
   filterState,
   onResizeStart,
   columnDrag,
+  formatOption,
 }) {
   const {
     filters,
@@ -240,7 +241,7 @@ export function FilterableHeaderCell({
                     checked={selectedValues.includes(value)}
                     onChange={() => toggleFilterValue(index, value)}
                   />
-                  <span className="break-words">{value}</span>
+                  <span className="break-words">{formatOption ? formatOption(value) : value}</span>
                 </label>
               ))}
               {optionsTruncated && <div className="px-2 py-2 text-xs text-slate-500">More values are available. Refine this filter or use Quick Search to find a row.</div>}

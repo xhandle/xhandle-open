@@ -562,13 +562,13 @@ async function loadBestArtifactRows(kind, projectId, repoIds) {
   return bestRows;
 }
 
+function includesAssuranceArtifact(includeMap, kind) {
+  return !includeMap || includeMap[kind] ||
+    (includeMap[REVIEW_ANALYSIS_SECTIONS.TRACEABILITY] && [ARTIFACT_KINDS.SOFTWARE, ARTIFACT_KINDS.SYSTEM].includes(kind));
+}
+
 async function loadAssuranceArtifacts(projectId, repo, includeMap) {
   const repoIds = repoIdentityCandidates(repo);
-  const shouldIncludeArtifactKind = (kind) => (
-    !includeMap ||
-    includeMap[kind] ||
-    includeMap[REVIEW_ANALYSIS_SECTIONS.TRACEABILITY]
-  );
   const artifactEntries = await Promise.all(
     [
       ARTIFACT_KINDS.SOFTWARE,
@@ -577,7 +577,7 @@ async function loadAssuranceArtifacts(projectId, repo, includeMap) {
       ARTIFACT_KINDS.DESIGN,
     ].map(async (kind) => [
       kind,
-      shouldIncludeArtifactKind(kind) ? await loadBestArtifactRows(kind, projectId, repoIds) : [],
+      includesAssuranceArtifact(includeMap, kind) ? await loadBestArtifactRows(kind, projectId, repoIds) : [],
     ])
   );
   return Object.fromEntries(artifactEntries);
@@ -723,11 +723,6 @@ async function buildCrossRepoPackage({ folder, folders = [], projects = [], incl
   const repoFunctionalRows = [];
   const artifacts = emptyRepoAssuranceArtifacts();
   const includeMap = includedAnalysis && typeof includedAnalysis === "object" ? includedAnalysis : null;
-  const shouldIncludeArtifactKind = (kind) => (
-    !includeMap ||
-    includeMap[kind] ||
-    includeMap[REVIEW_ANALYSIS_SECTIONS.TRACEABILITY]
-  );
   for (const project of folderProjects) {
     for (const repo of project.repos || []) {
       const repoRows = await readCbaRowsFromIndexedDB(codeArchitectureRowsKey(project.id, repo.id));
@@ -735,7 +730,7 @@ async function buildCrossRepoPackage({ folder, folders = [], projects = [], incl
       repoFunctionalRows.push({ project, repo, rows: normalizedRepoRows });
       const traceMap = buildRepoTraceMap(project, repo, normalizedRepoRows);
       for (const [artifactKey, kind] of CROSS_REPO_ARTIFACT_LOADS) {
-        if (!shouldIncludeArtifactKind(kind)) continue;
+        if (!includesAssuranceArtifact(includeMap, kind)) continue;
         const artifactRows = await loadBestArtifactRows(kind, project.id, repoIdentityCandidates(repo));
         artifacts[artifactKey].push(...remapArtifactRows(artifactRows, kind, traceMap));
       }

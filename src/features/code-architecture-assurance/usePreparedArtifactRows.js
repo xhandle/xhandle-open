@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { enrichRowForDisplay, rowIdentity } from './artifactUtils';
 
 // Both display enrichment and the first virtual layout are prepared in batches.
-function* prepareRows(rows, previous) {
+function* prepareRows(rows, previous, estimate) {
   const prepared = [], ids = [], counts = new Map(), byRow = new Map();
   const keys = [], keyByItem = new Map(), positions = new Map(), offsets = [0];
   const total = rows.length * 2;
@@ -15,24 +15,24 @@ function* prepareRows(rows, previous) {
   }
   for (let i = 0; i < prepared.length; i++) {
     const key = JSON.stringify([ids[i], counts.get(ids[i]) > 1 ? i : null]);
-    keys.push(key); keyByItem.set(prepared[i], key); positions.set(key, i); offsets.push((i + 1) * 120);
+    keys.push(key); keyByItem.set(prepared[i], key); positions.set(key, i); offsets.push((i + 1) * estimate);
     if ((i + 1) % 100 === 0 && i + 1 < prepared.length) yield Math.floor((rows.length + i + 1) * 100 / total);
   }
-  return { prepared, byRow, virtualModel: { items: prepared, keys, keyByItem, positions, offsets, estimate: 120 } };
+  return { prepared, byRow, virtualModel: { items: prepared, keys, keyByItem, positions, offsets, estimate } };
 }
 
-export default function usePreparedArtifactRows(rows, scope) {
+export default function usePreparedArtifactRows(rows, scope, estimate = 120) {
   const completed = useRef(null);
   const immediate = useMemo(() => {
     // Preserve mounted editors for small edits within the same scope.
     const previous = completed.current?.scope === scope ? completed.current.byRow : null;
     let newRows = 0;
     for (const row of rows) if (!previous?.has(row) && ++newRows > 100) return null;
-    const iterator = prepareRows(rows, previous);
+    const iterator = prepareRows(rows, previous, estimate);
     let step = iterator.next();
     while (!step.done) step = iterator.next();
     return step.value;
-  }, [rows, scope]);
+  }, [rows, scope, estimate]);
   useEffect(() => {
     if (immediate) completed.current = { scope, byRow: immediate.byRow };
   }, [immediate, scope]);
@@ -41,7 +41,7 @@ export default function usePreparedArtifactRows(rows, scope) {
     if (immediate) return undefined;
     let cancelled = false, timer;
     const previous = completed.current?.scope === scope ? completed.current.byRow : null;
-    const iterator = prepareRows(rows, previous);
+    const iterator = prepareRows(rows, previous, estimate);
     setState({ rows, scope, progress: 0, prepared: null });
     const next = () => {
       if (cancelled) return;
@@ -56,7 +56,7 @@ export default function usePreparedArtifactRows(rows, scope) {
     };
     timer = setTimeout(next, 0);
     return () => { cancelled = true; clearTimeout(timer); iterator.return(); };
-  }, [rows, scope, immediate]);
+  }, [rows, scope, estimate, immediate]);
   if (immediate) return { ...immediate, progress: 100 };
   if (state?.rows !== rows || state?.scope !== scope) return { prepared: null, progress: 0 };
   return state;

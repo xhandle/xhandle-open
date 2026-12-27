@@ -1,4 +1,14 @@
 import {inspectUnit,sourceIndex} from './sourceIndex';
+
+test('Python source coverage ignores known benign recovery and retains actual syntax errors', () => {
+  expect(inspectUnit('empty.py','# Example comment-only module\n','one').errors).toEqual([]);
+  const generator=inspectUnit('generator.py','def emit_values():\n    if available():\n        yield\n    deliver()\n','two');
+  expect(generator.errors).toEqual([]);
+  expect(generator.calls.map(call=>call.expression)).toEqual(['available','deliver']);
+  expect(inspectUnit('invalid.py','yield\n','three').errors).not.toHaveLength(0);
+  expect(inspectUnit('invalid.py','def sample():\n    class Example:\n        yield\n','four').errors).not.toHaveLength(0);
+  expect(inspectUnit('invalid.py','def sample():\n    yield (\n','five').errors).not.toHaveLength(0);
+});
 import {semanticGenerationEnabled} from './generationPolicy';
 jest.mock('../../components/LiteSummaryDiagramReactFlowGitHub',()=>()=>null);
 const scan=files=>sourceIndex(Object.entries(files).map(([p,t])=>inspectUnit(p,t,p)));

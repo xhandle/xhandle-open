@@ -1,7 +1,7 @@
 import {useEffect,useState} from 'react';
 import {loadArtifactRowsAsync} from './artifactUtils';
 import {ARTIFACT_KINDS} from './artifactDefinitions';
-const kinds={softwareRequirements:ARTIFACT_KINDS.SOFTWARE,systemRequirements:ARTIFACT_KINDS.SYSTEM,subsystemRequirements:ARTIFACT_KINDS.SUBSYSTEM,designElements:ARTIFACT_KINDS.DESIGN};
+const kinds={softwareRequirements:ARTIFACT_KINDS.SOFTWARE,systemRequirements:ARTIFACT_KINDS.SYSTEM};
 const empty=Object.fromEntries(Object.keys(kinds).map(key=>[key,[]]));
 export default function useDiagramAssuranceArtifacts(projectId,repoId) {
  const scope=JSON.stringify([projectId,repoId]);
@@ -21,6 +21,7 @@ export default function useDiagramAssuranceArtifacts(projectId,repoId) {
    const detail=event.detail || {};
    if(detail.projectId && detail.projectId!==projectId)return;
    if(detail.repoId && detail.repoId!==repoId)return;
+   if(detail.kind && !Object.values(kinds).includes(detail.kind))return;
    load();
   };
   load();window.addEventListener('xhandle:code-architecture-assurance:changed',changed);

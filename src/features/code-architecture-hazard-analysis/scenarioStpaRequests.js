@@ -1,5 +1,6 @@
 import {compactFindingInstructions,compactSchema} from './semanticStpa';
 import {hazardPromptBytes} from './fastHazardBudgets';
+import {evidenceSplitPoint} from '../code-architecture-context/evidenceRequestBudget';
 import {scenarioGuides} from './scenarioStpaGuides';
 import {directory} from './scenarioStpaEvidence';
 import {scenarioGenerationSchema} from './scenarioStpaWire';
@@ -168,7 +169,7 @@ export async function scenarioRequests({data,yieldTask,groups,records,selection,
       bisect:()=>{
         if (part.ids.length<2) throw Error('Cannot subdivide a single STPA relationship.');
         const left=[],right=[];
-        let remaining=Math.ceil(part.ids.length/2);
+        let remaining=evidenceSplitPoint(part.ids.length);
         for (const group of part.groups) {
           const cut=Math.min(remaining,group.rows.length);
           if (cut) left.push({...group,rows:group.rows.slice(0,cut)});

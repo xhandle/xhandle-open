@@ -62,12 +62,13 @@ module.exports=async({page,cdp,reset,collect,interaction,prepareInteractions,fin
  const tables={
   'Software Requirements':()=>page.locator('tbody').filter({hasText:'SWR-0'}).waitFor(),
   'System Requirements':()=>page.locator('tbody').filter({hasText:'SYS-0'}).waitFor(),
-  'Subsystem Requirements':()=>page.locator('tbody').filter({hasText:'SUB-0'}).waitFor(),
-  'System / Subsystem Design':()=>page.locator('tbody').filter({hasText:'DES-0'}).waitFor(),
   'Traceability Matrix':()=>page.locator('tbody').filter({hasText:'TRACE-'}).waitFor(),
   'Hazard & Remediation':async()=>{await page.getByRole('button',{name:'Next rows',exact:true}).waitFor();await page.locator('tbody td').first().waitFor();},
  };
- result.cbaSwitches=[];result.cbaScroll={};result.cbaAbstractions=[];const menu=()=>page.getByLabel('Code architecture actions',{exact:true}).click();
+ result.cbaSwitches=[];result.cbaScroll={};result.cbaAbstractions=[];
+ const actions=page.getByLabel('Code architecture actions',{exact:true});
+ const menu=()=>actions.click();
+ const table=()=>actions.locator('xpath=..').getByRole('button',{name:'Table',exact:true}).click();
  async function measure(name,action,ready,profile=false){
   console.log('CBA',name);await reset();if(profile)await cdp.send('Profiler.start');await action();try{await ready();}catch(error){fs.writeFileSync(out+'.body.txt',await page.locator('body').innerText());throw error;}await frame();const sample={view:name,...await collect()};
   if(profile){const {profile:p}=await cdp.send('Profiler.stop');fs.writeFileSync(out+'.'+name.replace(/[^a-z0-9]/gi,'_')+'.cpuprofile',JSON.stringify(p));}
@@ -92,11 +93,11 @@ module.exports=async({page,cdp,reset,collect,interaction,prepareInteractions,fin
  for(const level of ['CSC','CSCI','Subsystem','Functional','CSU']){
   const sample=await measure('Abstraction '+level,()=>page.getByRole('button',{name:level,exact:true}).click(),level==='CSU'?completeCsuGraph:graph,true);result.cbaAbstractions.push(sample);
   if(level==='Functional'){
-   await menu();await measure('Functional Model Table',()=>page.getByRole('button',{name:'Table',exact:true}).click(),()=>page.getByRole('button',{name:'Copy functional model',exact:true}).waitFor(),true);await scroll('Functional Model Table');
+   await menu();await measure('Functional Model Table',table,()=>page.getByRole('button',{name:'Copy functional model',exact:true}).waitFor(),true);await scroll('Functional Model Table');
    await menu();await page.getByRole('button',{name:'Architecture',exact:true}).click();await graph();
   }
  }
- await menu();await measure('Architecture Table',()=>page.getByRole('button',{name:'Table',exact:true}).click(),()=>page.getByRole('button',{name:'Copy code architecture functional decomposition table',exact:true}).waitFor(),true);
+ await menu();await measure('Architecture Table',table,()=>page.getByRole('button',{name:'Copy code architecture functional decomposition table',exact:true}).waitFor(),true);
  await page.locator('tbody td').first().waitFor();await scroll('Architecture Table');
  for(const [name,ready] of Object.entries(tables)){await measure(name,()=>page.getByRole('button',{name,exact:true}).click(),ready,true);await scroll(name);
   if(name==='Hazard & Remediation'){
@@ -140,14 +141,14 @@ module.exports=async({page,cdp,reset,collect,interaction,prepareInteractions,fin
  if(args.verify==='1'){
   result.cbaSemantics.repositorySwitch='persisted preference + actual App reload';
   const switchRepo=async id=>{await page.evaluate(id=>{const projects=JSON.parse(localStorage.getItem('xhandle.codeArchitectureProjects'));projects.find(p=>p.id==='perf-cba').activeRepoId=id;localStorage.setItem('xhandle.codeArchitectureProjects',JSON.stringify(projects));},id);await page.reload();await page.getByRole('button',{name:'CBA performance fixture',exact:true}).first().click();await graph();};
-  await switchRepo('fixture/other');await menu();await page.getByRole('button',{name:'Table',exact:true}).click();await page.getByText('10 of 10 rows match filters',{exact:true}).waitFor();
+  await switchRepo('fixture/other');await menu();await table();await page.getByText('10 of 10 rows match filters',{exact:true}).waitFor();
   await switchRepo('fixture/repo');await completeCsuGraph();
   await page.getByRole('button',{name:'Software Requirements',exact:true}).click();await tables['Software Requirements']();
   const index=+(args.artifacts||1000)-1;
   const find=async text=>{await page.getByRole('button',{name:'Quick search',exact:true}).click();await page.getByRole('combobox',{name:'Search current view'}).fill(text);await page.getByRole('listbox',{name:'Search results'}).getByRole('option').first().click();};
   await find('SWR-'+index);const row=page.locator('tr[data-virtual-key]').filter({hasText:'SWR-'+index});const button=row.locator('button[title^="SWR requirement"]');await button.click();await row.locator('textarea').first().fill('PERF CBA preserved edit '+index);await page.getByRole('heading',{name:'Software Requirements',exact:true}).click();await page.waitForTimeout(1200);
   await page.getByRole('button',{name:'System Requirements',exact:true}).click();await tables['System Requirements']();await page.getByRole('button',{name:'Software Requirements',exact:true}).click();await tables['Software Requirements']();await find('PERF CBA preserved edit');await page.getByRole('button',{name:'PERF CBA preserved edit '+index,exact:true}).waitFor();result.cbaSemantics.offscreenArtifactSearchAndSavedEdit=true;
-  await page.getByRole('button',{name:'Architecture Diagram',exact:true}).click();await graph();await menu();await page.getByRole('button',{name:'Table',exact:true}).click();await page.getByRole('button',{name:'Open Function (From) in the CSU diagram',exact:true}).first().click();await graph();await page.waitForFunction(()=>document.querySelector('.react-flow__node.selected'));result.cbaSemantics.linkedNodeNavigation=true;
+  await page.getByRole('button',{name:'Architecture Diagram',exact:true}).click();await graph();await menu();await table();await page.getByRole('button',{name:'Open Function (From) in the CSU diagram',exact:true}).first().click();await graph();await page.waitForFunction(()=>document.querySelector('.react-flow__node.selected'));result.cbaSemantics.linkedNodeNavigation=true;
  }
  result.cbaSummary=Object.fromEntries([...new Set(result.cbaSwitches.map(s=>s.view))].map(v=>[v,quant(result.cbaSwitches.filter(s=>s.view===v).map(s=>s.elapsed))]));
  result.idleMemory=[];for(let i=0;i<3;i++){await page.waitForTimeout(1000);result.idleMemory.push(await page.evaluate(()=>performance.memory?.usedJSHeapSize));}await cdp.send('HeapProfiler.collectGarbage');result.heapAfterDiagnosticGC=await page.evaluate(()=>performance.memory?.usedJSHeapSize);result.processMetrics=app?await app.evaluate(({app})=>app.getAppMetrics()):null;

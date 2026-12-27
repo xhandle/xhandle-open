@@ -1,6 +1,12 @@
 import { parseCsv, csvHeaderKey } from '../../lib/csv';
 import { resolveFunctionalCsvHeaders } from '../functional-decomposition/decompositionCsv';
 
+const classificationFields = [
+  ['lifecycle phase', 'lifecyclePhase'],
+  ['interface type', 'interfaceType'],
+  ['hazard analysis eligibility', 'hazardAnalysisEligibility'],
+];
+
 // Code architecture permits identical function labels in different files.
 // Validate the table shape without applying the Projects label-ownership rules.
 export function parseCodeArchitectureCsv(text) {
@@ -19,6 +25,10 @@ export function parseCodeArchitectureCsv(text) {
     if (cells.length !== headers.length) throw new Error(`CSV record ${index + 2} has an unexpected number of columns.`);
     const row = Object.fromEntries(headers.map((header, column) => [header.trim(), cells[column]]));
     columns.forEach((column, field) => { row[field] = cells[column].trim(); });
+    for (const [header, field] of classificationFields) {
+      const value = cells[keys.indexOf(header)]?.trim();
+      if (value) row[field] = value === 'Undetermined' ? 'Needs Review' : value;
+    }
     for (const field of ['fromFunction', 'controlAction', 'toFunction']) {
       if (!row[field]) throw new Error(`CSV record ${index + 2} is missing ${field}.`);
     }
@@ -34,7 +44,7 @@ export function parseCodeArchitectureCsv(text) {
       row.traceId = get('interaction id') || undefined;
       row.fromNodeId = get('function (from) id') || undefined;
       row.toNodeId = get('function (to) id') || undefined;
-      row.hazardAnalysisEligibility = get('hazard analysis eligibility') || (kind === 'internal operations' ? 'Exclude' : 'Include');
+      row.hazardAnalysisEligibility ||= kind === 'internal operations' ? 'Exclude' : 'Include';
       if (!['Include', 'Exclude', 'Needs Review'].includes(row.hazardAnalysisEligibility)) throw new Error(`CSV record ${index + 2} has an invalid Hazard Analysis Eligibility.`);
       row.hazardAnalysisEligibilitySource = get('eligibility source') || 'functional-csv-import';
       row.hazardAnalysisEligibilityRationale = get('eligibility rationale') || 'Imported Functional snapshot; internal operations excluded, interactions retained for assessment. Source completeness is not verified.';

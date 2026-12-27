@@ -4,13 +4,21 @@ export const SCENARIO_CATALOG_CHANGED = 'xhandle:scenario-catalog-changed';
 export const OPEN_SCENARIO_CATALOG = 'xhandle:open-scenario-catalog';
 export const openScenarioCatalog = () => window.dispatchEvent(new Event(OPEN_SCENARIO_CATALOG));
 const identity = item => JSON.stringify(['scenario','mode','conditions','assumptions'].map(key => String(item[key] || '').trim()));
+const newId = prefix => `${prefix}-${Array.from(crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16)).join('-')}`;
 export const latestScenario = record => record.versions[record.versions.length - 1];
 export function readScenarioCatalog(storage = localStorage) {
   const raw = storage.getItem(SCENARIO_CATALOG_KEY);
-  if (!raw) return {version:1, revision:0, records:[]};
+  if (!raw) return {version:1, revision:0, records:[], groups:[]};
   const value = JSON.parse(raw);
   if (value.version !== 1 || !Array.isArray(value.records) || value.records.some(record => !record.id || !record.versions?.length || record.versions.some(item => !item.scenario || !item.mode || !Number.isInteger(item.version)))) throw new Error('The scenario catalog could not be read. Restore a workspace backup before editing it.');
-  return value;
+  const groups = value.groups === undefined ? [] : value.groups;
+  const scenarioIds = new Set(value.records.map(record => record.id));
+  if (!Array.isArray(groups) || groups.some(group => !group?.id || typeof group.name !== 'string' || !group.name.trim() ||
+    !Array.isArray(group.scenarioIds) || group.scenarioIds.some(id => !scenarioIds.has(id)) ||
+    new Set(group.scenarioIds).size !== group.scenarioIds.length) || new Set(groups.map(group => group.id)).size !== groups.length) {
+    throw new Error('The saved scenario groups could not be read. Restore a workspace backup before editing them.');
+  }
+  return { ...value, groups };
 }
 function writeCatalog(value, storage) {
   storage.setItem(SCENARIO_CATALOG_KEY, JSON.stringify({...value, revision:value.revision + 1}));
@@ -19,6 +27,44 @@ function writeCatalog(value, storage) {
     window.dispatchEvent(new CustomEvent('xhandle:data-changed', {detail:{key:SCENARIO_CATALOG_KEY}}));
     window.dispatchEvent(new Event('xhandle:backup-data-changed'));
   }
+}
+
+export function createScenarioGroup(name, scenarioIds = [], storage = localStorage) {
+  const catalog = readScenarioCatalog(storage);
+  const label = name.trim();
+  if (!label) throw new Error('Enter a group name.');
+  if (catalog.groups.some(group => group.name.toLowerCase() === label.toLowerCase())) throw new Error('A group already uses this name.');
+  const group = { id: newId('scenario-group'), name: label, scenarioIds: [] };
+  group.scenarioIds = groupMembership(catalog, group, scenarioIds, true);
+  catalog.groups.push(group);
+  writeCatalog(catalog, storage);
+  return group;
+}
+
+function groupMembership(catalog, group, scenarioIds, add) {
+  if (!add) {
+    const removed = new Set(scenarioIds);
+    return group.scenarioIds.filter(id => !removed.has(id));
+  }
+  const available = new Set(catalog.records.map(record => record.id));
+  if (scenarioIds.some(id => !available.has(id))) throw new Error('A selected scenario is no longer in the catalog.');
+  return [...new Set([...group.scenarioIds, ...scenarioIds])];
+}
+
+export function updateScenarioGroupMembership(groupId, scenarioIds, add, storage = localStorage) {
+  const catalog = readScenarioCatalog(storage);
+  const group = catalog.groups.find(item => item.id === groupId);
+  if (!group) throw new Error('This scenario group was removed in another window.');
+  const next = groupMembership(catalog, group, scenarioIds, add);
+  if (next.length === group.scenarioIds.length) return;
+  group.scenarioIds = next;
+  writeCatalog(catalog, storage);
+}
+
+export function removeScenarioGroup(groupId, storage = localStorage) {
+  const catalog = readScenarioCatalog(storage);
+  const groups = catalog.groups.filter(group => group.id !== groupId);
+  if (groups.length !== catalog.groups.length) writeCatalog({ ...catalog, groups }, storage);
 }
 const referenceIndexes = new WeakMap();
 export function scenarioReferencesForContexts(contexts, catalog) {
@@ -51,7 +97,7 @@ export function addCatalogScenarios(contexts, storage = localStorage) {
     const context = normalizeHazardOperationalContexts([candidate])[0];
     if (!context) continue;
     if (seen.has(identity(context))) continue;
-    const id = `scenario-${Array.from(crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16)).join('-')}`;
+    const id = newId('scenario');
     const {id:contextId, ...fields} = context;
     catalog.records.push({id, versions:[{...fields, version:1, updatedAt:new Date().toISOString()}]});
     seen.add(identity(context)); changed = true;

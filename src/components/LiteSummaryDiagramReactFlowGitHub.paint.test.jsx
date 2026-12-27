@@ -963,11 +963,11 @@ test('paged node hazards open above other sections with no redundant paging cont
     const section=[...host.querySelectorAll('details')].find(d=>d.querySelector('summary')?.textContent.startsWith('Associated Hazard Analysis'));
     expect(section.open).toBe(true);
     const region=section.closest('section[aria-label="Linked hazard analyses"]');
-    const design=[...host.querySelectorAll('details')].find(d=>d.querySelector('summary')?.textContent.startsWith('System / Subsystem Design'));
+    const software=[...host.querySelectorAll('details')].find(d=>d.querySelector('summary')?.textContent.startsWith('Software Requirements'));
     expect(region.querySelector('[role="status"]').textContent).toContain('1 of 1 associated hazards');
-    expect(region.parentElement).toBe(design.parentElement);
-    expect(region.compareDocumentPosition(design) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(design.textContent).not.toMatch(/associated hazards|Missing update/i);
+    expect(region.parentElement).toBe(software.parentElement);
+    expect(region.compareDocumentPosition(software) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(software.textContent).not.toMatch(/associated hazards|Missing update/i);
     expect(section.textContent).toContain('Missing update');
     expect(section.parentElement.textContent).not.toContain('Next hazards');
     act(()=>section.querySelector('button').click());

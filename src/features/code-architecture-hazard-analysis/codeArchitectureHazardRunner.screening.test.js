@@ -54,7 +54,7 @@ test('failed screening persists reviewable unresolved rows without generating UC
       hazardAnalysisEligibility: 'Include', hazardAnalysisEligibilitySource: 'manual'}]});
   expect(fetchLLMResponse).toHaveBeenCalledTimes(2);
   expect(run.applicabilityScreening.counts.unresolved).toBe(7);
-  expect(onActivityUpdate.mock.calls.at(-1)[0].message).toContain('need review');
+  expect(onActivityUpdate.mock.calls.at(-1)[0].message).toContain('Applicability was undetermined for 7 guide phrases');
   const h = run.generatedSheets.Summary[0];
   expect(run.generatedSheets.Summary.slice(1).every(row => row[h.indexOf('Unsafe Control Actions')] === '')).toBe(true);
   expect(run.generatedSheets.Summary.slice(1).every(row => row[h.indexOf('Guide Phrase Applicable')] === 'Needs Review')).toBe(true);

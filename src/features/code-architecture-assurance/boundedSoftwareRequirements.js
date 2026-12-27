@@ -3,7 +3,11 @@ import { hazardJsonDigest } from '../code-architecture-hazard-analysis/hazardJso
 import { ownershipIdentity } from '../code-architecture-hazard-analysis/hazardAnalystOwnership';
 import { ARTIFACT_DEFINITIONS, ARTIFACT_KINDS } from './artifactDefinitions';
 import { storageKeyFor,readArtifactStorageRevision } from './artifactUtils';
-import { deriveSoftwareRequirements, streamHazardSoftwareRequirements } from './artifactAI';
+import { DERIVE_BY_KIND, SOFTWARE_HAZARD_EVIDENCE_BYTES, streamHazardSoftwareRequirements } from './artifactAI';
+import { softwareObligationInputs } from './evidenceObligationDraft';
+import { softwareRequirementSource } from './softwareRequirementSource';
+import { numberedSoftwareRequirementId, softwareRequirementIdBase } from './softwareRequirementIds';
+import { evidencePromptBytes } from '../code-architecture-context/evidenceRequestBudget';
 import { settingsFromAuth } from '../code-architecture-context/codeAnalysisRun';
 import { buildAIAuthOpts } from '../../components/backendConfig';
 export const BOUNDED_ARTIFACT_DB = 'xhandle-bounded-engineering-artifacts';
@@ -35,9 +39,37 @@ export function notifyBoundedArtifact(run) {
     }
   }));
 }
-// Functional results stay proportional to the source model. Hazard-derived
-// requirements are counted and committed in bounded passes, never appended to
-// the functional array or returned as one all-results collection.
+async function planPagedSafetyEvidence({ hazardAnalysis, architecture, signal, onProgress, savedPlan }) {
+  const selected = [];
+  let imported = 0, scanned = 0, eligible = 0, unresolvedMappings = 0, bytes = 0;
+  let through = savedPlan?.through ?? -1, full = false;
+  for await (const batch of streamHazardSoftwareRequirements(hazardAnalysis, { signal, includeStpaObligations: true })) {
+    imported += batch.rows.length;
+    scanned += batch.scanned;
+    eligible += batch.eligible;
+    for (const row of batch.rows) {
+      const { match, mappingBasis } = architecture.matchSafety(row);
+      if (mappingBasis === 'unresolved') unresolvedMappings++;
+      if (!match || full || (savedPlan && row.hazardRowIndex > through)) continue;
+      bytes += evidencePromptBytes(JSON.stringify(row));
+      // The cutoff and pinned source revision recover the same selected rows
+      // after interruption, without storing a project-sized ID list.
+      if (!savedPlan && bytes > SOFTWARE_HAZARD_EVIDENCE_BYTES) {
+        full = true;
+        continue;
+      }
+      selected.push(row);
+      if (!savedPlan) through = row.hazardRowIndex;
+    }
+    onProgress?.({ message: `Reading saved safety requirements (${scanned} assessments)…` });
+    if (savedPlan && batch.offset + batch.scanned > through) break;
+  }
+  if (savedPlan && savedPlan.count !== selected.length) throw Error('Saved safety evidence changed during derivation.');
+  return { selected, through, imported, scanned, eligible, unresolvedMappings };
+}
+
+// Draft matched safety evidence alongside architecture within a bounded working
+// set. Publish remaining saved constraints page by page.
 export async function deriveBoundedSoftwareRequirements({
   projectId,
   repoId,
@@ -46,6 +78,8 @@ export async function deriveBoundedSoftwareRequirements({
   projectName,
   repoName,
   onProgress,
+  beforePublish,
+  protectedParentIds = [],
   legacyRows = [],
   regenerate = false
 }) {
@@ -56,51 +90,70 @@ export async function deriveBoundedSoftwareRequirements({
   const kind = ARTIFACT_KINDS.SOFTWARE,
     scope = storageKeyFor(kind, projectId, repoId),
     settings = settingsFromAuth(buildAIAuthOpts());
-  const identity = await hazardJsonDigest(['bounded-software-v1', scope, hazardAnalysis.id, hazardAnalysis.__xhandlePagedHazard.revision, hazardAnalysis.architectureSnapshotHash, hazardAnalysis.functionalModelSnapshotHash, settings], {
-    signal
-  });
+  const sourceBasis = [scope, hazardAnalysis.id, hazardAnalysis.__xhandlePagedHazard.revision, hazardAnalysis.architectureSnapshotHash, hazardAnalysis.functionalModelSnapshotHash, settings];
+  const sourceIdentity = await hazardJsonDigest(['bounded-software-v4', ...sourceBasis], { signal });
+  const protectedIds = new Set(protectedParentIds);
+  const identity = protectedIds.size
+    ? await hazardJsonDigest([sourceIdentity, [...protectedIds].sort()], { signal })
+    : sourceIdentity;
+  const legacyResume = !regenerate && !protectedIds.size;
+  const previousTraceIdentity = legacyResume ? await hazardJsonDigest(['bounded-software-v3', ...sourceBasis], { signal }) : '';
+  const previousIdentity = legacyResume ? await hazardJsonDigest(['bounded-software-v2', ...sourceBasis], { signal }) : '';
   const store = await openBoundedArtifactStore();
   let run;
-  const ownerTrace = row => JSON.stringify([row.id, row.sourceTraceId || '', row.operationalContextId || '', row.hazardAnalysisMethod || '', row.hazardSummaryRef || '']);
+  const ownerTrace = row => JSON.stringify(row.engineeringObligation?.identity
+    ? ['obligation', row.engineeringObligation.identity]
+    : [row.id, row.sourceTraceId || '', row.operationalContextId || '', row.hazardAnalysisMethod || '', row.hazardSummaryRef || '']);
   try {
-    for await (const attempt of store.attempts(scope)) if (!regenerate && attempt.identity === identity && !attempt.clearedSnapshot && (!run || attempt.createdAt > run.createdAt)) run = attempt;
+    const authoritative = regenerate ? null : await store.authoritative(scope);
+    if ((authoritative?.identity === sourceIdentity || authoritative?.metadata?.sourceIdentity === sourceIdentity) &&
+        await readArtifactStorageRevision(kind,projectId,repoId) <= Date.parse(authoritative.completedAt)) return authoritative;
+
+    let previous;
+    for await (const attempt of store.attempts(scope)) {
+      if (regenerate || attempt.clearedSnapshot) continue;
+      if (attempt.identity === identity && (!run || attempt.createdAt > run.createdAt)) run = attempt;
+      if ([previousIdentity, previousTraceIdentity].includes(attempt.identity) && attempt.metadata?.functionalDone &&
+          attempt.state !== 'complete' && (!previous || attempt.createdAt > previous.createdAt)) previous = attempt;
+    }
+    run ||= previous;
     if (run?.state === 'complete') {
-      if(await readArtifactStorageRevision(kind,projectId,repoId)<=Date.parse(run.completedAt))return run;
+      if (authoritative?.id === run.id &&
+          await readArtifactStorageRevision(kind,projectId,repoId) <= Date.parse(run.completedAt)) return run;
       run=null;regenerate=true;
     }
-    let functional;
-    if (!run || !run.metadata.functionalDone) functional = await deriveSoftwareRequirements({
-      cbaRows,
-      projectName,
-      repoName,
-      hazardAnalysis: null,
-      onProgress
-    });
+    const legacyBatches = run?.identity === previousIdentity;
+    const selectedArchitecture = softwareRequirementSource(cbaRows).rows;
+    const architecture = !legacyBatches && (!run || !run.metadata.functionalDone || run.metadata.jointSafety?.count)
+      ? softwareObligationInputs(selectedArchitecture, { useSourceTraceIds: run?.identity !== previousTraceIdentity }) : undefined;
+    let functional, safety;
+    if (!run || !run.metadata.functionalDone) {
+      safety = architecture && await planPagedSafetyEvidence({
+        hazardAnalysis, architecture, signal, onProgress, savedPlan: run?.metadata.jointSafety,
+      });
+      functional = await DERIVE_BY_KIND[kind]({
+        cbaRows: selectedArchitecture, projectName, repoName, onProgress,
+        selectedHazards: safety?.selected || [], architectureEvidence: architecture, legacyBatches,
+      });
+    }
+    if (functional?.derivationReport?.failedBatches && functional.every(row => row.derivationStatus === 'partial')) {
+      throw new Error(['Software requirements derivation could not be completed. Saved requirements remain available.',
+        functional.derivationReport.failures?.[0]].filter(Boolean).join(' '));
+    }
     if (!run) {
-      let imported = 0,
-        scanned = 0,
-        eligible = 0;
-      for await (const batch of streamHazardSoftwareRequirements(hazardAnalysis, {
-        signal
-      })) {
-        imported += batch.rows.length;
-        scanned += batch.scanned;
-        eligible += batch.eligible;
-        onProgress?.({
-          message: `Counting saved safety requirements (${scanned} assessments)…`
-        });
-      }
+      const { imported, scanned, eligible, unresolvedMappings, through, selected } = safety;
       run = await store.begin({
         id: 'artifact-ordinal-' + crypto.randomUUID(),
         identity,
         scope,
         regenerate,
-        total: functional.length + imported,
+        total: functional.length + imported - selected.length,
         sourceCount: 1,
         metadata: {
           kind,
           projectId,
           repoId,
+          sourceIdentity,
           architectureSnapshotHash: hazardAnalysis.architectureSnapshotHash,
           hazardRunId: hazardAnalysis.id,
           hazardRevision: hazardAnalysis.__xhandlePagedHazard.revision,
@@ -108,6 +161,7 @@ export async function deriveBoundedSoftwareRequirements({
           importCursor: 0,
           functionalDone: false,
           sourceTotal: scanned,
+          jointSafety: { through, count: selected.length },
           headers: ARTIFACT_DEFINITIONS[kind].columns.map(column => column.key),
           derivationReport: {
             ...functional.derivationReport,
@@ -115,7 +169,8 @@ export async function deriveBoundedSoftwareRequirements({
             hazardRows: scanned,
             excludedSafetyRows: scanned - eligible,
             missingRequirementRows: eligible - imported,
-            importedSafetyRows: imported
+            importedSafetyRows: imported,
+            unresolvedMappings,
           }
         }
       });
@@ -140,6 +195,8 @@ export async function deriveBoundedSoftwareRequirements({
         sourceRunId: run.id
       });
     }
+    // A resumed page derives the same new IDs from its persisted ordinal.
+    const idBase = protectedIds.size ? softwareRequirementIdBase(protectedIds, run.total) : null;
     const commit = async (rows, metadataPatch) => {
       check();
       if (JSON.stringify(settingsFromAuth(buildAIAuthOpts())) !== JSON.stringify(settings)) throw Error('AI settings changed during requirement derivation. Saved work is retained.');
@@ -148,6 +205,7 @@ export async function deriveBoundedSoftwareRequirements({
           id: `AR-${offset + index + 1}`,
           cells: {
             ...row,
+            ...(protectedIds.has(row.id) ? { id: numberedSoftwareRequirementId(idBase, offset + index + 1) } : {}),
             'Trace ID': ownerTrace(row)
           }
         }));
@@ -168,16 +226,21 @@ export async function deriveBoundedSoftwareRequirements({
       });
     }
     functional = null;
+    safety = null;
+    const through = run.metadata.jointSafety?.through ?? -1;
     for await (const batch of streamHazardSoftwareRequirements(hazardAnalysis, {
-      signal
+      signal, includeStpaObligations: true
     })) {
       if (batch.offset + batch.scanned <= run.metadata.importCursor) continue;
       if (batch.offset !== run.metadata.importCursor) throw Error('Saved requirement import progress is not contiguous.');
-      await commit(batch.rows, {
+      const remaining = through < batch.offset ? batch.rows : batch.rows.filter(row =>
+        row.hazardRowIndex > through || !architecture.matchSafety(row).match);
+      await commit(remaining, {
         importCursor: batch.offset + batch.scanned
       });
     }
     if (run.metadata.importCursor !== run.metadata.sourceTotal) throw Error('The saved hazard source was not fully imported.');
+    await beforePublish?.();
     run = await store.publish(run.id,{signal,onProgress});
     notifyBoundedArtifact(run);
     return run;

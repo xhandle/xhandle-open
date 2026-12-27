@@ -21,6 +21,14 @@ test('retains code-specific columns and same labels in distinct source files', (
   expect(rows[1].CSC).toBe('B');
 });
 
+test('preserves the underlying classification when importing a displayed architecture result', () => {
+  const rows = parseCodeArchitectureCsv(toCsvText([
+    ['Function (From)', 'Control Action', 'Function (To)', 'Lifecycle Phase', 'Interface Type', 'Hazard Analysis Eligibility'],
+    ['Monitor', 'Send status', 'Operator', 'Undetermined', 'Feedback/Status', 'Undetermined'],
+  ]));
+  expect(rows[0]).toMatchObject({ lifecyclePhase: 'Needs Review', interfaceType: 'Feedback/Status', hazardAnalysisEligibility: 'Needs Review' });
+});
+
 test('rejects incomplete, empty and hazard tables before publishing any rows', () => {
   expect(() => parseCodeArchitectureCsv('hello')).toThrow('Missing required');
   expect(() => parseCodeArchitectureCsv('Function (From),Control Action,Function (To)\na,b,')).toThrow('missing');

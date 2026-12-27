@@ -8,6 +8,7 @@ import { FunctionalDecompositionTable } from "../../components/generateFunctiona
 import { createReviewItemsFromGeneratedTable } from "../results-review";
 import { EngineeringArtifactPanel, TraceabilityMatrixPanel } from "../code-architecture-assurance";
 import {
+  artifactKindForLinkType,
   loadArtifactRowsAsync,
   saveArtifactRowsAsync,
 } from "../code-architecture-assurance/artifactUtils";
@@ -458,16 +459,12 @@ export function remapArtifactRows(rows = [], kind, traceMap) {
 export const CROSS_REPO_ARTIFACT_LOADS = [
   ["softwareRequirements", ARTIFACT_KINDS.SOFTWARE],
   ["systemRequirements", ARTIFACT_KINDS.SYSTEM],
-  ["subsystemRequirements", ARTIFACT_KINDS.SUBSYSTEM],
-  ["designElements", ARTIFACT_KINDS.DESIGN],
 ];
 
 export function emptyRepoAssuranceArtifacts() {
   return {
     softwareRequirements: [],
     systemRequirements: [],
-    subsystemRequirements: [],
-    designElements: [],
   };
 }
 
@@ -585,16 +582,12 @@ export default function CrossRepoArchitecturePanel({
             const [
               softwareRows,
               systemRows,
-              subsystemRows,
-              designRows,
             ] = await Promise.all(CROSS_REPO_ARTIFACT_LOADS.map(([, kind]) =>
               loadArtifactRowsAsync(kind, project.id, repo.id)
             ));
             if (cancelled) return;
             artifacts.softwareRequirements.push(...remapArtifactRows(softwareRows, ARTIFACT_KINDS.SOFTWARE, traceMap));
             artifacts.systemRequirements.push(...remapArtifactRows(systemRows, ARTIFACT_KINDS.SYSTEM, traceMap));
-            artifacts.subsystemRequirements.push(...remapArtifactRows(subsystemRows, ARTIFACT_KINDS.SUBSYSTEM, traceMap));
-            artifacts.designElements.push(...remapArtifactRows(designRows, ARTIFACT_KINDS.DESIGN, traceMap));
           } catch {
             if (cancelled) return;
             loaded.push({ project, repo, rows: [] });
@@ -882,11 +875,13 @@ export default function CrossRepoArchitecturePanel({
   };
 
   const handleFolderTrace = (target) => {
-    if (target?.type === "functional-row" || target?.targetType === "functional-row") {
+    if (target?.type === "functional-row" || target?.targetType === "functional-row" ||
+        target?.linkType === "functional-row" || target?.linkType === "architecture-source") {
       setActiveArtifactTab("architecture");
       return;
     }
-    if (target?.tab) setActiveArtifactTab(target.tab);
+    const tab = target?.tab || artifactKindForLinkType(target?.linkType);
+    if (tab === ARTIFACT_KINDS.SOFTWARE || tab === ARTIFACT_KINDS.SYSTEM) setActiveArtifactTab(tab);
   };
 
   const artifactTabs = [
@@ -894,8 +889,6 @@ export default function CrossRepoArchitecturePanel({
     ["hazard", "Hazard & Remediation"],
     [ARTIFACT_KINDS.SOFTWARE, "Software Requirements"],
     [ARTIFACT_KINDS.SYSTEM, "System Requirements"],
-    [ARTIFACT_KINDS.SUBSYSTEM, "Subsystem Requirements"],
-    [ARTIFACT_KINDS.DESIGN, "System / Subsystem Design"],
     ["traceability-matrix", "Traceability Matrix"],
   ];
 
@@ -1007,13 +1000,14 @@ export default function CrossRepoArchitecturePanel({
         </div>
       </div>
 
-      <div className="shrink-0 flex flex-nowrap items-center gap-1 overflow-x-auto border-b border-slate-200 pb-1.5">
+      <div className="shrink-0 flex flex-nowrap items-center gap-1 overflow-x-auto border-b border-slate-200 pb-1">
         {artifactTabs.map(([tab, label]) => (
           <button
             key={tab}
             type="button"
             onClick={() => setActiveArtifactTab(tab)}
-            className={`shrink-0 rounded-md px-2.5 py-1 text-sm font-semibold ${
+            aria-pressed={activeArtifactTab === tab}
+            className={`min-h-6 shrink-0 whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-semibold ${
               activeArtifactTab === tab
                 ? "bg-blue-600 text-white"
                 : "bg-slate-100 text-slate-700 hover:bg-slate-200"
@@ -1058,24 +1052,6 @@ export default function CrossRepoArchitecturePanel({
             <EngineeringArtifactPanel
               key={`${folderId}:${ARTIFACT_KINDS.SYSTEM}`}
               kind={ARTIFACT_KINDS.SYSTEM}
-              cbaRows={functionalRows}
-              project={virtualProject}
-              repo={virtualRepo}
-              onOpenTrace={handleFolderTrace}
-            />
-          ) : activeArtifactTab === ARTIFACT_KINDS.SUBSYSTEM ? (
-            <EngineeringArtifactPanel
-              key={`${folderId}:${ARTIFACT_KINDS.SUBSYSTEM}`}
-              kind={ARTIFACT_KINDS.SUBSYSTEM}
-              cbaRows={functionalRows}
-              project={virtualProject}
-              repo={virtualRepo}
-              onOpenTrace={handleFolderTrace}
-            />
-          ) : activeArtifactTab === ARTIFACT_KINDS.DESIGN ? (
-            <EngineeringArtifactPanel
-              key={`${folderId}:${ARTIFACT_KINDS.DESIGN}`}
-              kind={ARTIFACT_KINDS.DESIGN}
               cbaRows={functionalRows}
               project={virtualProject}
               repo={virtualRepo}

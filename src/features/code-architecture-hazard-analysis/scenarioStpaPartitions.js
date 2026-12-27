@@ -1,6 +1,8 @@
+import {evidenceRowsForOutput} from '../code-architecture-context/evidenceRequestBudget';
+
 // Reserve room for reasoning and seven decisions per action. Relationship
 // count is a planning heuristic, not an action quota or a coverage claim.
-export const scenarioRowLimit = tokens => Math.max(1,Math.floor(tokens/100));
+export const scenarioRowLimit = tokens => evidenceRowsForOutput(tokens,100);
 
 export const initialSubdivisions=4;
 

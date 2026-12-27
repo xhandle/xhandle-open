@@ -8,7 +8,7 @@ import {stpaReviewProgress} from './stpaReviewProgress';
 import {safeHazardObserver} from './hazardCompletionSupport';
 const check=signal=>{if(signal?.aborted)throw new DOMException('STPA review stopped.','AbortError');};
 export function prepareStpaCliReview(run){
- return {...run,runState:'reviewing',postProcessingReview:{version:VERSION,phase:'review',remaining:null,dirty:false},reviewMessage:'STPA generated. Starting automatic Claude Code review.',reviewRetryAt:0};
+ return {...run,runState:'reviewing',postProcessingReview:{version:VERSION,phase:'review',remaining:null,dirty:false},reviewMessage:'STPA results are being validated.',reviewRetryAt:0};
 }
 export function buildStpaReviewPackage(run,{organizationContext=''}={}){
  const summary=run.generatedSheets?.Summary;
@@ -61,9 +61,9 @@ export async function reviewCompletedStpaRun(initial,{signal,setProgress=()=>{},
     const revision=saved?.[HAZARD_EDIT_REVISION]||saved?.storageRevision;if(revision)next[HAZARD_EDIT_REVISION]=revision;next.updatedAt=new Date().toISOString();await save(next);run={...next,finalSavePending:false,finalSaveStatus:'saved',saveFailureMessage:''};publish(run);
    };
    try{
-    check(signal);if(!isClaudeCodeEnabled())throw Object.assign(new Error('Claude Code review is pending until its CLI connection is enabled.'),{code:'CLI_DISABLED'});
-    update(`Claude Code is reviewing the complete STPA dataset (${pkg.rows.length} assessments).`);
-    const onJobStarted=async id=>{state={...state,jobId:id};await persist({...run,runState:'reviewing',postProcessingReview:state,reviewRetryAt:0,reviewMessage:`Claude Code whole-dataset review: ${pkg.rows.length} assessments.`});};
+    check(signal);if(!isClaudeCodeEnabled())throw Object.assign(new Error('STPA validation is waiting for the Claude Code CLI connection.'),{code:'CLI_DISABLED'});
+    update(`Validating ${pkg.rows.length} STPA assessments.`);
+    const onJobStarted=async id=>{state={...state,jobId:id};await persist({...run,runState:'reviewing',postProcessingReview:state,reviewRetryAt:0,reviewMessage:`Validating ${pkg.rows.length} STPA assessments.`});};
     const onStatus=value=>{const patch=stpaReviewProgress(value,pkg.rows.length);report(patch);activity(patch);};
     let result;
     for(let attempt=0;attempt<2;attempt++){
@@ -71,16 +71,16 @@ export async function reviewCompletedStpaRun(initial,{signal,setProgress=()=>{},
      }catch(error){if(!['CLI_JOB_EXPIRED','CLI_JOB_STALE'].includes(error.code)||attempt)throw error;state={...state,jobId:null};}
     }
     check(signal);const corrected=validateWholeReview(pkg,result.rows);const headers=pkg.columns.map(c=>c.name),summary=[headers,...corrected.rows.map(row=>headers.map(name=>row.cells[name]))];
-    const final={...run,runState:'complete',generatedSheets:{...run.generatedSheets,Summary:summary},summaryRows:summarySheetToHazardSummaryRows(summary),narrativeReview:null,narrativeReviewInput:null,reviewMessage:'STPA whole-dataset review complete. Final results saved.',reviewRetryAt:0,postProcessingReview:{version:VERSION,strategy:STRATEGY,qualityPolicy:STPA_REVIEW_QUALITY_VERSION,status:'complete',reviewedAssessments:corrected.rows.length,metrics:result.metrics,completedAt:new Date().toISOString()}};
-    update('Saving reviewed STPA results.',{statusLabel:'Saving',progressLabel:''});
+    const final={...run,runState:'complete',generatedSheets:{...run.generatedSheets,Summary:summary},summaryRows:summarySheetToHazardSummaryRows(summary),narrativeReview:null,narrativeReviewInput:null,reviewMessage:'STPA results saved.',reviewRetryAt:0,postProcessingReview:{version:VERSION,strategy:STRATEGY,qualityPolicy:STPA_REVIEW_QUALITY_VERSION,status:'complete',reviewedAssessments:corrected.rows.length,metrics:result.metrics,completedAt:new Date().toISOString()}};
+    update('Saving STPA results.',{statusLabel:'Saving',progressLabel:''});
     await persist(final);if(result.jobId||state.jobId)await closeJob(result.jobId||state.jobId).catch(()=>{});const done={phase:'claude-code-review',step:100,total:100,indeterminate:false,statusLabel:'Complete',progressLabel:'',message:final.reviewMessage};report(done);activity(done);return run;
    }catch(error){
     if(error.code==='REVIEW_SUPERSEDED'){const fresh=await latest({projectId:run.projectId,repoId:run.repoId});if(fresh){publish(fresh);return fresh;}throw error;}
     if(error.code==='HAZARD_REVISION_CONFLICT'||error.code==='REVIEW_STALE'){const fresh=await read(run.id);if(fresh){publish(fresh);return fresh;}throw error;}
     if(signal?.aborted)throw Object.assign(error,{recoveryRun:run});
-    const pending={...run,runState:'reviewing',postProcessingReview:state,reviewRetryAt:Date.now()+30000,reviewMessage:/^CLI_/.test(error.code||'')?error.message:'STPA review is pending. Saved work will retry automatically.'};
+    const pending={...run,runState:'reviewing',postProcessingReview:state,reviewRetryAt:Date.now()+30000,reviewMessage:/^CLI_/.test(error.code||'')?error.message:'STPA validation will retry automatically.'};
     try{await persist(pending);}catch(saveError){pending.finalSavePending=true;pending.saveFailureMessage=saveError.message;publish(pending);}
-    update(pending.reviewMessage,{statusLabel:'Waiting',progressLabel:'Saved review work will retry automatically.'});return pending.finalSavePending?pending:run;
+    update(pending.reviewMessage,{statusLabel:'Waiting',progressLabel:'Validation will retry automatically.'});return pending.finalSavePending?pending:run;
    }
   }finally{locks.delete(scope);}
  };
