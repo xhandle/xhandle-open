@@ -13,6 +13,7 @@ import { openCbaIndexedDB, readCbaRowsFromIndexedDB, writeCbaRowsToIndexedDB,
   readPublishedArchitectureState } from './codeArchitectureStorage';
 import { putRawRecord } from '../code-architecture-storage/chunkedRecord';
 import * as architectureStages from '../code-architecture-context/architectureFollowOnStages';
+import * as followOnCheckpoint from '../code-architecture-context/architectureFollowOnCheckpoint';
 const fs=require('fs'), parser=require('@babel/parser'), traverse=require('@babel/traverse').default;
 const source=fs.readFileSync('src/App.js','utf8');
 let loadBody, baselineBody, kickoffBody;
@@ -37,6 +38,7 @@ const render=scope=>act(async()=>root.render(<Harness scope={scope}/>));
 const makeFunction=(body,env)=>new Function(...Object.keys(env),`return (${body});`)(...Object.values(env));
 beforeEach(()=>{
  global.indexedDB=new IDBFactory();global.structuredClone=v=>deserialize(serialize(v));global.crypto=webcrypto;global.TextEncoder=TextEncoder;
+ localStorage.clear();
  root=createRoot(document.createElement('div'));
 });
 afterEach(()=>{
@@ -69,7 +71,6 @@ test.each(['Publication failed', 'SOURCE_PUBLICATION_CONFLICT', 'AbortError'])('
   registerDesktopUpdateSave,
   codeArchitectureAnalysisAbortRef:{current:null},
   codeArchitectureAnalysisInFlightRef:inFlight,codeArchitectureAnalysisScopeRef:analysisScope,codeArchitectureScopeRef:scopeRef,
-  codeArchitectureFollowOnPlans:{current:new Map()},
   activeCodeArchitectureProjectId:'A',codeArchitectureProjects:[{id:'A'}],activeCodeArchitectureProject:{id:'A'},
   activeCodeArchitectureRepo:{id:'repoA',owner:'owner',repo:'repo',selectedExtensions:['.py']},
   isLocalCodeSource:()=>false,codeArchitectureRowsKey:(p,r)=>`cba:${p}:${r}`,
@@ -104,7 +105,7 @@ test.each(['Publication failed', 'SOURCE_PUBLICATION_CONFLICT', 'AbortError'])('
  expect(api.rows).toEqual(oldRows);expect(await readCbaRowsFromIndexedDB(A)).toEqual(oldRows);
 });
 
-test('hands only the published source to the selected follow-on workflow and releases the architecture load lock',async()=>{
+test.each(['fresh', 'interrupted after publication'])('hands only the published source to the follow-on workflow for a %s run',async mode=>{
  const fresh=[{from:'Sampler',action:'Send sample',to:'Observer',traceId:'FD-1'}];
  const activeScope={current:A},analysisScope={current:null};
  const project={id:'A',name:'Synthetic project'};
@@ -116,30 +117,44 @@ test('hands only the published source to the selected follow-on workflow and rel
   await options.verifyArchitecture();
   expect(options.options).toEqual({software:true});
   options.onProgress({stage:architectureStages.FOLLOW_ON_STAGE.software,message:'Saving software requirements…'});
-  options.onStageComplete(architectureStages.FOLLOW_ON_STAGE.software);
+  options.onStageComplete(architectureStages.FOLLOW_ON_STAGE.software,1);
   return {software:1};
  });
  const env={
   registerDesktopUpdateSave,codeArchitectureAnalysisAbortRef:{current:null},codeArchitectureAnalysisInFlightRef:{current:false},
   codeArchitectureAnalysisScopeRef:analysisScope,codeArchitectureScopeRef:activeScope,
-  codeArchitectureFollowOnPlans:{current:new Map()},setCodeArchitectureFollowOnStatus:status,hasArchitectureFollowOn:()=>true,
+  setCodeArchitectureFollowOnStatus:status,hasArchitectureFollowOn:()=>true,architectureFollowOnSettings:()=> 'synthetic-settings',
+  enableCompletedRunAssurance:async()=>false,
   activeCodeArchitectureProjectId:project.id,codeArchitectureProjects:[project],activeCodeArchitectureProject:project,activeCodeArchitectureRepo:repo,
   isLocalCodeSource:()=>false,codeArchitectureRowsKey:(p,r)=>`cba:${p}:${r}`,codeArchitectureMetaKey:()=> 'synthetic-meta',
   setSection(){},setCodeArchitectureWorkspaceTab(){},setCodeArchitectureFunctionalTableOpenKey(){},
   setHighlightedCodeArchitectureFunctionalRowIndex(){},setPendingCodeArchitectureDiagramTarget(){},setCodeArchitectureFunctionalReviewRunId(){},
   setCbaLoadingLabel(){},setCbaLoadingProgress(){},setCbaLoadError(){},setCodeArchitectureRunFailure(){},setCbaLoading(){},
-  flushArchitectureWrites,readPublishedArchitectureState,codeSourceProvenance:()=>({}),upsertCodeArchitectureRepo(){},
+  flushArchitectureWrites,readPublishedArchitectureState,readCbaRowsFromIndexedDB,codeSourceProvenance:()=>({}),upsertCodeArchitectureRepo(){},
+  normalizeRepoIdentity:()=> 'example/source',
   resultsReview:{legacyReviewEnabled:false},codeArchitectureMetricsSummary:()=>'',normalizeCodeArchitectureGroundingStats:()=>null,
   XHANDLE_IDB_NAME:'synthetic-database',XHANDLE_IDB_CBA_STORE:'copilot_baseline',
   beginCbaLoad(){},publishCbaTableData(){},startActivity(){},updateActivity(){},finishActivity:finishes,
   getProjectOrganizationCalibration:()=>({}),codeHazardRunsRef:{current:{}},runArchitectureFollowOn:followOn,
-  generateFunctionalDecompositionFromGitHub:async publish=>{
-   await writeCbaRowsToIndexedDB(A,fresh);
+  generateFunctionalDecompositionFromGitHub:jest.fn(async (publish,_load,_unused,{followOnRunId})=>{
+   await publishFixture(followOnRunId);
    publish(fresh);
    return {rows:fresh,metadata:{storageSaved:true}};
-  },
+  }),
  };
- await makeFunction(baselineBody,{...architectureStages,...env})({followOn:{software:true}});
+ async function publishFixture(followOnRunId) {
+  const key=`functional-decomposition-checkpoint:${A}:test`;
+  await prepareArchitecturePublication(A,fresh,{fingerprint:'a'.repeat(64)},{followOnRunId},key,[]);
+  await recoverArchitecturePublication(A,key);
+ }
+ const run=makeFunction(baselineBody,{...architectureStages,...followOnCheckpoint,...env});
+ if(mode==='fresh') await run({followOn:{software:true}});
+ else {
+  const plan=followOnCheckpoint.startArchitectureFollowOnCheckpoint(A,{options:{software:true},settings:'synthetic-settings'});
+  await publishFixture(plan.id);
+  await run({followOnResume:plan,useSavedArchitecture:true});
+  expect(env.generateFunctionalDecompositionFromGitHub).not.toHaveBeenCalled();
+ }
  expect(followOn).toHaveBeenCalledWith(expect.objectContaining({project,repo:expect.objectContaining({id:repo.id}),cbaRows:fresh}));
  expect(finishes).toHaveBeenLastCalledWith('cba-A/repoA-follow-on','success','Saved 1 software requirement.');
  const checkpoints=status.mock.calls.map(([value])=>value).filter(value=>typeof value==='object');
@@ -149,7 +164,7 @@ test('hands only the published source to the selected follow-on workflow and rel
  expect(status).toHaveBeenLastCalledWith(expect.objectContaining({
   scope:A,state:'complete',stages:[architectureStages.ARCHITECTURE_STAGE,architectureStages.FOLLOW_ON_STAGE.software],
  }));
- expect(env.codeArchitectureFollowOnPlans.current.size).toBe(0);
+ expect(followOnCheckpoint.readArchitectureFollowOnCheckpoint(A)).toBeNull();
 });
 
 test.each([

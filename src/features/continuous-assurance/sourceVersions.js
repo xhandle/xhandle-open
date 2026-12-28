@@ -1,9 +1,10 @@
 import {isExcludedArchitecturePath} from '../code-architecture-context/architectureSourceScope';
 import {assertManualReviewOrder} from './manualReviewQueue';
 import {flushArchitectureWrites,openCbaIndexedDB,withArchitectureStorageCleanup,XHANDLE_IDB_CBA_STORE as STORE} from '../code-architecture-assurance/codeArchitectureStorage';
-import {iterateRecordArray,inspectRecord,isChunkedRecord,requestValue,transactionDone,readRecordProperty,putRawRecord,createRecordVerificationSession} from '../code-architecture-storage/chunkedRecord';
+import {hydrateRecordRows,iterateRecordArray,inspectRecord,isChunkedRecord,requestValue,transactionDone,readRecordProperty,putRawRecord,createRecordVerificationSession} from '../code-architecture-storage/chunkedRecord';
 import {digestText} from '../code-architecture-context/codeSourceAcquisition';
 import {notifyBackupDataChanged} from '../../lib/localBackupEvents';
+import {architectureFollowOnIdentity} from '../code-architecture-context/architectureFollowOnCheckpoint';
 
 const original = scope => scope + ':assurance:original-source-checkpoint';
 const versionPrefix = scope => scope + ':assurance:version:';
@@ -108,6 +109,17 @@ export async function previewSourceVersion(scope,id,comparisonId = null) {
     const currentCount=await verify(db,scope,current,verificationSession);
     return {id,scope,comparisonId,sequence:sequence || 0,targetCount,currentCount,current,target,rowsChanged:!equal(current.rows,target.rows),runChanged:!equal(current.run,target.run),metadataChanged:!equal(current.metadata,target.metadata)};
   }finally{db.close();}
+}
+
+export async function readSourceVersionRows(scope, sequence, expectedIdentity, signal) {
+  if (!Number.isSafeInteger(sequence) || sequence < 0) return null;
+  const db = await openCbaIndexedDB({signal});
+  try {
+    const [version] = await readSet(db, [sequence ? versionPrefix(scope) + sequence : original(scope)]);
+    const rows = version?.rows;
+    if (!rows || architectureFollowOnIdentity(isChunkedRecord(rows) ? rows.root : JSON.stringify(rows)) !== expectedIdentity) return null;
+    return await hydrateRecordRows(db, STORE, rows, { signal, immutableEvidence:true });
+  } finally { db.close(); }
 }
 
 // A partial merge has the baseline SHA but contains rows from the abandoned

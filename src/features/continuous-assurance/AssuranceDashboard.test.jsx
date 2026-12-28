@@ -4,6 +4,7 @@ import {createRoot} from 'react-dom/client';
 import Dashboard from './AssuranceDashboard';
 import {ActivityProvider,ActivitiesButton} from '../../components/activity/ActivityCenter';
 import {assessRepository} from './repositoryAssessment';
+import {assurancePreferenceKey, assuranceSourceId, enableCompletedRunAssurance} from './assuranceWorkflow';
 
 jest.mock('../../components/generateFunctionalDecompositionFromGitHub',()=>({
   requestFunctionalFileImpact:jest.fn(),
@@ -364,6 +365,39 @@ test('nightly monitoring uses the selected repository review mode once when due'
     act(()=>root.unmount());
     run.mockRestore();intervals.mockRestore();clock.mockRestore();
     for(const item of [key,modeKey,dueKey])localStorage.removeItem(item);
+  }
+});
+
+test('an enrolled end-to-end source checks for changes with the workspace hidden',async()=>{
+  const project={id:'enrolled-example',name:'Example',repos:[{
+    id:'r',owner:'example',repo:'source',branch:'main',commitSha:'a'.repeat(40),
+  }]};
+  const repo=project.repos[0];
+  const {codeArchitectureRowsKey,writeCbaRowsToIndexedDB}=require('../code-architecture-assurance/codeArchitectureStorage');
+  const scope=codeArchitectureRowsKey(project.id,repo.id);
+  expect(await writeCbaRowsToIndexedDB(scope,[{from:'Sampler',action:'Send data',to:'Monitor'}])).toBe(true);
+  await enableCompletedRunAssurance({project,repo,plan:{id:'fixture',options:{software:true},completed:{}}});
+  const source=assuranceSourceId(project,repo);
+  const key=assurancePreferenceKey(source),dueKey=key+':next:nightly';
+  localStorage.setItem(dueKey,String(Date.now()-1000));
+  assessRepository.mockClear();
+  assessRepository.mockResolvedValue({targetSha:repo.commitSha,baselineSha:repo.commitSha,outstanding:[],sinceLastCheck:[]});
+  const run=jest.spyOn(require('./automaticArchitectureUpdate'),'runAutomaticArchitectureUpdate')
+    .mockResolvedValue({files:0,revision:{sequence:0,commitSha:repo.commitSha}});
+  const host=document.createElement('div'),root=createRoot(host);
+  try{
+    act(()=>root.render(<AssuranceDashboard projects={[project]} visible={false} assuranceRuntime={{}}/>));
+    for(let count=0;count<100 && !run.mock.calls.length;count++){
+      await act(async()=>{await new Promise(resolve=>setTimeout(resolve,10));});
+    }
+    expect(assessRepository).toHaveBeenCalledTimes(1);
+    expect(run).toHaveBeenCalledWith(expect.objectContaining({scope}));
+    expect(host.querySelector('.assurance')).toBeNull();
+    expect(Number(localStorage.getItem(dueKey))).toBeGreaterThan(Date.now());
+  }finally{
+    act(()=>root.unmount());
+    run.mockRestore();
+    for(const item of [key,key+':architecture-updates',dueKey,'xhandle:continuous-assurance:workflow:'+source])localStorage.removeItem(item);
   }
 });
 

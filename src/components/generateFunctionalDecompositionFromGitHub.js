@@ -3296,7 +3296,7 @@ export const generateFunctionalDecompositionFromGitHub = async (
     throwIfAborted(opts.signal);
     runGuard.check();
     const checkpointContext = { historySessionId:historyObserver?.id, historyStartedAt:historyObserver?.startedAt, phase: "extraction", version: ANALYSIS_VERSION, fingerprint, actualSettings: runGuard.actual, systemUnderstanding, scope: outputStorageKey, source: codeSourceProvenance(source), sourceFileTypes, inputManifest,
-      analysisMode, baseIdentity, selectedPaths: validFiles.map(file => file.path), analysisContext: userAnalysisContext, repoContext };
+      analysisMode, baseIdentity, followOnRunId: opts.followOnRunId, selectedPaths: validFiles.map(file => file.path), analysisContext: userAnalysisContext, repoContext };
     await idbPut(IDB_STORES.cba, checkpointKey, { ...checkpoint, ...checkpointContext });
 
     if (systemUnderstanding) {
@@ -3826,6 +3826,7 @@ Rules:
     console.log("📊 Parsed table rows:", architectureRows.length);
     const metadata = {
       historySessionId:historyObserver?.id, historyStartedAt:historyObserver?.startedAt,
+      ...(opts.followOnRunId ? { followOnRunId: opts.followOnRunId } : {}),
       functionalProcessingError,
       analysisMode,
       integration: integrationResult?.coverage || null,

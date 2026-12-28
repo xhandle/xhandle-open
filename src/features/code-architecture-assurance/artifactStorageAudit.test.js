@@ -1,7 +1,7 @@
 // Production storage adapter with IndexedDB transactions supplied by fake-indexeddb.
 import { IDBFactory, IDBDatabase, IDBObjectStore } from 'fake-indexeddb';
 import { serialize, deserialize } from 'v8';
-import { loadArtifactRows, loadArtifactRowsAsync, saveArtifactRowsAsync, storageKeyFor } from './artifactUtils';
+import { loadArtifactRows, loadArtifactRowsAsync, readArtifactStorageRevision, readSavedArtifactRows, saveArtifactRowsAsync, storageKeyFor } from './artifactUtils';
 const kind = 'software-requirements';
 const fresh = [{ id: 'SWR-001', requirementText: 'The software shall retain the command.' }];
 const key = storageKeyFor(kind, 'audit', 'repo');
@@ -71,6 +71,31 @@ function failWrites() {
     return original.call(this, store, mode, ...rest);
   });
 }
+test('an assurance write cannot replace a newer requirements revision or its displayed rows', async () => {
+  await save(fresh);
+  const expectedRevision = await readArtifactStorageRevision(kind, 'audit', 'repo');
+  const edited = [{ ...fresh[0], linkedTests:'Fixture test' }];
+  await save(edited);
+  await expect(saveArtifactRowsAsync(kind, 'audit', 'repo', [], { expectedRevision })).rejects.toMatchObject({
+    code:'ARTIFACT_WRITE_CONFLICT',
+  });
+  expect(await load()).toEqual(edited);
+});
+test('an assurance write leaves unsaved manual edits and the last persisted requirements available', async () => {
+  await save(fresh);
+  const expectedRevision = await readArtifactStorageRevision(kind, 'audit', 'repo');
+  const edited = [{ ...fresh[0], linkedTests:'Fixture test' }];
+  const database = failWrites();
+  const fallback = jest.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => { throw new Error('Synthetic storage failure'); });
+  try { await expect(save(edited)).rejects.toThrow('could not be saved'); }
+  finally { database.mockRestore(); fallback.mockRestore(); }
+  await expect(readSavedArtifactRows(kind, 'audit', 'repo', {})).resolves.toEqual(fresh);
+  await expect(saveArtifactRowsAsync(kind, 'audit', 'repo', [], { expectedRevision })).rejects.toMatchObject({
+    code:'ARTIFACT_WRITE_CONFLICT',
+  });
+  await expect(load()).resolves.toEqual(edited);
+  await expect(readSavedArtifactRows(kind, 'audit', 'repo', {})).resolves.toEqual(fresh);
+});
 test('new fallback supersedes old empty database data, including after module reload', async () => {
   await save([]);
   const failure = failWrites();

@@ -73,7 +73,8 @@ export async function deriveBoundedSoftwareRequirements({
   beforePublish,
   protectedParentIds = [],
   legacyRows = [],
-  regenerate = false
+  regenerate = false,
+  requireComplete = false
 }) {
   const signal = onProgress?.signal,
     check = () => {
@@ -95,15 +96,16 @@ export async function deriveBoundedSoftwareRequirements({
     : [row.id, row.sourceTraceId || '', row.operationalContextId || '', row.hazardAnalysisMethod || '', row.hazardSummaryRef || '']);
   try {
     const authoritative = regenerate ? null : await store.authoritative(scope);
-    if ((authoritative?.identity === sourceIdentity || authoritative?.metadata?.sourceIdentity === sourceIdentity) &&
+    const usable = attempt => !requireComplete || !attempt?.metadata?.derivationReport?.failedBatches;
+    if (usable(authoritative) && (authoritative?.identity === sourceIdentity || authoritative?.metadata?.sourceIdentity === sourceIdentity) &&
         await readArtifactStorageRevision(kind,projectId,repoId) <= Date.parse(authoritative.completedAt)) return authoritative;
 
     for await (const attempt of store.attempts(scope)) {
       if (regenerate || attempt.clearedSnapshot) continue;
       if (attempt.identity === identity && (!run || attempt.createdAt > run.createdAt)) run = attempt;
     }
-    if (run?.state === 'complete') {
-      if (authoritative?.id === run.id &&
+    if (run?.state === 'complete' || (run && !usable(run))) {
+      if (usable(run) && authoritative?.id === run.id &&
           await readArtifactStorageRevision(kind,projectId,repoId) <= Date.parse(run.completedAt)) return run;
       run=null;regenerate=true;
     }
@@ -118,7 +120,7 @@ export async function deriveBoundedSoftwareRequirements({
         architectureEvidence: architecture,
       });
     }
-    if (functional?.derivationReport?.failedBatches && functional.every(row => row.derivationStatus === 'partial')) {
+    if (functional?.derivationReport?.failedBatches && (requireComplete || functional.every(row => row.derivationStatus === 'partial'))) {
       throw new Error(['Software requirements derivation could not be completed. Saved requirements remain available.',
         functional.derivationReport.failures?.[0]].filter(Boolean).join(' '));
     }
@@ -220,6 +222,7 @@ export async function deriveBoundedSoftwareRequirements({
       });
     }
     if (run.metadata.importCursor !== run.metadata.sourceTotal) throw Error('The saved hazard source was not fully imported.');
+    if (requireComplete && run.metadata.derivationReport?.failedBatches) throw Error('Resume with a complete software derivation before publishing this update.');
     await beforePublish?.();
     run = await store.publish(run.id,{signal,onProgress});
     notifyBoundedArtifact(run);

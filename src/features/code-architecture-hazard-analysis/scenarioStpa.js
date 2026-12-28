@@ -200,15 +200,15 @@ export async function runScenarioStpa(options) {
 async function analyze(options,openResume) {
   const {signal, repoMeta = {}, organizationContext = '', setProgress:publish = () => {}} = options;
   let scenarioStages = [];
+  let completedParts=0,plannedParts=0;
   const report = patch => {
     if (signal?.aborted) return;
     const last = scenarioStages[scenarioStages.length-1];
     if (last?.task !== patch.message || last?.tool !== patch.statusLabel) {
       scenarioStages = [...scenarioStages.slice(-39), {tool:patch.statusLabel || 'xHandle', task:patch.message}];
     }
-    publish({...patch,scenarioStages});
+    publish({...patch,scenarioStages,completedParts,plannedParts});
   };
-  let completedParts=0,plannedParts=0;
   const durable=new Map();
   let checkpointWarning=false;
   const progressCounts=()=>[
@@ -1104,7 +1104,7 @@ async function analyze(options,openResume) {
     'Related Source File(s)','Source Line Ranges','Trace ID','Architecture Row Ref','Repository','Finding coverage'],
     ...[...records].map(([ref,row]) => [...evidence(row).map(v => Array.isArray(v) ? joined(v) : v),
       row.traceId, row.rowRef, row.repoId, cited.has(ref) ? 'Cited' : supplied.has(ref) ? 'No finding citation' : 'Not supplied'])];
-  const id = makeCodeArchitectureHazardId();
+  const id = options.hazardRunId || makeCodeArchitectureHazardId();
   const run = normalizeCodeArchitectureHazardRun({
     ...input, id, sourceRunId:id, pipelineVersion:'scenario-stpa-v'+version, runState:'complete',
     scenarioSelectionScope:options.scenarioSelectionScope,

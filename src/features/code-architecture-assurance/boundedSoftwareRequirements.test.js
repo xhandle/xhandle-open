@@ -26,6 +26,22 @@ test('actual software derivation streams safety rows, preserves stable reference
  store=await openBoundedArtifactStore();let count=0,analyst=0;for await(const page of store.pages(resumed.id)){expect(page.rows.length).toBeLessThanOrEqual(256);for(const row of page.rows){expect(row.id).toBe('AR-'+(++count));if(row.cells.source==='hazard-derived'){expect(row.cells.id).toBe('SWR-SAFE-'+String(row.cells.hazardRowIndex+1).padStart(3,'0'));expect(row.cells.hazardSummaryRef).toBe('HZ-'+String(row.cells.hazardRowIndex+1).padStart(3,'0'));}if(row.cells.id===edited.cells.id){analyst++;expect(row.cells.requirementText).toBe('The software shall preserve the synthetic analyst requirement.');}}}store.close();expect(count).toBe(401);expect(analyst).toBe(1);
 });
 
+test('Continuous Assurance replaces an earlier bounded result with failed derivation batches on retry', async () => {
+  const args = { projectId:'synthetic-retry', repoId:'synthetic-source',
+    cbaRows:[{ traceId:'fixture', from:'Controller', action:'Command', to:'Consumer' }], hazardAnalysis:source('retry') };
+  const previous = await deriveBoundedSoftwareRequirements(args);
+  const store = await openBoundedArtifactStore();
+  try {
+    await store.updateMetadata(previous.id, { derivationReport:{ failedBatches:1 } }, { expectedRevision:previous.revision || 0 });
+    await expect(deriveBoundedSoftwareRequirements(args)).resolves.toMatchObject({ id:previous.id });
+    const recovered = await deriveBoundedSoftwareRequirements({ ...args, requireComplete:true,
+      beforePublish: async () => expect((await store.authoritative(previous.scope)).id).toBe(previous.id) });
+    expect(recovered.id).not.toBe(previous.id);
+    expect(recovered.metadata.derivationReport.failedBatches).toBe(0);
+    expect((await store.authoritative(previous.scope)).id).toBe(recovered.id);
+  } finally { store.close(); }
+});
+
 test('a later ordinary save becomes authoritative without deleting the paged STPA history',async()=>{
  const {saveArtifactRowsAsync,storageKeyFor,loadArtifactRowsAsync,readSavedArtifactRows}=await import('./artifactUtils');
  const projectId='synthetic-format-project',repoId='synthetic-format-repo',kind=ARTIFACT_KINDS.SOFTWARE;

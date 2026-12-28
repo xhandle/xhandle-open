@@ -22,9 +22,9 @@ export async function loadEngineeringProject(id, { contentOnly = false } = {}) {
   for (const member of program.members) records.push(await (contentOnly ? loadArtifactContent : loadArtifact)(member.id));
   return { program, records };
 }
-export async function createEngineeringProject(input, { onProgress, deferSourceCapture = false } = {}) {
+export async function createEngineeringProject(input, { id, onProgress, deferSourceCapture = false } = {}) {
   if (input.traceabilityProfile) await (await import('../traceability/traceabilityRepository')).getProfile(input.traceabilityProfile);
-  const program = planEngineeringProject(input);
+  const program = planEngineeringProject(input, { id });
   const total = program.members.length;
   let step = 0;
   const report = (stage, detail) => onProgress?.({

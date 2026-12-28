@@ -10,6 +10,7 @@ import {diagnosticResource,registerDiagnosticGuard} from './lib/diagnosticResour
 import {matchesAssuranceSource} from './features/continuous-assurance/AssuranceSourcePicker';
 import {beginAnalysisHistory} from './features/continuous-assurance/repositoryChangeHistory';
 import AssuranceDashboard from './features/continuous-assurance/AssuranceDashboard';
+import { enableCompletedRunAssurance } from './features/continuous-assurance/assuranceWorkflow';
 import ScenarioCatalogDialog from './features/scenario-catalog/ScenarioCatalogDialog';
 import {addCatalogScenarios, OPEN_SCENARIO_CATALOG} from './features/scenario-catalog/scenarioCatalog';
 import {isScenarioCatalogShortcut} from './features/scenario-catalog/scenarioShortcut';
@@ -50,7 +51,9 @@ import AnalysisModeModal from './features/code-architecture-context/AnalysisMode
 import ArchitectureFollowOnOptions from './features/code-architecture-context/ArchitectureFollowOnOptions';
 import ArchitectureRunCheckpoints from './features/code-architecture-context/ArchitectureRunCheckpoints';
 import { hasArchitectureFollowOn, runArchitectureFollowOn } from './features/code-architecture-context/architectureFollowOn';
-import { ARCHITECTURE_STAGE, architectureFollowOnStages, FOLLOW_ON_STAGE } from './features/code-architecture-context/architectureFollowOnStages';
+import { FOLLOW_ON_STAGE } from './features/code-architecture-context/architectureFollowOnStages';
+import { architectureFollowOnIdentity, architectureFollowOnStatus, clearArchitectureFollowOnCheckpoint, readArchitectureFollowOnCheckpoint, saveArchitectureFollowOnCheckpoint, startArchitectureFollowOnCheckpoint } from './features/code-architecture-context/architectureFollowOnCheckpoint';
+import { settingsFromAuth, stableJson } from './features/code-architecture-context/codeAnalysisRun';
 import { assertArchitectureAppendDestination } from './features/code-architecture-context/appendCodeArchitecture';
 import { repositoryContextRequestIsCurrent, analysisConfigurationIsCurrent } from './features/code-architecture-context/repositoryContextRequest';
 import { getCbaMethodDraftHeaders } from "./components/haraFhaSharedWorkflow";
@@ -298,6 +301,7 @@ import {
   writeImportedArchitectureRunRecords,
   recoverArchitecturePublication,
   readArchitectureMetadata,
+  readLatestArchitectureCheckpoint,
   readPublishedArchitectureState,
   hasArchitectureConnectionWork,
 } from "./features/code-architecture-assurance/codeArchitectureStorage";
@@ -2033,6 +2037,14 @@ function getProjectOrganizationCalibration(projectId, sectionNames = null) {
     profileUpdatedAt: context ? profile.updatedAt : null,
     projectOverrideUpdatedAt: context ? projectProfile?.updatedAt || null : null,
   };
+}
+function architectureFollowOnSettings(organization) {
+  return stableJson({
+    ai: settingsFromAuth(buildAIAuthOpts()),
+    profile: organization?.profileIdentity,
+    profileUpdatedAt: organization?.profileUpdatedAt,
+    projectOverrideUpdatedAt: organization?.projectOverrideUpdatedAt,
+  });
 }
 async function saveProjectSafetyIssueReport(projectId, markdown) {
   if (!projectId) return false;
@@ -4095,7 +4107,10 @@ useEffect(() => {
 const [codeArchitectureFileSelectorOpen, setCodeArchitectureFileSelectorOpen] = useState(false);
 const [codeArchitectureFollowOnOptions, setCodeArchitectureFollowOnOptions] = useState({});
 const [codeArchitectureFollowOnStatus, setCodeArchitectureFollowOnStatus] = useState(null);
-const codeArchitectureFollowOnPlans = useRef(new Map());
+const codeArchitectureSavedFollowOnDialog = useRef(null);
+const [codeArchitectureSavedFollowOnOptions, setCodeArchitectureSavedFollowOnOptions] = useState({});
+const [codeArchitectureFollowOnRequest, setCodeArchitectureFollowOnRequest] = useState(null);
+const codeArchitectureFollowOnRequestRef = useRef(false);
 const codeArchitectureFileSelectorResolver = useRef(null);
 const [codeArchitectureAnalysisModeSelection, setCodeArchitectureAnalysisModeSelection] = useState(null);
 const codeArchitectureAnalysisModeResolver = useRef(null);
@@ -5568,6 +5583,8 @@ async function handleBaselineRepo({
   analysisMode,
   expectedBaseIdentity,
   followOn,
+  followOnResume,
+  useSavedArchitecture = false,
 } = {}) {
   if (codeArchitectureAnalysisInFlightRef.current) return;
   setSection("code-architecture");
@@ -5580,14 +5597,14 @@ async function handleBaselineRepo({
   const targetProject = codeArchitectureProjects.find((entry) => entry.id === targetProjectId) || activeCodeArchitectureProject;
   const sourceRepoConfig = repoConfig || activeCodeArchitectureRepo;
   const local = isLocalCodeSource(sourceRepoConfig);
-  if (local && !publicationCheckpointKey) {
+  if (local && !publicationCheckpointKey && !useSavedArchitecture) {
     try { await getLocalFolderSession(sourceRepoConfig); } catch (error) { openCodeArchitectureRepoConfig(targetProjectId, sourceRepoConfig.id); setCodeArchitectureRepoConfigMessage(error.message); return; }
   }
   const finalOwner = local ? "" : (owner || sourceRepoConfig?.owner || localStorage.getItem("repoOwner") || "").trim();
   const finalRepo = local ? "" : (repo || sourceRepoConfig?.repo || localStorage.getItem("repoName") || "").trim();
   const finalToken = local ? "" : (token || sourceRepoConfig?.token || localStorage.getItem("githubToken") || "").trim();
 
-  if (!publicationCheckpointKey && !local && (!finalOwner || !finalRepo)) {
+  if (!publicationCheckpointKey && !useSavedArchitecture && !local && (!finalOwner || !finalRepo)) {
     throw new Error("Missing owner/repo. Connect a GitHub repository in Code-Based Architecture first.");
   }
 
@@ -5606,18 +5623,33 @@ async function handleBaselineRepo({
   const storageKey = targetProject?.id && effectiveRepoConfig?.id
     ? codeArchitectureRowsKey(targetProject.id, effectiveRepoConfig.id)
     : `cba:${finalOwner}/${finalRepo}`;
+  const organization = followOn || followOnResume
+    ? getProjectOrganizationCalibration(targetProjectId) : undefined;
+  const runSettings = () => architectureFollowOnSettings(organization);
+  if (codeArchitectureAnalysisInFlightRef.current) return;
+  let followOnPlan = followOnResume;
   if (followOn) {
-    if (hasArchitectureFollowOn(followOn)) codeArchitectureFollowOnPlans.current.set(storageKey, followOn);
-    else codeArchitectureFollowOnPlans.current.delete(storageKey);
+    if (hasArchitectureFollowOn(followOn)) {
+      followOnPlan = startArchitectureFollowOnCheckpoint(storageKey, {
+        options: followOn, analysisMode, baseIdentity: architectureFollowOnIdentity(expectedBaseIdentity),
+        selectedExtensions: effectiveSelectedExtensions, settings: runSettings(),
+      });
+    } else clearArchitectureFollowOnCheckpoint(storageKey);
     setCodeArchitectureFollowOnStatus(previous => previous?.scope === storageKey ? null : previous);
   }
-  const followOnPlan = codeArchitectureFollowOnPlans.current.get(storageKey);
-  const stages = [ARCHITECTURE_STAGE, ...architectureFollowOnStages(followOnPlan)];
-  let completedStages = 0, safetySaved = false, engineeringProjectId = null;
-  const status = (state, message = '') => {
+  if (followOnResume && readArchitectureFollowOnCheckpoint(storageKey)?.id !== followOnResume.id) throw new Error('The saved end-to-end run changed. Reopen the project to continue.');
+  if (followOnPlan?.settings && followOnPlan.settings !== runSettings()) throw new Error('Restore the AI settings and organization profile used for this run before resuming.');
+  const stages = followOnPlan ? architectureFollowOnStatus(storageKey, followOnPlan).stages : [];
+  let completedStages = followOnPlan ? architectureFollowOnStatus(storageKey, followOnPlan).completedStages : 0;
+  const status = (state, message = '', progressLabel) => {
     if (followOnPlan) setCodeArchitectureFollowOnStatus({
-      scope: storageKey, stages, completedStages, state, message, safetySaved, engineeringProjectId,
+      ...architectureFollowOnStatus(storageKey, followOnPlan), stages, completedStages, state, message, progressLabel,
     });
+  };
+  const checkpointFollowOn = patch => {
+    const next = { ...followOnPlan, ...patch };
+    saveArchitectureFollowOnCheckpoint(storageKey, next);
+    followOnPlan = next;
   };
   const id = `cba-${targetProject?.id || finalOwner}/${effectiveRepoConfig?.id || finalRepo}`;
   const sourceRunId = `code-architecture-functional-${targetProject?.id || "default"}-${effectiveRepoConfig?.id || finalRepo}-${Date.now()}`;
@@ -5626,8 +5658,8 @@ async function handleBaselineRepo({
   setCbaLoadingProgress(null);
   setCbaLoadError("");
 
-  beginCbaLoad(); // Invalidate hydration started before this analysis.
-  codeArchitectureAnalysisScopeRef.current = storageKey;
+  if (!useSavedArchitecture) beginCbaLoad(); // Invalidate hydration started before architecture analysis.
+  codeArchitectureAnalysisScopeRef.current = useSavedArchitecture ? null : storageKey;
   const setAnalysisLoading = value => { if (codeArchitectureScopeRef.current === storageKey) setCbaLoading(value); };
   const analysisController = new AbortController();
   let finishUpdateSave;
@@ -5640,7 +5672,7 @@ async function handleBaselineRepo({
   setCodeArchitectureRunFailure(null);
   codeArchitectureAnalysisAbortRef.current = analysisController;
   status('running');
-  startActivity(id, {
+  if (!useSavedArchitecture) startActivity(id, {
     title: "Generating code-based architecture",
     project: { id: targetProjectId, name: codeArchitectureProjects.find(item => item.id === targetProjectId)?.name || "Code architecture", workspace: "code-architecture" },
     message: "Preparing repository analysis...",
@@ -5648,9 +5680,106 @@ async function handleBaselineRepo({
     total: 0,
   });
 
+  const runFollowOn = async (rows, publishedRepo) => {
+    codeArchitectureAnalysisScopeRef.current = null;
+    const activityId = `${id}-follow-on`;
+    let previousStage = '', lastProgress = 0;
+    startActivity(activityId, {
+      title: 'Architecture follow-on generation',
+      project: { id: targetProjectId, name: targetProject?.name || 'Code architecture', workspace: 'code-architecture' },
+      step: 0, total: 0, message: 'Preparing selected outputs…',
+    });
+    try {
+      const { signal } = analysisController;
+      const verifyArchitecture = async () => {
+        if (followOnPlan.settings && followOnPlan.settings !== runSettings()) throw new Error('Restore the AI settings used for this run before resuming.');
+        if (readArchitectureFollowOnCheckpoint(storageKey)?.id !== followOnPlan.id) throw new Error('This end-to-end run was replaced.');
+        await flushArchitectureWrites(storageKey);
+        const current = await readPublishedArchitectureState(storageKey, { summaryOnly: true, signal });
+        if (!current.hasAnalysis || architectureFollowOnIdentity(current.identity) !== followOnPlan.identity) throw new Error('The saved architecture changed. Start a new end-to-end run to use the current architecture.');
+      };
+      await verifyArchitecture();
+      completedStages = architectureFollowOnStatus(storageKey, followOnPlan).completedStages;
+      status('running', 'Preparing selected outputs…');
+      await runArchitectureFollowOn({
+        options: followOnPlan.options, completed: followOnPlan.completed, engineeringProjectId: `se-project:${followOnPlan.id}`,
+        hazardRunId: `cba-hazard-${followOnPlan.id}`,
+        project: targetProject, repo: publishedRepo, cbaRows: rows, signal, organization,
+        hazardRegistry: codeHazardRunsRef.current, verifyArchitecture,
+        onProgress: ({ stage, message, step, completed, total, indeterminate, statusLabel, progressLabel, engineeringProjectId }) => {
+          if (stage !== stages[completedStages]) return;
+          const now = performance.now();
+          const newProject = engineeringProjectId && engineeringProjectId !== followOnPlan.engineeringProjectId;
+          if (newProject) checkpointFollowOn({ engineeringProjectId });
+          if (!newProject && stage === previousStage && now - lastProgress < 150) return;
+          previousStage = stage;
+          lastProgress = now;
+          status('running', message, progressLabel);
+          updateActivity(activityId, { step: completed ?? step ?? 0, total: total || 0, indeterminate, statusLabel, message, progressLabel });
+        },
+        onStageComplete: (stage, result) => {
+          checkpointFollowOn({ completed: { ...followOnPlan.completed, [stage]: stage === FOLLOW_ON_STAGE.safety ? result.id : result } });
+          completedStages += 1;
+          status('running');
+        },
+        onSafetyState: (scope, record) => {
+          if (codeHazardScopeRef.current !== scope) return;
+          setIsRunningCodeArchitectureHazard(record.running);
+          setCodeArchitectureHazardProgress(record.progress);
+          codeArchitectureHazardAbortRef.current = record.running ? record.controller : null;
+          if (record.run) commitCodeArchitectureHazardRun(record.run);
+        },
+      });
+      const saved = followOnPlan.completed;
+      const countLabel = (stage, label) => Object.hasOwn(saved, stage)
+        && `${saved[stage]} ${label} requirement${saved[stage] === 1 ? '' : 's'}`;
+      const message = `Saved ${[
+        saved[FOLLOW_ON_STAGE.safety] && 'safety analysis',
+        countLabel(FOLLOW_ON_STAGE.software, 'software'),
+        countLabel(FOLLOW_ON_STAGE.system, 'system'),
+        saved[FOLLOW_ON_STAGE.engineeringArtifacts] && 'a Design Management project ready for review',
+      ].filter(Boolean).join(', ')}.`;
+      const monitoring = await enableCompletedRunAssurance({ project: targetProject, repo: publishedRepo, plan: followOnPlan, signal });
+      checkpointFollowOn({ finished: true });
+      const summary = monitoring ? message + ' Continuous Assurance monitoring and updates are on.' : message;
+      status('complete', summary);
+      finishActivity(activityId, 'success', summary);
+    } catch (error) {
+      const canceled = analysisController.signal.aborted || error.name === 'AbortError';
+      const message = canceled ? 'Follow-on generation stopped. Resume to continue from saved progress.' : error.message;
+      status(canceled ? 'canceled' : 'error', message);
+      finishActivity(activityId, canceled ? 'canceled' : 'error', message);
+    }
+  };
+
   let overallAnalysisProgress = 0;
   let published = false;
   try {
+    if (useSavedArchitecture) {
+      const { signal } = analysisController;
+      await flushArchitectureWrites(storageKey);
+      const saved = await readPublishedArchitectureState(storageKey, { summaryOnly: true, signal });
+      const identity = architectureFollowOnIdentity(saved.identity);
+      const runIdentity = followOnPlan.identity || (saved.metadata.followOnRunId === followOnPlan.id && saved.metadata.followOnArchitectureIdentity);
+      if (!saved.hasAnalysis || identity !== runIdentity) {
+        throw new Error('The saved architecture changed. Start a new end-to-end run to use the current architecture.');
+      }
+      if (!followOnPlan.identity) checkpointFollowOn({ identity });
+      const rows = await readCbaRowsFromIndexedDB(storageKey, { signal, immutableEvidence: true });
+      if (!rows?.length) throw new Error('The saved architecture has no relationships.');
+      published = true;
+      await runFollowOn(rows, {
+        ...effectiveRepoConfig,
+        ...codeSourceProvenance(saved.metadata),
+        branch: saved.metadata.branch || effectiveRepoConfig.branch,
+        commitSha: saved.metadata.commitSha || effectiveRepoConfig.commitSha,
+        repoId: saved.metadata.repoId || effectiveRepoConfig.repoId || normalizeRepoIdentity(effectiveRepoConfig),
+        repoName: saved.metadata.repoName || effectiveRepoConfig.repoName,
+        operationalContext: saved.metadata.operationalContext || effectiveRepoConfig.operationalContext,
+        contextSources: saved.metadata.contextSources || effectiveRepoConfig.contextSources,
+      });
+      return;
+    }
     setAnalysisLoading(true);
     await flushArchitectureWrites(storageKey);
     const result = publicationCheckpointKey
@@ -5664,6 +5793,7 @@ async function handleBaselineRepo({
       {
         signal: analysisController.signal,
         analysisMode, expectedBaseIdentity, resumeCheckpointKey, trackChangeHistory:true,
+        followOnRunId: followOnPlan?.id,
         repoConfig: { ...effectiveRepoConfig, owner: finalOwner, repo: finalRepo, token: finalToken },
         projectId: targetProject?.id || "",
         storageKey,
@@ -5746,6 +5876,14 @@ async function handleBaselineRepo({
           updatedAt: new Date().toISOString(),
         }));
       } catch {}
+      if (followOnPlan && rowsPersisted && rows?.length) {
+        const saved = await readPublishedArchitectureState(storageKey, { summaryOnly: true, signal: analysisController.signal });
+        const identity = architectureFollowOnIdentity(saved.identity);
+        if (saved.metadata.followOnRunId !== followOnPlan.id || saved.metadata.followOnArchitectureIdentity !== identity) {
+          throw new Error('The saved architecture changed. Start a new end-to-end run to use the current architecture.');
+        }
+        checkpointFollowOn({ identity });
+      }
       if (resultsReview.legacyReviewEnabled && Array.isArray(rows) && rows.length > 0) {
         try {
           const reviewRows = rows.map((row) => ({
@@ -5821,101 +5959,86 @@ async function handleBaselineRepo({
       setPendingCodeArchitectureDiagramTarget(null);
     }
     if (followOnPlan) {
-      // The architecture is already published. Repository navigation can
-      // load it normally while the selected follow-on work continues.
-      codeArchitectureAnalysisScopeRef.current = null;
-      const activityId = `${id}-follow-on`;
-      let previousStage = '', lastProgress = 0;
-      startActivity(activityId, {
-        title: 'Architecture follow-on generation',
-        project: { id: targetProjectId, name: targetProject?.name || 'Code architecture', workspace: 'code-architecture' },
-        step: 0, total: 0, message: 'Preparing selected outputs…',
-      });
-      try {
-        if (!generatedRowsPersisted || !rowCount || !publishedRepo) throw new Error('Save an architecture with source relationships before generating the selected outputs.');
-        completedStages = 1;
-        status('running', 'Preparing selected outputs…');
-        const { signal } = analysisController;
-        const { identity } = await readPublishedArchitectureState(storageKey, { summaryOnly: true, signal });
-        const results = await runArchitectureFollowOn({
-          options: followOnPlan, project: targetProject, repo: publishedRepo, cbaRows: resultRows, signal,
-          organization: getProjectOrganizationCalibration(targetProject.id),
-          hazardRegistry: codeHazardRunsRef.current,
-          verifyArchitecture: async () => {
-            await flushArchitectureWrites(storageKey);
-            const current = await readPublishedArchitectureState(storageKey, { summaryOnly: true, signal });
-            if (current.identity !== identity) throw new Error('The saved architecture changed during generation. Use the current architecture to finish derivation.');
-          },
-          confirmContinuation: ({ calls }) => codeArchitectureScopeRef.current === storageKey && window.confirm(
-            `STPA needs up to ${calls} additional model requests to recover incomplete output. Continue?`
-          ),
-          onProgress: ({ stage, message, step, completed, total, engineeringProjectId: savedProjectId }) => {
-            if (stage !== stages[completedStages]) return;
-            const now = performance.now();
-            const newProject = savedProjectId && savedProjectId !== engineeringProjectId;
-            if (savedProjectId) engineeringProjectId = savedProjectId;
-            if (!newProject && stage === previousStage && now - lastProgress < 150) return;
-            previousStage = stage;
-            lastProgress = now;
-            status('running', message);
-            updateActivity(activityId, { step: completed ?? step ?? 0, total: total || 0, message });
-          },
-          onStageComplete: stage => {
-            if (stage === FOLLOW_ON_STAGE.safety) safetySaved = true;
-            completedStages += 1;
-            status('running');
-          },
-          onSafetyState: (scope, record) => {
-            if (codeHazardScopeRef.current !== scope) return;
-            setIsRunningCodeArchitectureHazard(record.running);
-            setCodeArchitectureHazardProgress(record.progress);
-            codeArchitectureHazardAbortRef.current = record.running ? record.controller : null;
-            if (record.run) commitCodeArchitectureHazardRun(record.run);
-          },
-        });
-        const saved = [results.safety && 'safety analysis',
-          results.software && `${results.software} software requirement${results.software === 1 ? '' : 's'}`,
-          results.system && `${results.system} system requirement${results.system === 1 ? '' : 's'}`,
-          results.engineeringProjectId && 'a Design Management project ready for review'].filter(Boolean);
-        const message = `Saved ${saved.join(', ')}.`;
-        status('complete', message);
-        finishActivity(activityId, 'success', message);
-      } catch (error) {
-        const canceled = analysisController.signal.aborted || error.name === 'AbortError';
-        const message = canceled ? 'Follow-on generation stopped. Completed results are available.' : error.message;
-        status(canceled ? 'canceled' : 'error', message);
-        finishActivity(activityId, canceled ? 'canceled' : 'error', message);
-      } finally {
-        codeArchitectureFollowOnPlans.current.delete(storageKey);
-      }
+      if (!generatedRowsPersisted || !rowCount || !publishedRepo) throw new Error('Save an architecture with source relationships before generating the selected outputs.');
+      await runFollowOn(resultRows, publishedRepo);
     }
   } catch (e) {
     if (analysisController.signal.aborted) {
-      const message = 'Architecture analysis stopped. Saved progress is available for retry.';
+      const message = useSavedArchitecture ? 'End-to-end progress saved.' : 'Architecture analysis stopped. Saved progress is available for retry.';
       status('canceled', message);
-      finishActivity(id, "canceled", message);
+      if (!useSavedArchitecture) finishActivity(id, "canceled", message);
       return;
     }
-    status('error');
-    finishActivity(id, "error", String(e?.message || e));
-    setCodeArchitectureRunFailure({ scope:storageKey, message:String(e?.message || e) });
+    status('error', String(e?.message || e));
+    if (!useSavedArchitecture) {
+      finishActivity(id, "error", String(e?.message || e));
+      setCodeArchitectureRunFailure({ scope:storageKey, message:String(e?.message || e) });
+    }
     throw e;
   } finally {
     if (codeArchitectureAnalysisAbortRef.current === analysisController) codeArchitectureAnalysisAbortRef.current = null;
     codeArchitectureAnalysisInFlightRef.current = false;
     codeArchitectureAnalysisScopeRef.current = null;
     setAnalysisLoading(false);
-    if (!published && codeArchitectureScopeRef.current === storageKey) requestCbaReload(storageKey);
+    if (!useSavedArchitecture && !published && codeArchitectureScopeRef.current === storageKey) requestCbaReload(storageKey);
     unregisterUpdateSave();
     finishUpdateSave();
   }
 }
 
+async function continueArchitectureFollowOn(newOptions) {
+  const project = activeCodeArchitectureProject;
+  const repoConfig = activeCodeArchitectureRepo;
+  const scope = activeCodeArchitectureRowsKey;
+  if (!project || !repoConfig || !scope || codeArchitectureFollowOnRequestRef.current || codeArchitectureAnalysisInFlightRef.current) return;
+  codeArchitectureFollowOnRequestRef.current = true;
+  setCodeArchitectureFollowOnRequest({ scope });
+  let plan = readArchitectureFollowOnCheckpoint(scope);
+  try {
+    await flushArchitectureWrites(scope);
+    const saved = await readPublishedArchitectureState(scope, { summaryOnly: true });
+    const identity = architectureFollowOnIdentity(saved.identity);
+    if (newOptions) {
+      if (plan || !saved.hasAnalysis || codeArchitectureScopeRef.current !== scope) return;
+      const operationalContexts = newOptions.safety ? await awaitCodeArchitectureScenarios(project, repoConfig) : undefined;
+      if (newOptions.safety && !operationalContexts?.length) return;
+      if (codeArchitectureScopeRef.current !== scope || codeArchitectureAnalysisInFlightRef.current || readArchitectureFollowOnCheckpoint(scope)) return;
+      plan = startArchitectureFollowOnCheckpoint(scope, {
+        options: { ...newOptions, operationalContexts }, identity,
+        settings: architectureFollowOnSettings(getProjectOrganizationCalibration(project.id)),
+      });
+    }
+    if (!plan || codeArchitectureScopeRef.current !== scope) return;
+    const useSavedArchitecture = Boolean(plan.identity || (saved.hasAnalysis && saved.metadata.followOnRunId === plan.id));
+    if (!useSavedArchitecture && plan.baseIdentity && identity !== plan.baseIdentity) {
+      throw new Error('The saved architecture changed. Start a new end-to-end run to use the current architecture.');
+    }
+    const checkpoint = useSavedArchitecture ? null : await readLatestArchitectureCheckpoint(scope, { followOnRunId: plan.id });
+    if (codeArchitectureScopeRef.current !== scope) return;
+    await handleBaselineRepo({
+      projectId: project.id, repoConfig, followOnResume: plan, useSavedArchitecture,
+      selectedExtensions: plan.selectedExtensions, analysisMode: plan.analysisMode, expectedBaseIdentity: plan.baseIdentity ? saved.identity : undefined,
+      publicationCheckpointKey: checkpoint?.publicationReady ? checkpoint.key : undefined,
+      resumeCheckpointKey: checkpoint && !checkpoint.publicationReady ? checkpoint.key : undefined,
+    });
+  } catch (error) {
+    const message = error?.message || String(error);
+    if (plan) setCodeArchitectureFollowOnStatus({ ...architectureFollowOnStatus(scope, readArchitectureFollowOnCheckpoint(scope) || plan), state: 'error', message });
+    else setCbaLoadError(message);
+  } finally {
+    codeArchitectureFollowOnRequestRef.current = false;
+    setCodeArchitectureFollowOnRequest(null);
+  }
+}
 
 const [cbaLoading, setCbaLoading] = useState(false);
 const [cbaLoadingLabel, setCbaLoadingLabel] = useState("Loading saved analysis...");
 const [cbaLoadingProgress, setCbaLoadingProgress] = useState(null);
-const activeArchitectureRun = codeArchitectureFollowOnStatus?.scope === activeCodeArchitectureRowsKey ? codeArchitectureFollowOnStatus : null;
+const savedArchitectureFollowOn = readArchitectureFollowOnCheckpoint(activeCodeArchitectureRowsKey);
+const scopedFollowOnStatus = codeArchitectureFollowOnStatus?.scope === activeCodeArchitectureRowsKey ? codeArchitectureFollowOnStatus : null;
+const activeArchitectureRun = savedArchitectureFollowOn && savedArchitectureFollowOn.id !== scopedFollowOnStatus?.runId
+  ? architectureFollowOnStatus(activeCodeArchitectureRowsKey, savedArchitectureFollowOn) : scopedFollowOnStatus;
+const canResumeArchitectureRun = savedArchitectureFollowOn && ['canceled', 'error'].includes(activeArchitectureRun?.state);
 const architectureStageRunning = activeArchitectureRun?.state === 'running' && activeArchitectureRun.completedStages === 0;
 const architectureRunMessage = architectureStageRunning
   ? cbaLoadingLabel + (cbaLoadingProgress === null ? '' : ` ${cbaLoadingProgress}%`)
@@ -17936,6 +18059,18 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
     </>}
     <AssuranceDashboard
       visible={section === 'continuous-assurance'}
+      assuranceRuntime={{
+        sourceBusy: () => codeArchitectureAnalysisInFlightRef.current,
+        organization: getProjectOrganizationCalibration,
+        hazardRegistry: codeHazardRunsRef.current,
+        onSafetyState: (scope, record) => {
+          if (codeHazardScopeRef.current !== scope) return;
+          setIsRunningCodeArchitectureHazard(record.running);
+          setCodeArchitectureHazardProgress(record.progress);
+          codeArchitectureHazardAbortRef.current = record.running ? record.controller : null;
+          if (record.run) commitCodeArchitectureHazardRun(record.run);
+        },
+      }}
       onSelectSource={setContinuousAssuranceTarget} initialBranch={continuousAssuranceTarget?.branch}
       projects={codeArchitectureProjects} initialProjectId={continuousAssuranceTarget?.projectId} initialRepoId={continuousAssuranceTarget?.repoId} onOpenProject={({projectId,repoId,view,item}) => {
       if(view==='design'){
@@ -17954,6 +18089,8 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
       }
       setCodeArchitectureFunctionalViewMode(view);
     }} onSourceUpdated={({projectId,repo,revision}) => {
+      const scope = codeArchitectureRowsKey(projectId, repo.id);
+      if (codeArchitectureScopeRef.current === scope) requestCbaReload(scope);
       updateCodeArchitectureProject(projectId,project => ({repos:project.repos.map(source =>
         matchesAssuranceSource(source,repo) ?
           {...source,commitSha:revision.commitSha,
@@ -18348,6 +18485,18 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
                           <Sparkles size={15} />
                           Analyze
                         </button>
+                        {!savedArchitectureFollowOn && !cbaLoading &&
+                          (cbaTableData.length > 0 || activeCodeArchitectureUnavailableRowCount > 0) && (
+                          <button type="button" disabled={Boolean(codeArchitectureFollowOnRequest) || codeArchitectureAnalysisInFlightRef.current}
+                            className="inline-flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+                            onClick={() => {
+                              setCodeArchitectureSavedFollowOnOptions({});
+                              codeArchitectureSavedFollowOnDialog.current?.showModal();
+                            }}>
+                            <Sparkles size={15} />
+                            Run follow-ons from saved architecture
+                          </button>
+                        )}
                       </>
                     )}
                   </>
@@ -18381,21 +18530,33 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
         {activeCodeArchitectureRepo && <ArchitectureRunRecovery
           key={activeCodeArchitectureRowsKey}
           scope={activeCodeArchitectureRowsKey}
-          loading={cbaLoading}
+          loading={cbaLoading || activeArchitectureRun?.state === 'running'}
           failure={codeArchitectureRunFailure?.scope === activeCodeArchitectureRowsKey ? codeArchitectureRunFailure.message : ''}
           hasPublishedRows={cbaTableData.length > 0 || (isolateHazardArchitecture && activeCodeArchitectureUnavailableRowCount > 0)}
-          onResume={(checkpoint) => handleBaselineRepo({ projectId: activeCodeArchitectureProject.id, repoConfig: activeCodeArchitectureRepo, publicationCheckpointKey: checkpoint.publicationReady ? checkpoint.key : undefined, resumeCheckpointKey: checkpoint.publicationReady ? undefined : checkpoint.key })}
+          onResume={(checkpoint) => savedArchitectureFollowOn?.id === checkpoint.followOnRunId && savedArchitectureFollowOn
+            ? continueArchitectureFollowOn()
+            : handleBaselineRepo({ projectId: activeCodeArchitectureProject.id, repoConfig: activeCodeArchitectureRepo, publicationCheckpointKey: checkpoint.publicationReady ? checkpoint.key : undefined, resumeCheckpointKey: checkpoint.publicationReady ? undefined : checkpoint.key })}
         />}
 
         {cbaLoadError && <div role="alert" className="rounded border border-red-200 bg-red-50 p-4 text-sm text-red-700">Unable to load or save this project: {cbaLoadError}</div>}
         {activeArchitectureRun && (
           <div className="shrink-0 rounded border border-slate-200 bg-slate-50 px-3 py-2">
             <ArchitectureRunCheckpoints {...activeArchitectureRun} />
-            {(architectureRunMessage || activeArchitectureRun.state === 'running' || activeArchitectureRun.safetySaved || activeArchitectureRun.engineeringProjectId) && (
+            {(architectureRunMessage || activeArchitectureRun.state === 'running' || canResumeArchitectureRun || activeArchitectureRun.safetySaved || activeArchitectureRun.engineeringProjectId) && (
               <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-                {architectureRunMessage && <span role={activeArchitectureRun.state === 'error' ? 'alert' : 'status'}>{architectureRunMessage}</span>}
+                {architectureRunMessage && <span role={activeArchitectureRun.state === 'error' ? 'alert' : 'status'}>
+                  {architectureRunMessage}
+                  {activeArchitectureRun.progressLabel && <span className="block text-xs text-slate-600">{activeArchitectureRun.progressLabel}</span>}
+                </span>}
                 {activeArchitectureRun.state === 'running' && <button type="button" className="ml-auto shrink-0 font-semibold text-red-700"
                   onClick={() => codeArchitectureAnalysisAbortRef.current?.abort()}>{architectureStageRunning ? 'Stop analysis' : 'Stop follow-on generation'}</button>}
+                {canResumeArchitectureRun && (
+                  <button type="button" className="font-semibold text-blue-700 disabled:opacity-50"
+                    disabled={Boolean(codeArchitectureFollowOnRequest) || codeArchitectureAnalysisInFlightRef.current}
+                    onClick={() => continueArchitectureFollowOn()}>
+                    {codeArchitectureFollowOnRequest?.scope === activeCodeArchitectureRowsKey ? 'Loading saved progress…' : 'Resume end-to-end run'}
+                  </button>
+                )}
                 {activeArchitectureRun.safetySaved && <button type="button" className="font-semibold text-blue-700" onClick={() => {
                   projectHazardScope.selectForProject(activeCodeArchitectureProjectId, 'legacy');
                   setCodeArchitectureHazardMethod(SCENARIO_STPA);
@@ -22878,6 +23039,21 @@ const updateRiskInProject = async (projectId, predicate) => {
             codeArchitectureAnalysisModeResolver.current = null;
           }}
         />
+
+        <dialog ref={codeArchitectureSavedFollowOnDialog} aria-labelledby="saved-architecture-follow-on-title"
+          className="m-auto w-full max-w-lg rounded-xl border p-6 shadow-xl backdrop:bg-black/40">
+          <h2 id="saved-architecture-follow-on-title" className="mb-3 text-lg font-semibold">Run follow-ons from saved architecture</h2>
+          <ArchitectureFollowOnOptions value={codeArchitectureSavedFollowOnOptions} onChange={setCodeArchitectureSavedFollowOnOptions} fromSavedArchitecture />
+          <div className="mt-4 flex justify-end gap-2">
+            <button type="button" className="rounded border px-3 py-2 text-sm" onClick={() => codeArchitectureSavedFollowOnDialog.current?.close()}>Cancel</button>
+            <button type="button" disabled={!hasArchitectureFollowOn(codeArchitectureSavedFollowOnOptions)}
+              className="rounded bg-blue-600 px-3 py-2 text-sm text-white disabled:opacity-50"
+              onClick={() => {
+                codeArchitectureSavedFollowOnDialog.current?.close();
+                continueArchitectureFollowOn(codeArchitectureSavedFollowOnOptions);
+              }}>Start selected stages</button>
+          </div>
+        </dialog>
 
         <FileTypeSelectorModal
           open={codeArchitectureFileSelectorOpen}

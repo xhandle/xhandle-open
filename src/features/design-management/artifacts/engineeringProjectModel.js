@@ -35,7 +35,7 @@ const documentOrder = (templateId, mode) => {
   const ordered = mode === 'code-first' ? rank.map(id => id === 'system-spec' ? 'software-spec' : id === 'software-spec' ? 'system-spec' : id) : rank;
   return ordered.includes(templateId) ? ordered.indexOf(templateId) : ordered.length;
 };
-export function planEngineeringProject(input) {
+export function planEngineeringProject(input, { id = `se-project:${newId()}` } = {}) {
   if (input.artifacts?.some(item => item.templateId === 'traceability-matrix')) throw new Error('Create a traceability matrix from the project after its source documents exist.');
   if (!input.name?.trim() || input.name.length > 200) throw new Error('Enter a project name (up to 200 characters).');
   if (!Array.isArray(input.owners) || !input.owners.length || input.owners.length > 20) throw new Error('Select 1–20 owning projects.');
@@ -46,7 +46,6 @@ export function planEngineeringProject(input) {
   if (!Array.isArray(input.artifacts) || (!input.artifacts.length && !input.architectureSources?.some(source => source.workspaceType === 'code-architecture' && source.csciKeys?.length)) || (!codeImport && input.artifacts.length > 24)) throw new Error('Select 1–24 artifacts.');
   for (const notes of Object.values(input.projectNotes || {})) if (typeof notes !== 'string' || notes.length > 20000) throw new Error('Limit each project’s source notes to 20,000 characters.');
   requireCsciSelections(input.architectureSources || []);
-  const id = `se-project:${newId()}`;
   let selectedArtifacts = input.artifacts.some(item => item.templateId === 'safety-requirements') && !input.artifacts.some(item => item.templateId === 'hazard-tracking-list')
     ? [{ templateId: 'hazard-tracking-list' }, ...input.artifacts] : input.artifacts;
   const csciArtifacts = codeImport ? [] : csciSoftwareArtifacts(input.architectureSources,input.system);

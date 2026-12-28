@@ -2,6 +2,7 @@ import { sha256 } from 'hash.js';
 import { cellText } from './artifactUtils';
 import { planObligationEvidence } from './obligationEvidencePlan';
 import { semanticEvidenceTerms } from '../code-architecture-context/semanticEvidenceTerms';
+import { stableJson } from '../code-architecture-context/codeAnalysisRun';
 
 const excerpt = (value, limit) => cellText(value).slice(0, limit);
 const names = (id, side) => `${id}:${side}`;
@@ -87,7 +88,57 @@ export function softwareRequirementCatalog(entries) {
     }) };
   }
 
-  return { targets, functions, payload, aliases: plan.aliases };
+  function footprint() {
+    const result = new Map();
+    for (const entry of plan.entries) {
+      const { id } = entry.input;
+      const { from, to, action, details, kind, evidenceNote, savedSafetyConstraints } = exchanges.get(id);
+      const endpoints = [from, to].map(key => {
+        const { sourceId, name, description, subsystem, csci, csc, owner } = functions.get(key);
+        return { sourceId, name, description, subsystem, csci, csc, owner };
+      });
+      const sources = plan.aliases.get(id).map(alias => alias.input.sourceId).sort();
+      const owners = endpoints.map(endpoint => endpoint.sourceId);
+      result.set(stableJson(sources), { evidence: stableJson([action, details, kind, evidenceNote, savedSafetyConstraints, endpoints]), sources, owners });
+    }
+    return result;
+  }
+  const ownersForTarget = id => functions.has(id) ? [functions.get(id).sourceId] :
+    [exchanges.get(id).from, exchanges.get(id).to].map(key => functions.get(key).sourceId);
+  return { targets, functions, payload, aliases: plan.aliases, footprint, ownersForTarget };
+}
+
+export function planSoftwareCatalogUpdate(current, previous, savedRows) {
+  const before = previous.footprint(), after = current.footprint();
+  const changedSources = new Set(), affectedOwners = new Set();
+  const mark = entry => {
+    if (!entry) return;
+    entry.sources.forEach(source => changedSources.add(source));
+    entry.owners.forEach(source => affectedOwners.add(source));
+  };
+  for (const [id, entry] of before) {
+    const next = after.get(id);
+    if (entry.evidence !== next?.evidence) {
+      mark(entry);
+      mark(next);
+    }
+  }
+  for (const [id, entry] of after) if (!before.has(id)) mark(entry);
+  const functional = savedRows.filter(row => row.source !== 'hazard-derived' && row.engineeringObligation);
+  if (!functional.length || functional.some(row => !row.allocatedFunctionId)) return null;
+  for (const row of functional) {
+    if (row.obligationEvidence?.some(link => link.type === 'architecture' && changedSources.has(link.sourceId))) {
+      affectedOwners.add(row.allocatedFunctionId);
+    }
+  }
+  const directOwners = new Set(affectedOwners);
+  for (const { owners } of after.values()) {
+    if (owners.some(id => directOwners.has(id))) owners.forEach(id => affectedOwners.add(id));
+  }
+  return {
+    targets: current.targets.filter(target => current.ownersForTarget(target.id).some(id => affectedOwners.has(id))),
+    retained: functional.filter(row => !affectedOwners.has(row.allocatedFunctionId)),
+  };
 }
 
 export function softwareCatalogResponseIssue(payload, drafts) {

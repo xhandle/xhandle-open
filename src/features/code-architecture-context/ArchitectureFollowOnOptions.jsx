@@ -1,10 +1,10 @@
 import React from 'react';
 
-export default function ArchitectureFollowOnOptions({ value, onChange }) {
+export default function ArchitectureFollowOnOptions({ value, onChange, fromSavedArchitecture = false }) {
   const toggle = key => event => onChange({ ...value, [key]: event.target.checked });
   const system = Boolean(value.system || value.engineeringArtifacts);
   return <fieldset className="rounded-lg border px-3 py-2 text-sm">
-    <legend className="px-1 font-semibold">Generate after architecture analysis</legend>
+    <legend className="px-1 font-semibold">{fromSavedArchitecture ? 'Stages to run' : 'Generate after architecture analysis'}</legend>
     <div className="flex flex-wrap gap-x-5 gap-y-2">
       <label className="flex items-center gap-2"><input type="checkbox" checked={Boolean(value.safety)} onChange={toggle('safety')} />Hazard Analysis</label>
       <label className="flex items-center gap-2"><input type="checkbox" checked={Boolean(value.software || system)} disabled={system} onChange={toggle('software')} />Software Requirements</label>

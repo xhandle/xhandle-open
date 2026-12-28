@@ -3,7 +3,7 @@ import { serialize, deserialize } from 'v8';
 import { webcrypto } from 'crypto';
 import { TextEncoder } from 'util';
 import { openCbaIndexedDB, readFirstCbaRowsFromIndexedDB, readCbaRowsFromIndexedDB, writeCbaRowsToIndexedDB,
-  prepareArchitecturePublication, recoverArchitecturePublication, readArchitectureCheckpoint, recordArchitectureInterruption, readLatestArchitectureCheckpoint } from './codeArchitectureStorage';
+  prepareArchitecturePublication, recoverArchitecturePublication, readArchitectureCheckpoint, recordArchitectureInterruption, readLatestArchitectureCheckpoint, readPublishedArchitectureState } from './codeArchitectureStorage';
 import { putRawRecord } from '../code-architecture-storage/chunkedRecord';
 const fs=require('fs'), parser=require('@babel/parser'), traverse=require('@babel/traverse').default;
 const source=fs.readFileSync('src/App.js','utf8');
@@ -92,6 +92,23 @@ test('scoped automatic checkpoints do not appear as recovery work for the parent
  await raw(key,{scope:scoped,phase:'extraction',completedPaths:[],failedFiles:[{path:'logic.cpp',message:'Incomplete response'}],rows:[],totalFiles:1,updatedAt:'2026-11-20T12:00:00Z'});
  expect(await readLatestArchitectureCheckpoint(B)).toBeNull();
  expect(await readLatestArchitectureCheckpoint(scoped)).toMatchObject({key,total:1});
+});
+
+test('end-to-end recovery selects its own architecture checkpoint and retains the run ID after publication', async () => {
+ const key = `functional-decomposition-checkpoint:${B}:end-to-end`;
+ const newer = `functional-decomposition-checkpoint:${B}:other`;
+ const partial = { scope:B, phase:'extraction', completedPaths:['fixture.py'], totalFiles:2, rows:rowsB };
+ await raw(key, {...partial, followOnRunId:'workflow-1', updatedAt:'2026-11-20T12:00:00Z'});
+ await raw(newer, {...partial, updatedAt:'2026-11-20T12:01:00Z'});
+ expect(await readLatestArchitectureCheckpoint(B)).toMatchObject({key:newer});
+ expect(await readLatestArchitectureCheckpoint(B, {followOnRunId:'workflow-1'})).toMatchObject({key, publicationReady:false});
+ await raw(B, []);
+ await prepareArchitecturePublication(B, rowsB, {scope:B, fingerprint:'b'.repeat(64)}, {followOnRunId:'workflow-1'}, key, []);
+ expect(await readLatestArchitectureCheckpoint(B, {followOnRunId:'workflow-1'})).toMatchObject({key, publicationReady:true});
+ await recoverArchitecturePublication(B, key, undefined, {summaryOnly:true});
+ expect(await readPublishedArchitectureState(B, {summaryOnly:true})).toMatchObject({
+  hasAnalysis:true, metadata:{followOnRunId:'workflow-1'},
+ });
 });
 
 test('a full analysis after continuous updates creates a current source version and preserves the previous architecture',async()=>{

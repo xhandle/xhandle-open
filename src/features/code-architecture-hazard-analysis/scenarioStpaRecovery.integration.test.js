@@ -329,6 +329,11 @@ test('large multi-context scope is partitioned without omissions, saved and expo
   expect(calls.length).toBeGreaterThan(4);
   expect(confirmScenarioRequests).toHaveBeenCalledWith({scenarios:4,relationships:2000,remaining:calls.length,total:calls.length});
   expect(progress.some(p=>p.progressLabel?.includes('Part 2 of'))).toBe(true);
+  expect(progress).toEqual(expect.arrayContaining([
+    expect.objectContaining({completedParts:0,plannedParts:0}),
+    expect.objectContaining({completedParts:1,plannedParts:calls.length}),
+    expect.objectContaining({completedParts:calls.length,plannedParts:calls.length,step:100,total:100}),
+  ]));
   const allIds=Array.from({length:2000},(_,i)=>i+2);
   const seen=new Map(input.operationalContexts.map(c=>[c.id,[]]));
   calls.forEach(([prompt,,,,options])=>{

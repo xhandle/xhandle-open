@@ -7,7 +7,7 @@ import { runScenarioPool } from '../code-architecture-hazard-analysis/scenarioSt
 import { hasCompleteRequirementCoverage } from '../code-architecture-transfer/requirementCoverage';
 import { draftEvidenceObligations, softwareObligationInputs, includeSafetyContext, downstreamObligationInputs, obligationMetadata, supportingHazardEvidence, uniqueObligationEvidence } from './evidenceObligationDraft';
 import {
-  softwareRequirementCatalog, softwareCatalogResponseIssue, softwareCatalogCoverage, reconcileSoftwareCatalogDrafts,
+  softwareRequirementCatalog, softwareCatalogResponseIssue, softwareCatalogCoverage, reconcileSoftwareCatalogDrafts, planSoftwareCatalogUpdate,
   softwareDraftMergeProposals, applySoftwareDraftMerges,
 } from './softwareRequirementCatalog';
 import { requirementCsciKeys } from './requirementCsciMapping';
@@ -3104,8 +3104,8 @@ async function reviewSoftwareCatalogDuplicates(drafts, onProgress) {
   return applySoftwareDraftMerges(drafts, proposals, decisions.flat());
 }
 
-async function deriveSoftwareCatalogRequirements(entries, { projectName, repoName, onProgress }) {
-  const catalog = softwareRequirementCatalog(entries);
+async function deriveSoftwareCatalogRequirements(catalog, targets, { projectName, repoName, onProgress }) {
+  if (!targets.length) return [];
   const drafted = await requestAssuranceBatches({
     basePayload: {
       task: 'derive_software_requirements_from_catalog_v1', artifact: 'software requirements', projectName, repoName,
@@ -3127,7 +3127,7 @@ async function deriveSoftwareCatalogRequirements(entries, { projectName, repoNam
         rationale: 'short shared-contract rationale if the owner is outside an exchange; otherwise empty',
       }] },
     },
-    rows: catalog.targets, compactRow: target => target, keepTogether: target => target.group, catalog, responseKey: 'obligations',
+    rows: targets, compactRow: target => target, keepTogether: target => target.group, catalog, responseKey: 'obligations',
     systemPrompt: 'You are a software systems engineer deriving requirements from an existing functional architecture.',
     errorLabel: 'Drafting software requirements from the architecture catalog', onProgress,
     consolidation: true, timeoutMs: 300000, evidenceBudget: true,
@@ -3153,7 +3153,7 @@ async function deriveSoftwareCatalogRequirements(entries, { projectName, repoNam
 }
 
 async function deriveSoftwareObligationDraft({
-  cbaRows = [], hazardAnalysis = null, projectName = '', repoName = '', onProgress = null, architectureEvidence,
+  cbaRows = [], hazardAnalysis = null, projectName = '', repoName = '', onProgress = null, architectureEvidence, previous,
 } = {}) {
   assertHazardRequirementsReady(hazardAnalysis);
   cbaRows = softwareRequirementSource(cbaRows).rows;
@@ -3179,8 +3179,19 @@ async function deriveSoftwareObligationDraft({
       imported.push(transferSoftwareSafetyRequirement(entry));
     }
   }
-  const drafted = await deriveSoftwareCatalogRequirements(architecture.entries, { projectName, repoName, onProgress: progress });
+  const catalog = softwareRequirementCatalog(architecture.entries);
+  let update;
+  if (previous?.cbaRows?.length && (!previous.requiresHazards || previous.hazardAnalysis)) {
+    const earlier = softwareObligationInputs(softwareRequirementSource(previous.cbaRows).rows);
+    for await (const batch of streamHazardSoftwareRequirements(previous.hazardAnalysis, { signal: onProgress?.signal, includeStpaObligations: true })) {
+      for (const row of batch.rows) includeSafetyContext(earlier.safetyEvidence(row));
+    }
+    update = planSoftwareCatalogUpdate(catalog, softwareRequirementCatalog(earlier.entries), previous.softwareRows);
+    if (update) progress({ message: `Reviewing ${update.targets.length} changed architecture targets and retaining ${update.retained.length} software requirements…` });
+  }
+  const drafted = await deriveSoftwareCatalogRequirements(catalog, update?.targets || catalog.targets, { projectName, repoName, onProgress: progress });
   const rows = [...numberEvidenceObligations(drafted, ARTIFACT_KINDS.SOFTWARE), ...imported];
+  if (update) rows.assuranceRetained = update.retained;
   rows.derivationReport = {
     ...evidence, evidenceBased: true,
     functionalRows: drafted.length,

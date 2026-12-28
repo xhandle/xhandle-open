@@ -23,6 +23,11 @@ import SourceVersionHistory from './SourceVersionHistory';
 import AssuranceSummary from './AssuranceSummaryPanel';
 import AssuranceDocumentHistory from './AssuranceDocumentHistory';
 import {assessRepository} from './repositoryAssessment';
+import {registerDesktopUpdateSave} from '../../lib/desktopUpdateSave';
+import ArchitectureRunCheckpoints from '../code-architecture-context/ArchitectureRunCheckpoints';
+import {
+  ASSURANCE_PREFERENCES_CHANGED, assurancePreferenceKey, assuranceSourceId, assuranceWorkflowStages, updateAssuranceDownstream, workflowForSource,
+} from './assuranceWorkflow';
 
 const database = () => openDB('xhandle-assurance-observations', 1, {
   upgrade(db) {
@@ -62,9 +67,10 @@ function ObservationHistory({source,reports}) {
   </section>;
 }
 
-function SourceMonitor({visible,project, repo, sourcePicker, onSourceUpdated, onOpenProject}) {
+function SourceMonitor({visible,project, repo, sourcePicker, onSourceUpdated, onOpenProject, assuranceRuntime}) {
   const {startActivity,updateActivity,finishActivity}=useActivityCenter();
-  const source = JSON.stringify([project.id, repo.id, repo.branch]);
+  const source = assuranceSourceId(project, repo);
+  const enrolled = Boolean(workflowForSource(project, repo));
   const storageScope=codeArchitectureRowsKey(project.id,repo.id);
   const [checkpoint,setCheckpoint]=useState(null);
   useEffect(()=>{
@@ -84,14 +90,32 @@ function SourceMonitor({visible,project, repo, sourcePicker, onSourceUpdated, on
   const [tab,setTab] = useState('Overview');
   const [repositoryMode,setRepositoryMode]=useState(false);
   const [sha,setSha] = useState(repo.commitSha || '');
-  const preferenceKey='xhandle:continuous-assurance:schedule:'+source;
+  const preferenceKey=assurancePreferenceKey(source);
   const [schedule,setSchedule]=useState(()=>{try{return JSON.parse(localStorage.getItem(preferenceKey)) || {enabled:false,frequency:'nightly'};}catch{return {enabled:false,frequency:'nightly'};}});
   const [nextCheck, setNextCheck] = useState(null);
   const updateModeKey = preferenceKey + ':architecture-updates';
   const [updateMode,setUpdateMode] = useState(() => {
     try {return localStorage.getItem(updateModeKey) === 'automatic' ? 'automatic' : 'manual';} catch {return 'manual';}
   });
-  const [automaticState,setAutomaticState] = useState(null);
+  useEffect(() => {
+    const refresh = () => {
+      try {
+        setSchedule(JSON.parse(localStorage.getItem(preferenceKey)) || { enabled:false, frequency:'nightly' });
+        setUpdateMode(localStorage.getItem(updateModeKey) === 'automatic' ? 'automatic' : 'manual');
+      } catch (error) { setError(error.message); }
+    };
+    window.addEventListener(ASSURANCE_PREFERENCES_CHANGED, refresh);
+    window.addEventListener('storage', refresh);
+    return () => {
+      window.removeEventListener(ASSURANCE_PREFERENCES_CHANGED, refresh);
+      window.removeEventListener('storage', refresh);
+    };
+  }, [preferenceKey, updateModeKey]);
+  const [automaticState,setAutomaticState] = useState(() => {
+    const workflow = workflowForSource(project,repo);
+    return workflow?.pending ? { status:'stopped', phase:'Continuous Assurance progress saved',
+      stages:assuranceWorkflowStages(workflow.options), completedStages:1 + Object.keys(workflow.pending.completed).length } : null;
+  });
   const [reviewProgress,setReviewProgress]=useState([]);
   const [chunkProgress,setChunkProgress]=useState(null);
   function configureUpdates(mode) {
@@ -103,6 +127,8 @@ function SourceMonitor({visible,project, repo, sourcePicker, onSourceUpdated, on
   const [rows,setRows] = useState([]);
   const [page,setPage] = useState(0);
   const [busy,setBusy] = useState(true);
+  const busyRef=useRef(busy);
+  busyRef.current=busy;
   const [error,setError] = useState('');
   const controller = useRef(null);
   const [generation,setGeneration]=useState(0);
@@ -153,7 +179,14 @@ function SourceMonitor({visible,project, repo, sourcePicker, onSourceUpdated, on
       } finally {db.close();}
   }
   async function check(baseline=sha.trim(),version=generation,applyAutomatic=updateMode==='automatic') {
-    if(controller.current)return;
+    if (controller.current || (applyAutomatic && assuranceRuntime?.sourceBusy?.())) return;
+    const run = () => runCheck(baseline,version,applyAutomatic);
+    if (typeof navigator !== 'undefined' && navigator.locks?.request) {
+      return navigator.locks.request('xhandle:assurance-monitor:' + storageScope, { ifAvailable:true }, lock => lock && run());
+    }
+    return run();
+  }
+  async function runCheck(baseline,version,applyAutomatic) {
     const abort=new AbortController();
     const activityId='continuous-assurance:'+crypto.randomUUID();
     const sourceLabel=repo.owner+'/'+repo.repo+' · '+repo.branch;
@@ -163,11 +196,30 @@ function SourceMonitor({visible,project, repo, sourcePicker, onSourceUpdated, on
       message:sourceLabel+' · Checking repository changes',
     });
     let failure,progressState={};
+    let unregisterUpdateSave, settle;
+    const drained = new Promise(resolve => { settle = resolve; });
     controller.current=abort;
-    let report, completedRevision, savedGeneration = version;
+    let report, completedRevision, downstreamUpdated = false, savedGeneration = version;
     setBusy(true);setError('');setFileReview(null);
     if (applyAutomatic) {setChunkProgress(null);setReviewProgress([]);setAutomaticState({status:'checking',phase:'Checking repository changes'});}
+    const updateDownstream = async resumeOnly => {
+      if (!enrolled || !assuranceRuntime) return;
+      const result = await updateAssuranceDownstream({
+        project, repo, signal: abort.signal, resumeOnly,
+        organization: assuranceRuntime.organization?.(project.id), hazardRegistry: assuranceRuntime.hazardRegistry,
+        onSafetyState: assuranceRuntime.onSafetyState,
+        onProgress: ({ stage, message, step, completed, total, indeterminate, progressLabel, stages, completedStages }) => {
+          if (abort.signal.aborted) return;
+          progressState = { status:'running', phase:stage, downstream:true, detail:message, stages, completedStages, path:null };
+          setAutomaticState(progressState);
+          updateActivity(activityId, { message: stage + ' · ' + message, step: completed ?? step ?? 0, total: total || 0, indeterminate, progressLabel });
+        },
+      });
+      downstreamUpdated ||= Boolean(result?.updated);
+    };
     try {
+      unregisterUpdateSave = registerDesktopUpdateSave({ stop: () => abort.abort(), save: () => drained });
+      if (applyAutomatic) await updateDownstream(true);
       report=await assessRepository({owner:repo.owner,repo:repo.repo,branch:repo.branch,baselineSha:baseline || null,savedFiles:baseline?null:await savedFileManifest(storageScope,abort.signal),lastObservedSha:version===generation ? latest?.targetSha : null,token:repo.token || localStorage.getItem('githubToken') || '',signal:abort.signal});
       if(abort.signal.aborted)return;
       // Repository sequence is independent of the net architecture difference.
@@ -204,8 +256,9 @@ function SourceMonitor({visible,project, repo, sourcePicker, onSourceUpdated, on
         setGeneration(result.revision.sequence);setSha(result.revision.commitSha);
         await recordObservation({...report,baselineSha:result.revision.commitSha,outstanding:[],sinceLastCheck:[]},abort.signal,result.revision.sequence);
         savedGeneration = result.revision.sequence;
-        setAutomaticState({status:'complete',...result});
         completedRevision = result.revision;
+        await updateDownstream(false);
+        setAutomaticState({status:'complete',...result,downstreamUpdated,stages:progressState.stages,completedStages:progressState.stages?.length});
       }
 
     } catch(e){
@@ -230,11 +283,13 @@ function SourceMonitor({visible,project, repo, sourcePicker, onSourceUpdated, on
       const outcome=abort.signal.aborted?'canceled':failure?'error':'success';
       const message=abort.signal.aborted?'Check stopped':failure?.code==='ARCHITECTURE_IMPACT_REVIEW_REQUIRED'?
         'File impact needs review':failure?'Check failed. Open Continuous Assurance for details.':
-        completedRevision?'Architecture baseline updated':'Repository check complete';
+        downstreamUpdated?'Continuous Assurance update complete':completedRevision?'Architecture baseline updated':'Repository check complete';
       finishActivity(activityId,outcome,message);
       controller.current=null;setBusy(false);
-      if (abort.signal.aborted) setAutomaticState({...progressState,status:'stopped',phase:'Automatic update stopped. Completed file updates are saved in History.'});
-      else if (completedRevision) onSourceUpdated?.({projectId:project.id,repo,revision:completedRevision});
+      if (abort.signal.aborted) setAutomaticState({...progressState,status:'stopped',phase:'Automatic update stopped. Completed stages are saved.'});
+      unregisterUpdateSave?.();
+      settle();
+      if (completedRevision) onSourceUpdated?.({projectId:project.id,repo,revision:completedRevision});
     }
   }
   async function repair(){
@@ -283,13 +338,14 @@ function SourceMonitor({visible,project, repo, sourcePicker, onSourceUpdated, on
   }
   const checkRef=useRef(check);
   checkRef.current=check;
+  const scheduledTick=useRef(null);
   const scheduleNext=()=> {
     const now=new Date(Date.now());
     if(schedule.frequency==='nightly')return new Date(now.getFullYear(),now.getMonth(),now.getDate()+1).getTime();
     return now.getTime()+Number(schedule.frequency)*3600000;
   };
   useEffect(()=>{
-    if (!visible || !schedule.enabled || schedule.frequency === 'manual') {
+    if ((!visible && !enrolled) || !schedule.enabled || schedule.frequency === 'manual') {
       setNextCheck(null);
       return;
     }
@@ -297,7 +353,7 @@ function SourceMonitor({visible,project, repo, sourcePicker, onSourceUpdated, on
     setNextCheck(due);
     localStorage.setItem(dueKey, String(due));
     const tick=()=>{
-      if (Date.now() >= due && !controller.current) {
+      if (Date.now() >= due && !busyRef.current && !controller.current && (!enrolled || !assuranceRuntime?.sourceBusy?.())) {
         due = scheduleNext();
         setNextCheck(due);
         localStorage.setItem(dueKey, String(due));
@@ -305,8 +361,12 @@ function SourceMonitor({visible,project, repo, sourcePicker, onSourceUpdated, on
       }
     };
     const timer=setInterval(tick,30000);
-    return ()=>clearInterval(timer);
-  },[schedule,visible]); // eslint-disable-line react-hooks/exhaustive-deps
+    scheduledTick.current=tick;
+    return ()=>{scheduledTick.current=null;clearInterval(timer);};
+  },[schedule,visible,enrolled]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (enrolled && !busy) scheduledTick.current?.();
+  }, [busy, enrolled]);
   function configure(next){
     try{localStorage.setItem(preferenceKey,JSON.stringify(next));setSchedule(next);}
     catch(e){setError(e.message);return;}
@@ -375,18 +435,20 @@ function SourceMonitor({visible,project, repo, sourcePicker, onSourceUpdated, on
             <option value="manual">Manual</option><option value="1">Hourly</option><option value="6">Every 6 hours</option>
             <option value="12">Every 12 hours</option><option value="nightly">Nightly · local midnight</option><option value="168">Weekly</option>
           </select>
-          <label className="as-switch"><input type="checkbox" role="switch" aria-label="Monitor while this view is open" checked={schedule.enabled} disabled={busy}
+          <label className="as-switch"><input type="checkbox" role="switch" aria-label={enrolled ? 'Monitor while the app is open' : 'Monitor while this view is open'} checked={schedule.enabled} disabled={busy}
             onChange={e=>configure({...schedule,enabled:e.target.checked})}/><span aria-hidden="true"/>{schedule.enabled?'On':'Off'}</label>
         </div>
-        <div className="as-automation-setting"><ShieldCheck size={16}/><h3>Automatic architecture updates</h3>
-          <label className="as-switch"><input type="checkbox" role="switch" aria-label="Automatic architecture updates" checked={updateMode==='automatic'} disabled={busy}
+        <div className="as-automation-setting"><ShieldCheck size={16}/><h3>{enrolled ? 'Automatic engineering updates' : 'Automatic architecture updates'}</h3>
+          <label className="as-switch"><input type="checkbox" role="switch" aria-label={enrolled ? 'Automatic engineering updates' : 'Automatic architecture updates'} checked={updateMode==='automatic'} disabled={busy}
             onChange={event=>configureUpdates(event.target.checked?'automatic':'manual')}/><span aria-hidden="true"/>{updateMode==='automatic'?'On':'Off'}</label>
         </div>
       </div>
       <p className="as-automation-help">{schedule.enabled && schedule.frequency!=='manual' && nextCheck ?
-        'Next check · '+new Date(nextCheck).toLocaleString()+' · ' : ''}Scheduled checks start while this view is open. Active checks continue when you navigate away.{updateMode==='automatic'?' Automatic updates use configured AI when needed.':''}</p>
+        'Next check · '+new Date(nextCheck).toLocaleString()+' · ' : ''}{enrolled ? 'Scheduled checks run while xHandle is open.' : 'Scheduled checks start while this view is open. Active checks continue when you navigate away.'}{updateMode==='automatic'?' Automatic updates use configured AI when needed.':''}</p>
       {automaticState && <div className="as-automatic-status" role="status">
-        <strong>{automaticState.repaired?'Architecture repaired at the saved baseline':automaticState.status==='complete' ? automaticState.files ? 'Architecture baseline updated' : (automaticState.plan?.excludedTests || automaticState.plan?.excludedNonProduction) ? 'Only excluded files changed · baseline updated' : 'No outstanding source changes' :
+        {automaticState.stages && <ArchitectureRunCheckpoints stages={automaticState.stages} completedStages={automaticState.completedStages}
+          state={automaticState.status==='stopped' ? 'canceled' : automaticState.status==='review-required' ? 'error' : automaticState.status}/>}
+        <strong>{automaticState.repaired?'Architecture repaired at the saved baseline':automaticState.status==='complete' ? automaticState.downstreamUpdated ? 'Continuous Assurance update complete' : automaticState.files ? 'Architecture baseline updated' : (automaticState.plan?.excludedTests || automaticState.plan?.excludedNonProduction) ? 'Only excluded files changed · baseline updated' : 'No outstanding source changes' :
           automaticState.status==='review-required' ? automaticState.deferredFiles?.length ? 'Independent work finished · unresolved files need review' : 'File impact needs review' : automaticState.status==='error' ? 'Automatic update needs attention' : automaticProgressHeading(automaticState)}</strong>
         {automaticState.status==='review-required'&&<button disabled={busy} onClick={()=>setTab('Changes')}>Review file impact</button>}
         {automaticState.path && automaticState.status!=='review-required' && <p>{automaticState.path} · {automaticState.updateStage?automaticState.phase:`${automaticState.completed || 0} / ${automaticState.total || '…'} files`}</p>}
@@ -396,10 +458,11 @@ function SourceMonitor({visible,project, repo, sourcePicker, onSourceUpdated, on
         {automaticState.functional&&<p>Functional architecture verified · {automaticState.functional.active} active relationships · {automaticState.functional.processed} refreshed</p>}
         <UpdateRevisionDetails progress={automaticState}/>
         <AutomaticProgressDetails progress={automaticState}/>
+        {automaticState.downstream && <p>{automaticState.phase} · {automaticState.detail}</p>}
         {automaticState.impactedFiles>0 && <p>{automaticState.impactedFiles} connected source files assessed for architecture impact.</p>}
         {automaticState.counts && <dl>{[['new','New'],['modified','Modified'],['impacted','Impacted'],['removed','Removed'],['unchangedFiles','Unchanged files']].map(([key,label]) =>
           <div key={key}><dt>{label}</dt><dd>{automaticState.counts[key]?.toLocaleString()??'—'}</dd></div>)}</dl>}
-        {['error','review-required'].includes(automaticState.status)&&updateMode==='automatic'&&<button disabled={busy} onClick={()=>check(sha.trim(),generation,true)}>Retry automatic update</button>}
+        {['error','review-required','stopped'].includes(automaticState.status)&&updateMode==='automatic'&&<button disabled={busy} onClick={()=>check(sha.trim(),generation,true)}>Retry automatic update</button>}
         {busy && <button onClick={()=>controller.current?.abort()}>Stop automatic update</button>}
       </div>}
     </section>}
@@ -447,11 +510,20 @@ function monitorKey({key,repo}) {
   return JSON.stringify([key,repo.owner,repo.repo,repo.branch]);
 }
 
-export default function AssuranceDashboard({projects,onSourceUpdated,initialProjectId,initialRepoId,initialBranch,onOpenProject,visible=true,onSelectSource}) {
+export default function AssuranceDashboard({projects,onSourceUpdated,initialProjectId,initialRepoId,initialBranch,onOpenProject,visible=true,onSelectSource,assuranceRuntime}) {
   const {activities}=useActivityCenter();
   const [selection,setSelection]=useState(null);
+  const [,refreshPreferences]=useState(0);
+  useEffect(() => {
+    const refresh = () => refreshPreferences(value => value + 1);
+    window.addEventListener(ASSURANCE_PREFERENCES_CHANGED, refresh);
+    window.addEventListener('storage', refresh);
+    return () => {
+      window.removeEventListener(ASSURANCE_PREFERENCES_CHANGED, refresh);
+      window.removeEventListener('storage', refresh);
+    };
+  }, []);
   const running=[...activities.values()].filter(item=>item.status==='running' && item.project?.workspace==='continuous-assurance');
-  if(!visible && !running.length)return null;
   const entries=assuranceSources(projects).filter(item=>!item.reason);
   function resolve(projectId,repoId,branch){
     const entry=entries.find(item=>item.project.id===projectId && item.repo.id===repoId);
@@ -463,9 +535,11 @@ export default function AssuranceDashboard({projects,onSourceUpdated,initialProj
   const select=item=>(onSelectSource || setSelection)({projectId:item.project.id,repoId:item.repo.id,branch:item.repo.branch});
   const sourcePicker=<AssuranceSourcePicker projects={projects} selected={selected} onSelect={select}/>;
 
-  // Keep the same keyed run owner across workspace, project and branch navigation.
-  // Hidden monitors render no controls and cannot start new scheduled checks.
+  // Keep scheduled sources and active checks mounted across workspace changes.
   const monitors=new Map();
+  if (assuranceRuntime) for (const entry of entries) {
+    if (entry.repo.branch && workflowForSource(entry.project,entry.repo)) monitors.set(monitorKey(entry),entry);
+  }
   for(const {project} of running){
     const entry=resolve(project.id,project.repoId,project.branch);
     if(entry)monitors.set(monitorKey(entry),entry);
@@ -475,7 +549,7 @@ export default function AssuranceDashboard({projects,onSourceUpdated,initialProj
   return <>
     {[...monitors].map(([key,item])=><SourceMonitor key={key} visible={key===currentKey}
       project={item.project} repo={item.repo} sourcePicker={sourcePicker}
-      onSourceUpdated={onSourceUpdated} onOpenProject={onOpenProject}/>)}
+      onSourceUpdated={onSourceUpdated} onOpenProject={onOpenProject} assuranceRuntime={assuranceRuntime}/>)}
     {visible && !selected && <section className="assurance"><header className="as-heading">
     <div className="as-mark"><ShieldCheck size={26}/></div><div className="as-title"><h2>Continuous Assurance</h2></div>
   </header><div className="as-body"><section className="as-card as-setup"><FolderGit2 size={26}/>

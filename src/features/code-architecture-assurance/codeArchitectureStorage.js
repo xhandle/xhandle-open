@@ -1,4 +1,5 @@
 import {architectureRows} from '../code-architecture-context/architectureSourceScope';
+import {architectureFollowOnIdentity} from '../code-architecture-context/architectureFollowOnCheckpoint';
 import {withHazardDiagnostic} from '../code-architecture-hazard-analysis/hazardDiscoveryDiagnostics';
 import {diagnosticCheckpoint} from '../../lib/diagnosticOperations';
 import {readEntireArchitectureHazardSource,ensureArchitectureHazardCatalog,readArchitectureHazardSelection} from '../code-architecture-hazard-analysis/architectureHazardCatalog';
@@ -216,7 +217,7 @@ const publicationIdentity = (rows, run, deleted) => JSON.stringify([revision(row
 
 // Capture both publication pointers in one transaction. Hydrating immutable
 // chunks afterwards cannot accidentally mix rows from one run with another.
-export async function readPublishedArchitectureState(scope, { summaryOnly = false, signal, immutableEvidence = false, forPublication = false } = {}) {
+export async function readPublishedArchitectureState(scope, { summaryOnly = false, signal, immutableEvidence = false, forPublication = false, includeRowsIdentity = false } = {}) {
   const db = await openCbaIndexedDB({ signal });
   try {
     const tx = db.transaction(XHANDLE_IDB_CBA_STORE, 'readonly'), done = transactionDone(tx);
@@ -229,7 +230,8 @@ export async function readPublishedArchitectureState(scope, { summaryOnly = fals
     const identity = publicationIdentity(rowRecord, runRecord, deleted);
     if (summaryOnly) {
       const hasAnalysis = !deleted && Boolean(runRecord || await countRecordArray(db, XHANDLE_IDB_CBA_STORE, rowRecord, {signal}));
-      return {identity, hasAnalysis, metadata:metadata || {}};
+      return {identity, hasAnalysis, metadata:metadata || {},
+        ...(includeRowsIdentity ? { rowsIdentity:architectureFollowOnIdentity(revision(rowRecord)) } : {})};
     }
     // An initialized empty row record is not a completed analysis. A run pointer
     // still counts when a legitimately analyzed selection produced zero rows.
@@ -308,6 +310,9 @@ async function recoverArchitecturePublicationNow(scope, checkpointKey, signal, {
     const beforeCount=assuranceSequence?(await inspectRecord(db,XHANDLE_IDB_CBA_STORE,beforeRows,{signal})).count:0;
     const publishedMetadata={...ready.metadata,rowCount,updatedAt:new Date().toISOString(),storageSaved:true,storageError:''};
     delete publishedMetadata.assuranceBaselineSha;delete publishedMetadata.assuranceUpdate;delete publishedMetadata.automaticAssurance;
+    if (publishedMetadata.followOnRunId) {
+      publishedMetadata.followOnArchitectureIdentity = architectureFollowOnIdentity(publicationIdentity(ready.rowRecord, ready.runRecord, false));
+    }
     // Validate all chunks before changing the active pointer. Retry only transient aborts.
     for (let attempt = 0; ; attempt++) {
       if (signal?.aborted) throw new DOMException('Analysis cancelled.', 'AbortError');
@@ -343,7 +348,8 @@ async function recoverArchitecturePublicationNow(scope, checkpointKey, signal, {
                 store.put({key:scope,value:ready.rowRecord});
                 store.delete(`${scope}:storage-deleted`);
                 store.delete(`${scope}:storage-cleanup-pending`);
-                store.put({key:`${scope}:metadata`,value:{...ready.metadata,rowCount,updatedAt:new Date().toISOString(),storageSaved:true,storageError:''}});
+                store.put({key:`${scope}:metadata`,value:{...ready.metadata,rowCount,updatedAt:publishedMetadata.updatedAt,storageSaved:true,storageError:'',
+                  ...(publishedMetadata.followOnRunId ? {followOnArchitectureIdentity:publishedMetadata.followOnArchitectureIdentity} : {})}});
                 store.put({key:`${scope}:run:${fingerprint}`,value:ready.runRecord});
                 store.put({key:`${scope}:run`,value:ready.runRecord});
                 store.delete(checkpointKey);
@@ -378,7 +384,7 @@ export async function readArchitectureCheckpoint(key, { previewOnly = false, sig
     let value;
     if (previewOnly && isChunkedRecord(record)) {
       value = {};
-      for (const field of ['scope','phase','completedPaths','totalFiles','failedFiles','updatedAt','rowRecord','runRecord','metadata','interruption']) {
+      for (const field of ['scope','phase','completedPaths','totalFiles','failedFiles','updatedAt','rowRecord','runRecord','metadata','interruption','followOnRunId']) {
         value[field] = await readRecordProperty(db, XHANDLE_IDB_CBA_STORE, record, field, {signal});
       }
     } else value = await hydrateRecord(db, XHANDLE_IDB_CBA_STORE, record, {signal});
@@ -410,7 +416,7 @@ export async function recordArchitectureInterruption(scope, key, interruption) {
     } finally { db.close(); }
   });
 }
-export async function readLatestArchitectureCheckpoint(scope) {
+export async function readLatestArchitectureCheckpoint(scope, { followOnRunId } = {}) {
   if (!scope) return null;
   const db = await openCbaIndexedDB();
   try {
@@ -426,11 +432,13 @@ export async function readLatestArchitectureCheckpoint(scope) {
       if (String(key).endsWith(':interruption')) continue;
       const value=await readArchitectureCheckpoint(key,{previewOnly:true});
       if (!value || value.scope!==scope)continue;
+      const runId = value.followOnRunId || value.metadata?.followOnRunId;
+      if (followOnRunId && runId !== followOnRunId) continue;
       const completed=value.completedPaths?.length || (value.phase==='ready-to-publish' ? value.totalFiles || value.metadata?.selectedFiles || 0 : 0);
       const updatedAt=value.interruption?.at || value.updatedAt || value.run?.publishedAt || '';
       if (value.phase!=='ready-to-publish' && (!completed && !value.failedFiles?.length && !value.interruption))continue;
       if (publishedAt && updatedAt<=publishedAt)continue;
-      if (!latest || updatedAt>latest.updatedAt)latest={key,updatedAt,interruption:value.interruption,publicationReady:value.phase==='ready-to-publish',durable:value.durable!==false,completed,total:value.totalFiles || value.metadata?.selectedFiles || 0,failedFiles:value.failedFiles || [],rowCount:value.rowCount ?? value.rows?.length ?? 0,rows:(value.rows || []).slice(0,50)};
+      if (!latest || updatedAt>latest.updatedAt)latest={key,updatedAt,followOnRunId:runId,interruption:value.interruption,publicationReady:value.phase==='ready-to-publish',durable:value.durable!==false,completed,total:value.totalFiles || value.metadata?.selectedFiles || 0,failedFiles:value.failedFiles || [],rowCount:value.rowCount ?? value.rows?.length ?? 0,rows:(value.rows || []).slice(0,50)};
     }
     return latest;
   } finally {db.close();}

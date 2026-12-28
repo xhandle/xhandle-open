@@ -19,6 +19,7 @@ import { csciOverviewStorageKey } from '../../../components/csciOverview';
 import { codeCsciOverviewCanvas } from './codeCsciOverviewCanvas';
 import { architectureEditableSections } from './architectureDescription';
 import { CODE_ARTIFACT_CONTEXT_TASK } from './codeArtifactNarrative';
+import { refreshAssuranceDesign } from '../../continuous-assurance/assuranceDesign';
 
 const { SYSTEM, SOFTWARE } = ARTIFACT_KINDS;
 const repo = { id: 'sample', repoId: 'synthetic/sample', repoName: 'Sample repository' };
@@ -218,6 +219,61 @@ test('a missing saved specification leaves a resumable project and never drafts 
   await save(SYSTEM, system);
   await generateEngineeringProject(id);
   expect((await loadEngineeringProject(id)).program.state).toBe('ready');
+});
+
+test('a stopped handoff reuses the saved project and document IDs on resume', async () => {
+  const id = 'se-project:synthetic-resume';
+  const controller = new AbortController();
+  const args = { project, repo, id, verifyArchitecture: jest.fn() };
+  await expect(createCodeEngineeringProject({
+    ...args, signal: controller.signal, onProgress: update => {
+      if (update.engineeringProjectId) controller.abort();
+    },
+  })).rejects.toMatchObject({ name: 'AbortError' });
+  const stopped = await loadEngineeringProject(id);
+  expect(global.fetch).not.toHaveBeenCalled();
+
+  await expect(createCodeEngineeringProject({ ...args, onProgress: jest.fn() })).resolves.toBe(id);
+  const finished = await loadEngineeringProject(id);
+  expect(finished.program.state).toBe('ready');
+  expect(finished.records.map(record => record.meta.id)).toEqual(stopped.records.map(record => record.meta.id));
+  const requestCount = global.fetch.mock.calls.length;
+  expect(requestCount).toBeGreaterThan(0);
+  await expect(createCodeEngineeringProject({ ...args, onProgress: jest.fn() })).resolves.toBe(id);
+  expect(global.fetch).toHaveBeenCalledTimes(requestCount);
+});
+
+test('Continuous Assurance refreshes the linked handoff and its CSCI set while preserving accepted revisions', async () => {
+  const id = await importProject(jest.fn());
+  const before = await loadEngineeringProject(id);
+  await acceptEngineeringProject(id, before.program.version, before.program.runToken);
+  const initialSensor = softwareFor(before.records, csciKeys[0]);
+  const retiredConsumer = softwareFor(before.records, csciKeys[1]);
+  const recorder = { subsystem:'Subsystem', csci:'Recorder' };
+  const recorderKey = JSON.stringify([recorder.subsystem, recorder.csci]);
+  const live = [categories[0], [recorder.subsystem, recorder.csci], categories[2]];
+  await writeCbaRowsToIndexedDB(key, live.map(([subsystem, csci], index) => ({
+    traceId:`sample-${index}`, fromFunction:`Producer ${index}`, toFunction:`Consumer ${index}`,
+    controlAction:'Record signal', architecture:{ subsystem, csci },
+  })));
+  await save(SOFTWARE, [software[0], { id:'SWR-5', requirementText:'The recorder shall retain validated samples.',
+    csciKeys:[recorderKey], sourceArchitectureRefs:[recorder] }]);
+  await save(SYSTEM, [system[1]]);
+  const args = { project, repo, engineeringProjectId:id, revision:'fixture-assurance-update', verifyArchitecture:jest.fn(), onProgress:jest.fn() };
+  await refreshAssuranceDesign(args);
+  const after = await loadEngineeringProject(id);
+  expect(after.program.state).toBe('ready');
+  const sensorDocument = softwareFor(after.records, csciKeys[0]);
+  expect(sensorDocument.meta.id).toBe(initialSensor.meta.id);
+  expect(sensorDocument.revision.number).toBe(1);
+  expect(objects(softwareFor(after.records, recorderKey)).map(item => item.text)).toContain('The recorder shall retain validated samples.');
+  expect(softwareFor(after.records, csciKeys[1])).toBeUndefined();
+  const retired = await loadArtifact(retiredConsumer.meta.id);
+  expect(retired.meta).toMatchObject({ assuranceScopeRetired:true });
+  expect(retired.revision.number).toBe(1);
+  const calls = global.fetch.mock.calls.length;
+  await refreshAssuranceDesign(args);
+  expect(global.fetch).toHaveBeenCalledTimes(calls);
 });
 
 test('the scoped worker storage snapshot reads a saved requirements fallback', async () => {

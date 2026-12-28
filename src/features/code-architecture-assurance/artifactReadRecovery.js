@@ -1,4 +1,4 @@
-import { loadArtifactRowsAsync } from './artifactUtils';
+import { loadArtifactRowsAsync, readSavedArtifactRows } from './artifactUtils';
 import { withDiagnosticOperation } from '../../lib/diagnosticOperations';
 
 export const STORAGE_RECOVERY_MESSAGE = 'Saved data is taking longer to load. Retrying automatically; available results remain visible.';
@@ -28,11 +28,14 @@ function waitForRetry(delay, signal) {
 
 // Read-only recovery belongs to the mounted view, not generation or persistence.
 // One failed attempt at a time; backoff caps at 30 seconds until recovery/unmount.
-export async function readArtifactRowsWithRecovery(kind, projectId, repoId, { signal, onRetry } = {}) {
+export async function readArtifactRowsWithRecovery(kind, projectId, repoId, { signal, onRetry, savedOnly = false } = {}) {
+  const read = () => savedOnly
+    ? readSavedArtifactRows(kind, projectId, repoId, { signal })
+    : loadArtifactRowsAsync(kind, projectId, repoId);
   let attempt = 0;
   while (!signal?.aborted) {
     try {
-      const rows = await withDiagnosticOperation('requirements.read',{},()=>loadArtifactRowsAsync(kind, projectId, repoId),{sampled:true});
+      const rows = await withDiagnosticOperation('requirements.read', {}, read, { sampled:true });
       if (signal?.aborted) throw aborted();
       return rows;
     } catch (error) {

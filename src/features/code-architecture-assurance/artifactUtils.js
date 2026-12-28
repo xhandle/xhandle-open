@@ -249,7 +249,11 @@ async function readArtifactRowsFromDb(key) {
   }).finally(() => db.close?.());
 }
 
-async function writeArtifactRowsToDb(key, rows, revision) {
+const artifactWriteConflict = () => Object.assign(new Error('Saved requirements changed during generation. Retry with the current results.'), {
+  code: 'ARTIFACT_WRITE_CONFLICT',
+});
+
+async function writeArtifactRowsToDb(key, rows, revision, expectedRevision) {
   const db = await openArtifactDb();
   if (!db) return false;
   void requestPersistentBrowserStorage();
@@ -262,6 +266,10 @@ async function writeArtifactRowsToDb(key, rows, revision) {
     const priorRequest = store.get(key);
     priorRequest.onsuccess = () => {
       try {
+      if (expectedRevision !== undefined &&
+          Math.max(priorRequest.result?.revision || 0, localArtifactRevision(key)) !== expectedRevision) {
+        throw artifactWriteConflict();
+      }
       revision.value = Math.max(revision.value, (priorRequest.result?.revision || 0) + 1);
       const priorChunkKeys = Array.isArray(priorRequest.result?.chunkKeys) ? priorRequest.result.chunkKeys : [];
       const chunkKeys = [];
@@ -305,12 +313,16 @@ function localArtifactRecord(key, storage = localStorage) {
   throw new Error("Saved requirements fallback is incomplete or damaged.");
 }
 
+function localArtifactRevision(key, storage) {
+  try { return localArtifactRecord(key, storage)?.revision || 0; }
+  catch { return 0; }
+}
+
 // Discovery needs only the legacy publication revision, never its row chunks.
 export async function readArtifactStorageRevision(kind,projectId,repoId,storage){
   const key=storageKeyFor(kind,projectId,repoId);
   const pending=artifactWrites.get(key);if(pending)await pending;
-  let localRevision=0;
-  try{localRevision=localArtifactRecord(key,storage)?.revision || 0;}catch{}
+  const localRevision=localArtifactRevision(key,storage);
   if(typeof indexedDB==='undefined' || indexedDB.databases && !(await indexedDB.databases()).some(db=>db.name===ARTIFACT_DB_NAME))return localRevision;
   const db=await openArtifactDb();
   try{return Math.max(localRevision,await new Promise((resolve,reject)=>{const request=db.transaction(ARTIFACT_STORE).objectStore(ARTIFACT_STORE).get(key);request.onsuccess=()=>resolve(request.result?.revision || 0);request.onerror=()=>reject(request.error);}));}
@@ -382,7 +394,7 @@ export function saveArtifactRows(kind, projectId, repoId, rows) {
   });
 }
 
-export function saveArtifactRowsAsync(kind, projectId, repoId, rows) {
+export function saveArtifactRowsAsync(kind, projectId, repoId, rows, { expectedRevision } = {}) {
   if (deletingProjects.has(String(projectId))) return Promise.reject(new Error('Project deletion is in progress or completed; requirements write discarded.'));
   const key = storageKeyFor(kind, projectId, repoId);
   if (cleaningArtifactKeys.has(key)) return Promise.reject(new Error('Requirements cleanup is in progress. Retry after cleanup.'));
@@ -390,12 +402,19 @@ export function saveArtifactRowsAsync(kind, projectId, repoId, rows) {
   artifactWriteVersions.set(key, (artifactWriteVersions.get(key) || 0) + 1);
   const prior = artifactWrites.get(key) || Promise.resolve();
   const operation = prior.catch(() => {}).then(async () => {
+    if (expectedRevision !== undefined && unsavedArtifactRows.has(key)) throw artifactWriteConflict();
     let local;
     try { local = localArtifactRecord(key); } catch { /* A new complete save repairs a damaged fallback. */ }
     const revision = { value: Math.max(Date.now(), (local?.revision || 0) + 1) };
     let persisted = false;
-    try { persisted = await writeArtifactRowsToDb(key, safeRows, revision); }
-    catch (error) { console.warn("[code-architecture-assurance] IndexedDB save failed.", error); }
+    try { persisted = await writeArtifactRowsToDb(key, safeRows, revision, expectedRevision); }
+    catch (error) {
+      if (expectedRevision !== undefined) throw error;
+      console.warn("[code-architecture-assurance] IndexedDB save failed.", error);
+    }
+    if (expectedRevision !== undefined && !persisted && localArtifactRevision(key) !== expectedRevision) {
+      throw artifactWriteConflict();
+    }
     let cached = false;
     try {
       const serialized = serializeArtifactFallback(safeRows, revision.value, LOCAL_STORAGE_CACHE_MAX_CHARS);
@@ -413,7 +432,7 @@ export function saveArtifactRowsAsync(kind, projectId, repoId, rows) {
     if (artifactWrites.get(key) === operation) artifactWrites.delete(key);
     emitArtifactRowsChanged({ kind, projectId, repoId, key });
   }, error => {
-    unsavedArtifactRows.set(key, safeRows);
+    if (expectedRevision === undefined) unsavedArtifactRows.set(key, safeRows);
     if (artifactWrites.get(key) === operation) artifactWrites.delete(key);
     throw error;
   });
