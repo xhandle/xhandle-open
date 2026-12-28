@@ -1010,6 +1010,23 @@ test('incremental reuse rejects changed evidence and altered model text',async()
   expect(fetchLLMResponse).toHaveBeenCalledTimes(1);
 });
 
+test('adding an independent relationship refreshes only its STPA partition after replanning',async()=>{
+  const id='synthetic-partition-profile';
+  const {cbaRows,operationalContexts}=largeInventory(181,id);
+  const rows=cbaRows.map((row,i)=>({...row,from:'Publisher '+i}));
+  const input={...automaticInput(id),operationalContexts:operationalContexts.slice(0,1),evidenceScopedProfile:true};
+  const plan=JSON.stringify(candidatePlan());
+  fetchLLMResponse.mockReset().mockResolvedValueOnce(plan).mockImplementation(completePart);
+  const previousRun=await run({...input,cbaRows:rows.slice(0,-1)});
+  expect(fetchLLMResponse).toHaveBeenCalledTimes(3);
+  fetchLLMResponse.mockReset().mockResolvedValueOnce(plan).mockImplementation(completePart);
+  const updated=await run({...input,cbaRows:rows,incremental:true,previousRun});
+  expect(fetchLLMResponse).toHaveBeenCalledTimes(2);
+  const audit=updated.generatedSheets['Scenario Audit'].slice(1).map(row=>JSON.parse(row[1]));
+  expect(audit.map(part=>part.local)).toEqual([true,false]);
+  expect(audit.flatMap(part=>part.selection.ids)).toEqual(rows.map((_,i)=>i+2));
+});
+
 test('a restored semantic checkpoint corrects two broken links and skips the saved parallel response',async()=>{
   const input=automaticInput('synthetic-checkpoint-resume');
   const plan=JSON.stringify(candidatePlan()),text=JSON.stringify(compactDraft());
@@ -1320,7 +1337,7 @@ test('pre-limit automatic checkpoints retain the original request layout across 
     await db.put('parts',value,[JSON.stringify(identity),-1]);
   } finally { db.close(); }
   fetchLLMResponse.mockReset().mockImplementation(completePart);
-  const sheets=(await run(input)).generatedSheets;
+  const sheets=(await run({...input,evidenceScopedProfile:true})).generatedSheets;
   expect(fetchLLMResponse).toHaveBeenCalledTimes(1);
   expect(JSON.parse(sheets['Scenario Audit'][1][1]).selection.ids).toHaveLength(180);
 });

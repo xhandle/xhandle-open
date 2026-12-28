@@ -347,6 +347,8 @@ async function analyze(options,openResume) {
   const rowLimit=recovery ? recovery.rowLimit : restore ? previous.plan.rowLimit :
     automatic && !focusedMode ? scenarioRowLimit(planningTokens) : undefined;
   if (rowLimit!==undefined && rowLimit!==scenarioRowLimit(planningTokens)) changed();
+  const evidenceScopedProfile=semantic && !focusedMode && (recovery ? recovery.evidenceScopedProfile===true :
+    restore ? previous.plan.evidenceScopedProfile===true : options.evidenceScopedProfile===true);
   for (const [contextIndex,context] of contexts.entries()) {
     await ready();
     setProgress({indeterminate:true,statusLabel:'xHandle · Evidence lookup',message:'Planning requests for the selected scope',
@@ -359,7 +361,7 @@ async function analyze(options,openResume) {
       groups=groups.map(group=>({...group,priority:group.rows.reduce((best,id)=>Math.max(best,rank(id)),0)}))
         .sort((a,b)=>b.priority-a.priority);
     }
-    const requestPlan = selection => scenarioRequests({data,rowLimit,yieldTask,groups,records,selection,version,semantic,compactDecisions,sharedText,budget:budget-reserve,namedLosses,numberedHazards,governed,concise,
+    const requestPlan = selection => scenarioRequests({data,rowLimit,yieldTask,groups,records,selection,version,semantic,compactDecisions,sharedText,evidenceScopedProfile,budget:budget-reserve,namedLosses,numberedHazards,governed,concise,
       instructions:originalGuidance,literalGuidance});
     let parts=await requestPlan(selectionInput);
     let focused=false;
@@ -587,7 +589,7 @@ async function analyze(options,openResume) {
     planPrefix='candidatePlan='+JSON.stringify(catalog)+'\n';
     if (hazardPromptBytes(planPrefix)>reserve) throw new Error('Semantic STPA plan exceeds the reserved input budget. No scenario requests sent.');
     semanticPlan={catalog,stats};
-    await savePart(-1,{...semanticPlan,rowLimit,subdivisions:partitions.splits});
+    await savePart(-1,{...semanticPlan,rowLimit,evidenceScopedProfile,subdivisions:partitions.splits});
     for (const {index:position,focus} of focusedJobs) {
       guard(signal);
       const refined=await focus(catalog);
@@ -924,7 +926,7 @@ async function analyze(options,openResume) {
     const existing = responses[i] != null;
     const visible = new Map(selection.ids.map(id => [id,records.get(id)]));
     progress('Inspecting selected relationships', 'xHandle · Evidence lookup', job.selection.groupIds.length+' caller groups');
-    const checkpoint = {version,scope,rowLimit,subdivisions:partitions.splits,...(semantic?{semanticPlan,focusedMode,compactDecisions,sharedText,crossScenario}:{}),...(useResponsibilities?{useResponsibilities:true}:{}),responses,selections,originals,total:jobs.length,split,planningTokens,concise,planWithGrounding,namedLosses,numberedHazards,governed};
+    const checkpoint = {version,scope,rowLimit,subdivisions:partitions.splits,...(semantic?{semanticPlan,focusedMode,compactDecisions,sharedText,crossScenario,evidenceScopedProfile}:{}),...(useResponsibilities?{useResponsibilities:true}:{}),responses,selections,originals,total:jobs.length,split,planningTokens,concise,planWithGrounding,namedLosses,numberedHazards,governed};
     const snapshot=async()=>{
       await restorePrefix();
       return parallel ? {...checkpoint,parallel:true,pending:[...queuedFailures.values(),...pending.values()]} : checkpoint;
@@ -988,7 +990,7 @@ async function analyze(options,openResume) {
           if (i<firstLater) firstLater++;
           if (!split) for (const row of results) row['Scenario Part']='1 of 1';
           split=true;
-          await savePart(-1,{...semanticPlan,rowLimit,subdivisions:partitions.splits});
+          await savePart(-1,{...semanticPlan,rowLimit,evidenceScopedProfile,subdivisions:partitions.splits});
           progress((invalid?'Validation failed. ':'Output limit reached. ')+'Retrying as two smaller evidence sets','xHandle · Recovery',splitsLeft+' automatic subdivisions left');
           i--;
           continue;

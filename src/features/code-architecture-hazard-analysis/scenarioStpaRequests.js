@@ -12,7 +12,7 @@ const partInstruction = 'This is one part of a larger scenario. Use only this pa
 
 // A request carries its own evidence and citation allow-list, but relationship
 // numbers always refer to the original, complete saved source inventory.
-export async function scenarioRequests({data,yieldTask,groups,records,selection,version,instructions,literalGuidance=instructions,budget,namedLosses,numberedHazards,governed,concise,semantic=false,compactDecisions=false,sharedText=false,rowLimit=Infinity}) {
+export async function scenarioRequests({data,yieldTask,groups,records,selection,version,instructions,literalGuidance=instructions,budget,namedLosses,numberedHazards,governed,concise,semantic=false,compactDecisions=false,sharedText=false,evidenceScopedProfile=false,rowLimit=Infinity}) {
   const selected = new Set(selection.ids);
   const callers = groups.map(group=>({...group,rows:group.rows.filter(id=>selected.has(id))})).filter(g=>g.rows.length);
   const checklist=governed || concise ? {
@@ -25,6 +25,11 @@ export async function scenarioRequests({data,yieldTask,groups,records,selection,
       (governed ? ' Choose one significance with its basis and one verificationType from the listed options for every finding.' : ''),
   } : null;
   const proposed = data.context.id === UNSPECIFIED_HAZARD_CONTEXT_ID;
+  // The shared plan and audit retain project-wide context. A part should
+  // depend on its own evidence and the shared plan, not unrelated row counts.
+  const partData = part => evidenceScopedProfile && (part.parts>1 || part.branch)
+    ? {...data,profile:{scope:'Eligible relationships supplied in this request'}}
+    : data;
   // Keep planning and old checkpoint hashes on the original, larger layout.
   // Only rewrite static guidance, never the scenario or evidence payload.
   const render = (part,scenario,feedback,baseline,current=false) => {
@@ -61,7 +66,7 @@ export async function scenarioRequests({data,yieldTask,groups,records,selection,
     }
     const prefix = guidance + referenceRules + decisions + JSON.stringify(wire);
     const samples = part.details ? directory(part.groups,records,new Set(part.samples)) : part.samples;
-    return prefix+'\n'+JSON.stringify({...data,selectionRationale:selection.rationale,
+    return prefix+'\n'+JSON.stringify({...partData(part),selectionRationale:selection.rationale,
       ...(part.branch ? {subpart:part.branch} : {}),
       ...(part.parts>1 || part.branch ? {partition:partInstruction,part:part.part,parts:part.parts,sharedScenario:scenario} : {}),
       ...(part.details ? {samples} : {sampleRelationshipIds:samples}),format,
@@ -161,7 +166,7 @@ export async function scenarioRequests({data,yieldTask,groups,records,selection,
       selection:{...selection,ids:part.ids,samples:part.samples,details:part.details,
         groupIds:part.groups.map(g=>g.id),part:part.part,parts:part.parts,
         ...(part.branch ? {subpart:part.branch} : {})},
-      sectionSource:scenario=>({...data,sharedScenario:scenario,format,
+      sectionSource:scenario=>({...partData(part),sharedScenario:scenario,format,
         evidence:directory(part.groups,records,new Set(part.ids),true)}),
       prompt:(scenario,feedback,baseline,current)=>render(part,scenario,feedback,baseline,current),
       // Rebuild the directory, samples and both citation enums for each half.
