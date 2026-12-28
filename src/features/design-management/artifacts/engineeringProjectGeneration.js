@@ -12,10 +12,14 @@ import { startGenerationRun } from './generationRuns';
 import { sourcePreparationMessage } from './generationProgress';
 import { sameEvidence } from './sameEvidence';
 
-export function startEngineeringProjectGeneration(id, title, reset = false) {
-  return startGenerationRun(`project:${id}`, options => generateEngineeringProject(id, { reset, ...options }), {
+export function startEngineeringProjectGeneration(id, title, reset = false, { signal, onProgress, beforeReady } = {}) {
+  return startGenerationRun(`project:${id}`, options => generateEngineeringProject(id, {
+    reset, ...options, beforeReady,
+    onProgress: (message, details) => { options.onProgress(message, details); onProgress?.(message, details); },
+  }), {
     title: `Generate project: ${title}`,
     project: { workspace: 'design', id, name: title, artifactId: id },
+    signal, activity: !onProgress,
   });
 }
 
@@ -28,7 +32,7 @@ export async function generateEngineeringProject(id, options = {}) {
   catch (error) { throw budget.error() || error; }
   finally { budget.close(); }
 }
-async function generateEngineeringProjectWork(id, { reset = false, signal, request, hazardRequest, budget, onProgress = () => {} }) {
+async function generateEngineeringProjectWork(id, { reset = false, signal, request, hazardRequest, budget, beforeReady, onProgress = () => {} }) {
   const background = typeof Worker !== 'undefined';
   const { program: before, records } = background ? await requestArtifactWorker('project-overview', { id }, { signal }) : await loadEngineeringProject(id);
   const program = await beginEngineeringGeneration(id, before.version, reset);
@@ -37,7 +41,7 @@ async function generateEngineeringProjectWork(id, { reset = false, signal, reque
   const members = generationMembers(program);
   const counts = new Map(documents.map(record => [record.meta.id, reset ? 0 : background ? record.meta.draftSummary?.completedSections || 0 : Object.keys(record.job?.sections || {}).length]));
   const ready = new Set(reset ? [] : documents.filter(record => !record.meta.sourceUpdatePending && (background ? record.meta.draftSummary : record.job)?.state === 'ready').map(record => record.meta.id));
-  const totalSections = members.reduce((sum, member) => sum + getTemplate(member.config.templateId).sections.length, 0);
+  const totalSections = members.reduce((sum, member) => sum + getTemplate(member.config.templateId, member.config).sections.length, 0);
   const report = (message, details = {}) => onProgress(message, { projectTitle: program.title, incrementalUpdate: !!program.incrementalUpdate,
     completedDocuments: ready.size, totalDocuments: members.length,
     completedSections: [...counts.values()].reduce((sum, value) => sum + value, 0), totalSections, ...details });
@@ -64,11 +68,12 @@ async function generateEngineeringProjectWork(id, { reset = false, signal, reque
           documentCompletedSections: completedSections, documentTotalSections });
       } });
       if (!background) generated.set(member.id, await loadArtifact(member.id));
-      ready.add(member.id); counts.set(member.id, getTemplate(member.config.templateId).sections.length);
+      ready.add(member.id); counts.set(member.id, getTemplate(member.config.templateId, member.config).sections.length);
       if (job.reviewWarning) empty.add(member.id);
       report(job.reviewWarning || `${member.config.title} is saved and ready for review.`, { ...document, stage: 'saving' });
     }, signal);
     report('Checking all documents and source references…', { stage: 'verifying', artifactId: null, documentTitle: null, sectionTitle: null, partTitle: null, savedParts: 0, retryReason: null });
+    await beforeReady?.();
     if (background) {
       const storage = Object.assign({}, ...members.map(member => artifactStorageSnapshot(member.config, localStorage)));
       await requestArtifactWorker('project-finish-generation', { program, storage }, {
@@ -76,7 +81,7 @@ async function generateEngineeringProjectWork(id, { reset = false, signal, reque
       });
       if (!sameEvidence(storage, Object.assign({}, ...members.map(member => artifactStorageSnapshot(member.config, localStorage))))) throw new Error('Source inputs changed during verification. Saved work is retained; retry.');
       notifyArtifactChange();
-    } else await finishEngineeringGeneration(program, 'ready');
+    } else await finishEngineeringGeneration(program, 'ready', null, { signal });
     if (empty.size) {
       const reviewWarning = 'No supported requirements in ' + members.filter(member => empty.has(member.id)).map(member => member.config.title).join(', ') + '. Drafts saved. Review the gaps before acceptance.';
       report(reviewWarning, { stage: 'complete', reviewWarning });

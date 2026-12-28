@@ -12,6 +12,7 @@ import { openCbaIndexedDB, readCbaRowsFromIndexedDB, writeCbaRowsToIndexedDB,
   prepareArchitecturePublication, recoverArchitecturePublication, flushArchitectureWrites, writeImportedArchitectureRunRecords,
   readPublishedArchitectureState } from './codeArchitectureStorage';
 import { putRawRecord } from '../code-architecture-storage/chunkedRecord';
+import * as architectureStages from '../code-architecture-context/architectureFollowOnStages';
 const fs=require('fs'), parser=require('@babel/parser'), traverse=require('@babel/traverse').default;
 const source=fs.readFileSync('src/App.js','utf8');
 let loadBody, baselineBody, kickoffBody;
@@ -79,7 +80,7 @@ test.each(['Publication failed', 'SOURCE_PUBLICATION_CONFLICT', 'AbortError'])('
   beginCbaLoad:api.beginLoad,publishCbaTableData:api.publishRows,startActivity(){},finishActivity(){},
   generateFunctionalDecompositionFromGitHub:()=>new Promise((resolve,reject)=>{rejectRun=reject;}),
  };
- const run=makeFunction(baselineBody,env)().catch(error=>error);
+ const run=makeFunction(baselineBody,{...architectureStages,...env})().catch(error=>error);
  await act(async()=>{});
  expect(loading).toBe(true);
  await render(B);scopeRef.current=B;await render(A);scopeRef.current=A;
@@ -114,6 +115,8 @@ test('hands only the published source to the selected follow-on workflow and rel
   expect(await readCbaRowsFromIndexedDB(A)).toEqual(fresh);
   await options.verifyArchitecture();
   expect(options.options).toEqual({software:true});
+  options.onProgress({stage:architectureStages.FOLLOW_ON_STAGE.software,message:'Saving software requirements…'});
+  options.onStageComplete(architectureStages.FOLLOW_ON_STAGE.software);
   return {software:1};
  });
  const env={
@@ -128,7 +131,7 @@ test('hands only the published source to the selected follow-on workflow and rel
   flushArchitectureWrites,readPublishedArchitectureState,codeSourceProvenance:()=>({}),upsertCodeArchitectureRepo(){},
   resultsReview:{legacyReviewEnabled:false},codeArchitectureMetricsSummary:()=>'',normalizeCodeArchitectureGroundingStats:()=>null,
   XHANDLE_IDB_NAME:'synthetic-database',XHANDLE_IDB_CBA_STORE:'copilot_baseline',
-  beginCbaLoad(){},publishCbaTableData(){},startActivity(){},finishActivity:finishes,
+  beginCbaLoad(){},publishCbaTableData(){},startActivity(){},updateActivity(){},finishActivity:finishes,
   getProjectOrganizationCalibration:()=>({}),codeHazardRunsRef:{current:{}},runArchitectureFollowOn:followOn,
   generateFunctionalDecompositionFromGitHub:async publish=>{
    await writeCbaRowsToIndexedDB(A,fresh);
@@ -136,10 +139,16 @@ test('hands only the published source to the selected follow-on workflow and rel
    return {rows:fresh,metadata:{storageSaved:true}};
   },
  };
- await makeFunction(baselineBody,env)({followOn:{software:true}});
+ await makeFunction(baselineBody,{...architectureStages,...env})({followOn:{software:true}});
  expect(followOn).toHaveBeenCalledWith(expect.objectContaining({project,repo:expect.objectContaining({id:repo.id}),cbaRows:fresh}));
  expect(finishes).toHaveBeenLastCalledWith('cba-A/repoA-follow-on','success','Saved 1 software requirement.');
- expect(status).toHaveBeenLastCalledWith(expect.objectContaining({scope:A,state:'complete'}));
+ const checkpoints=status.mock.calls.map(([value])=>value).filter(value=>typeof value==='object');
+ expect(checkpoints.map(({state,completedStages})=>[state,completedStages])).toEqual([
+  ['running',0],['running',1],['running',1],['running',2],['complete',2],
+ ]);
+ expect(status).toHaveBeenLastCalledWith(expect.objectContaining({
+  scope:A,state:'complete',stages:[architectureStages.ARCHITECTURE_STAGE,architectureStages.FOLLOW_ON_STAGE.software],
+ }));
  expect(env.codeArchitectureFollowOnPlans.current.size).toBe(0);
 });
 

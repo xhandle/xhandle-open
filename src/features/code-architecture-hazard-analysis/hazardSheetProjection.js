@@ -1,10 +1,11 @@
 import {createValueAssembler} from '../code-architecture-transfer/archiveValueStream';
 import {PAGED_HAZARD} from './hazardRowIndex';
+import {SAFETY_CSCI_COLUMN} from '../code-architecture-context/safetyCsciAllocation';
 
 const fields = new Set(['id','projectId','repoId','generatedSheets','organizationProfileProvenance']);
 const summaryFields = new Set(['Scenario ID','Operational Scenario','Operational Context ID','Context ID',
   'Source Records (Header = 1)','UCA / SD ID','Unsafe Control Action','Safety Significance',
-  'Safety Classification','Guide Phrase','Scenario Part','Function (From)','Control Action','Function (To)']);
+  'Safety Classification',SAFETY_CSCI_COLUMN,'Guide Phrase','Scenario Part','Function (From)','Control Action','Function (To)']);
 
 export function sheetReadOptions(run, audit = false) {
   if (!run[PAGED_HAZARD] || run[PAGED_HAZARD].kind === 'ordinal') return {};

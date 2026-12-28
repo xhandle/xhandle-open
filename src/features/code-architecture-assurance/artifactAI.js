@@ -2,11 +2,19 @@ import { getClaudeWorkflowDispatcher } from '../code-architecture-context/claude
 import { settingsFromAuth } from '../code-architecture-context/codeAnalysisRun';
 import { mapAnalysisWork, checkWorkAbort } from '../code-architecture-context/functionalWorkScheduler';
 import { waitForAnalysisRetry } from '../code-architecture-context/functionalAnalysisResponse';
-import { evidencePromptBytes, evidenceRequestInputBudget, evidenceRowsForOutput, evidenceSplitPoint } from '../code-architecture-context/evidenceRequestBudget';
+import { evidencePromptBytes, evidenceRequestInputBudget, evidenceSplitPoint } from '../code-architecture-context/evidenceRequestBudget';
 import { runScenarioPool } from '../code-architecture-hazard-analysis/scenarioStpaPool';
 import { hasCompleteRequirementCoverage } from '../code-architecture-transfer/requirementCoverage';
-import { draftEvidenceObligations, softwareObligationInputs, downstreamObligationInputs, obligationMetadata, supportingHazardEvidence, uniqueObligationEvidence } from './evidenceObligationDraft';
+import { draftEvidenceObligations, softwareObligationInputs, includeSafetyContext, downstreamObligationInputs, obligationMetadata, supportingHazardEvidence, uniqueObligationEvidence } from './evidenceObligationDraft';
+import {
+  softwareRequirementCatalog, softwareCatalogResponseIssue, softwareCatalogCoverage, reconcileSoftwareCatalogDrafts,
+  softwareDraftMergeProposals, applySoftwareDraftMerges,
+} from './softwareRequirementCatalog';
+import { requirementCsciKeys } from './requirementCsciMapping';
 import { softwareRequirementSource } from './softwareRequirementSource';
+import {
+  isSystemBoundarySafetyFinding, parseSafetyOwnerReferences, SAFETY_CSCI_COLUMN, SAFETY_OWNER_REFS_COLUMN,
+} from '../code-architecture-context/safetyCsciAllocation';
 import { backendURL, buildAIAuthOpts } from "../../components/backendConfig";
 import { ORGANIZATION_CONTEXT_HEADER } from '../../lib/organizationPromptPolicy';
 import { resultEvidenceText } from '../../lib/generatedResultPresentation';
@@ -212,8 +220,9 @@ async function callAssuranceModelUncached(payload, {
 const ASSURANCE_BATCH_MAX_BYTES = 48000;
 const ASSURANCE_BATCH_MAX_ROWS = 12;
 const ASSURANCE_SMALL_BATCH_ROWS = 5;
-export const SOFTWARE_HAZARD_EVIDENCE_BYTES = 8 * 1024 * 1024;
 const OBLIGATION_OUTPUT_TOKENS = 8000;
+const SOFTWARE_CATALOG_OUTPUT_TOKENS = 16000;
+const SOFTWARE_CATALOG_TARGETS = 72;
 const SOFTWARE_TRANSIENT_SPLIT_MIN_CHARS = 8000;
 const SOFTWARE_TRANSIENT_MAX_SPLIT_DEPTH = 2;
 
@@ -317,7 +326,6 @@ function compactRequirementCategoryForPrompt(row = {}, index, maxChars = 160) {
 
 const promptEncoder = typeof TextEncoder === 'undefined' ? null : new TextEncoder();
 const utf8Bytes = text => promptEncoder?.encode(text).byteLength ?? 3 * text.length;
-const promptBytes = value => utf8Bytes(JSON.stringify(value));
 const requestBudgetFailure = error => error.code === 'ASSURANCE_OUTPUT_LIMIT' || error.status === 413 ||
   (error.status === 400 && /token|context|too large|payload|reduce the length/i.test(error.message));
 
@@ -346,15 +354,13 @@ async function requestAssuranceBatches({
   recoverMissingSources = false,
   keepTogether,
   evidenceBudget = false,
-  systemEvidence = false,
+  catalog,
 }) {
   if (!rows.length) return [];
   const settings = settingsFromAuth(buildAIAuthOpts());
-  const maxTokens = evidenceBudget ? OBLIGATION_OUTPUT_TOKENS : undefined;
+  const maxTokens = catalog ? SOFTWARE_CATALOG_OUTPUT_TOKENS : evidenceBudget ? OBLIGATION_OUTPUT_TOKENS : undefined;
   const maxBytes = evidenceBudget ? evidenceRequestInputBudget(maxTokens, settings) : ASSURANCE_BATCH_MAX_BYTES;
-  // Reserve a quarter of the output for reasoning and longer obligations.
-  const maxRows = evidenceBudget && !systemEvidence
-    ? evidenceRowsForOutput(maxTokens * 0.75, responseKey === 'reviews' ? 90 : 200) : ASSURANCE_BATCH_MAX_ROWS;
+  const maxRows = catalog ? SOFTWARE_CATALOG_TARGETS : ASSURANCE_BATCH_MAX_ROWS;
   const validationSplitMinimum = responseIssue ? 1 : ASSURANCE_SMALL_BATCH_ROWS;
   const measure = evidenceBudget ? evidencePromptBytes : utf8Bytes;
   const bytesOf = value => measure(JSON.stringify(value));
@@ -365,7 +371,7 @@ async function requestAssuranceBatches({
     ...(targetKey ? { [targetKey]: Math.max(1, Math.ceil(rows.length * targetPerRow)) } : {}),
     ...(consolidation ? { chunkStart: start + 1, chunkSize: rows.length } : {}),
     ...(includeRange ? { rowStart: start + 1, rowEnd: indices ? indices.at(-1) + 1 : start + rows.length, rowCount: rows.length } : {}),
-    [rowKey]: rows,
+    ...(catalog ? catalog.payload(rows) : { [rowKey]: rows }),
   });
 
   // Project each source once and pack contiguous rows. Account for the largest
@@ -463,7 +469,7 @@ async function requestAssuranceBatches({
         const issue = responseIssue(payload, generated, { requireCoverage: !recoverMissingSources });
         if (issue) throw Object.assign(new SyntaxError(issue), { code: 'ASSURANCE_RESPONSE_CONTRACT' });
         if (recoverMissingSources) {
-          const covered = new Set(generated.flatMap(draft => draft.sourceIds));
+          const covered = catalog ? softwareCatalogCoverage(generated) : new Set(generated.flatMap(draft => draft.sourceIds));
           const missing = inputs.flatMap((input, index) => covered.has(input.id) ? [] : [{ input, index: indices?.[index] ?? start + index }]);
           if (missing.length) {
             const recovered = await requestChunk({
@@ -704,16 +710,14 @@ function hazardSafetyRequirementRows(hazardAnalysis = null, { includeStpaObligat
     if (!hazardObligationEligible(row, hazardAnalysis, includeStpaObligations)) return [];
     if (/^(HARA|FHA)$/i.test(hazardAnalysis?.hazardMethod || '') &&
         ( /needs review|not generated/i.test(pickField(row, ['Safety Significance Rationale'])) || (pickField(row, ['Safety Classification']) && !pickField(row, ['Safety Significance Rationale'])))) return [];
-    const originalText = pickField(row, [
+    const softwareCandidate = pickField(row, [
       "Software Safety Requirement",
       "Derived Safety Constraint / Requirement (Proposed)",
       "Safety Requirement",
       "Safety Requirements/Constraints",
-      "Safety Goal",
-      "System Requirement",
-      "Consolidated Requirement",
-      "Requirement",
     ]);
+    const systemCandidate = softwareCandidate ? '' : pickField(row, ["Safety Goal", "System Requirement"]);
+    const originalText = softwareCandidate || systemCandidate || pickField(row, ["Consolidated Requirement", "Requirement"]);
     const requirement = normalizeSafetyRequirementText(originalText);
     if (!requirement || /needs review|not generated/i.test(requirement)) return [];
     // A HARA goal is not itself a software allocation. New CBA results explicitly carry this column.
@@ -768,6 +772,7 @@ function hazardSafetyRequirementRows(hazardAnalysis = null, { includeStpaObligat
         revision: compactList([hazardAnalysis?.id, hazardAnalysis?.__xhandlePagedHazard?.revision || hazardAnalysis?.updatedAt]),
         architectureTraceId: pickField(row, ['Trace ID']),
         sourceTraceIds: splitIds(pickField(row, ['Source Trace IDs'])),
+        responsibleEndpoints: parseSafetyOwnerReferences(pickField(row, [SAFETY_OWNER_REFS_COLUMN])),
         originalArchitectureRow: pickField(row, ['Architecture Row Ref', 'Source Records (Header = 1)', 'Source CSV Record Numbers (Header = 1)']),
         sourceInterface: {
           fromFunction: pickField(row, ['Function (From) [Source]', 'Function (From)']),
@@ -781,7 +786,9 @@ function hazardSafetyRequirementRows(hazardAnalysis = null, { includeStpaObligat
         safetySignificanceRationale: pickField(row, ['Safety Significance Rationale']),
         classification: pickField(row, ['Safety Classification', 'Assessment Basis']),
         applicability: pickField(row, ['Safety Applicability', 'Applicability']),
-        allocation: pickField(row, ['Proposed Allocation', 'Requirement Allocation']),
+        analysisLevel: pickField(row, ['Analysis Level']),
+        csciMapping: pickField(row, [SAFETY_CSCI_COLUMN]),
+        allocation: pickField(row, ['Proposed Allocation', 'Requirement Allocation']) || (systemCandidate ? 'System' : ''),
       } } : {}),
       source: "hazard-derived",
     }, index)];
@@ -2906,7 +2913,8 @@ function assembleEvidenceObligation(kind, draft, supporting, contextual, fallbac
     ...contextualRefs.map(({ ref }) => ({ targetType: 'functional-row', targetId: ref.traceId, relationship: 'context' })),
     ...hazards.map(({ row }) => ({ targetType: 'hazard-row', targetId: row.hazardSummaryRef, relationship: 'derived-from' })),
   ];
-  const unlinkedHazard = hazards.some(entry => entry.mappingBasis === 'unresolved');
+  const unlinkedHazard = hazards.some(entry => entry.mappingBasis === 'unresolved' && !entry.csciKeys?.length &&
+    !isSystemBoundarySafetyFinding(entry.row.obligationHazardSource?.analysisLevel));
   const reviewIssues = [...new Set([...draft.reviewIssues,
     ...(unlinkedHazard ? ['The supplied reference did not identify a unique architecture allocation.'] : []),
     ...(hazards.some(entry => entry.mappingBasis === 'exact-interface') ? ['The saved interface matched. The original trace ID could not be verified.'] : []),
@@ -2931,6 +2939,7 @@ function assembleEvidenceObligation(kind, draft, supporting, contextual, fallbac
   const hazardSource = hazards[0]?.row;
   if (kind === ARTIFACT_KINDS.SOFTWARE) return createBaseArtifactRow(kind, {
     ...common,
+    csciKeys: requirementCsciKeys({ sourceArchitectureRefs: supportingRefs }),
     requirementText: draft.text,
     requirementType: hazards.some(entry => entry.row.requirementType === 'Safety-Related') ? 'Safety-Related' : 'Functional',
     priority: hazards.some(entry => entry.row.priority === 'High') ? 'High' : (fallback?.priority || 'Medium'),
@@ -2966,17 +2975,43 @@ function retainedObligation(kind, entry, issue) {
   const fallback = input.sourceType === 'architecture'
     ? fallbackSoftwareRequirement(row, entry.ref.rowIndex)
     : obligationStages[kind].fallback?.(row) || row;
-  const isHazard = input.sourceType === 'hazard';
-  const retained = assembleEvidenceObligation(kind, {
+  return assembleEvidenceObligation(kind, {
     actor: row.engineeringObligation?.actor || fallback.designElementName || row.subsystem || '',
-    text: (isHazard ? row.obligationHazardSource?.originalText : '') || fallback.requirementText || fallback.description || '',
+    text: fallback.requirementText || fallback.description || '',
     trigger: row.engineeringObligation?.trigger || '',
-    applicability: row.engineeringObligation?.applicability || row.obligationHazardSource?.applicability || '',
-    verificationObjectives: row.engineeringObligation?.verificationObjectives || (isHazard && input.verification ? [input.verification] : []),
+    applicability: row.engineeringObligation?.applicability || '',
+    verificationObjectives: row.engineeringObligation?.verificationObjectives || [],
     rationale: fallback.rationale,
     reviewIssues: [issue],
   }, [entry], [], fallback);
-  return isHazard ? { ...retained, source: 'hazard-derived' } : retained;
+}
+
+export function transferSoftwareSafetyRequirement(entry) {
+  const { row, csciKeys } = entry;
+  const hazard = row.obligationHazardSource;
+  const reviewIssues = csciKeys.length ? [] : [isSystemBoundarySafetyFinding(hazard?.analysisLevel)
+    ? 'The hazard analysis assigns this constraint at the system boundary.'
+    : 'Confirm which software component owns this saved safety requirement.'];
+  const draft = {
+    actor: hazard?.allocation || '',
+    text: hazard?.originalText || row.requirementText,
+    trigger: '',
+    applicability: hazard?.applicability || row.operatingConditions || '',
+    verificationObjectives: row.linkedVerification ? [row.linkedVerification] : [],
+    rationale: row.rationale,
+    reviewIssues,
+  };
+  const result = assembleEvidenceObligation(ARTIFACT_KINDS.SOFTWARE, draft, [entry], [], row);
+  return createBaseArtifactRow(ARTIFACT_KINDS.SOFTWARE, {
+    ...result,
+    csciKeys,
+    sourceTraceId: row.sourceTraceId || result.sourceTraceId,
+    derivedFromFunction: row.derivedFromFunction,
+    derivedFromInterface: row.derivedFromInterface,
+    linkedSourceCode: row.linkedSourceCode,
+    source: 'hazard-derived',
+    derivationStatus: csciKeys.length ? '' : 'partial',
+  });
 }
 
 function numberEvidenceObligations(rows, kind) {
@@ -2984,20 +3019,141 @@ function numberEvidenceObligations(rows, kind) {
   return rows.map((row, index) => ({ ...row, id: `${prefix}-${String(index + 1).padStart(3, '0')}` }));
 }
 
-async function deriveEvidenceStage(kind, entries, { projectName, repoName, onProgress, legacyBatches = false }) {
+async function deriveEvidenceStage(kind, entries, { projectName, repoName, onProgress }) {
   const systemEvidence = kind === ARTIFACT_KINDS.SYSTEM;
   return draftEvidenceObligations({
     entries, artifact: obligationStages[kind].artifact, projectName, repoName, onProgress, batchRows: ASSURANCE_BATCH_MAX_ROWS,
     requestBatches: options => requestAssuranceBatches({
-      ...options, systemEvidence, evidenceBudget: systemEvidence || (kind === ARTIFACT_KINDS.SOFTWARE && !legacyBatches),
+      ...options, evidenceBudget: systemEvidence,
     }),
     assemble: (draft, supporting, contextual) => assembleEvidenceObligation(kind, draft, supporting, contextual),
     preserve: (entry, issue) => retainedObligation(kind, entry, issue),
   });
 }
 
+function assembleCatalogSoftwareRequirement(draft, catalog) {
+  const kind = ARTIFACT_KINDS.SOFTWARE;
+  const owner = catalog.functions.get(draft.owner);
+  const described = draft.basis === 'description' || draft.basis === 'both';
+  const proposed = draft.basis === 'proposed';
+  const sourced = draft.sourceIds.flatMap(id => catalog.aliases.get(id));
+  const support = proposed ? [] : sourced;
+  const anchor = catalog.aliases.get(owner.anchor)[0];
+  const ownerContext = { ...anchor, ref: owner.ref };
+  const context = [...(proposed ? sourced : []), ownerContext];
+  const engineering = {
+    actor: owner.name, text: draft.text.trim(), trigger: '', applicability: '',
+    verificationObjectives: [draft.acceptanceCriteria], rationale: draft.rationale || '',
+    reviewIssues: draft.openItems.trim() ? [draft.openItems.trim()] : [],
+  };
+  const row = assembleEvidenceObligation(kind, engineering, support, context);
+  const ownerEvidence = described ? [{ type: 'architecture-function', sourceId: owner.sourceId,
+    revision: anchor.input.revision, role: 'supports' }] : [];
+  const evidence = uniqueObligationEvidence([...row.obligationEvidence, ...ownerEvidence]);
+  return createBaseArtifactRow(kind, {
+    ...row, title: draft.title, requirementType: draft.type, derivationBasis: draft.basis,
+    csciKeys: requirementCsciKeys({ sourceArchitectureRefs: [owner.ref] }),
+    derivedFromFunction: owner.name, allocatedFunctionId: owner.sourceId,
+    sourceTraceId: support[0]?.ref.traceId || owner.ref.traceId,
+    verificationMethod: draft.verificationMethod, linkedVerification: draft.acceptanceCriteria,
+    obligationEvidence: evidence, engineeringObligation: obligationMetadata(engineering, evidence),
+  });
+}
+
+async function reviewSoftwareCatalogDuplicates(drafts, onProgress) {
+  const proposals = softwareDraftMergeProposals(drafts);
+  if (!proposals.length) return drafts;
+  const batches = [];
+  for (let i = 0; i < proposals.length; i += 16) batches.push(proposals.slice(i, i + 16));
+  const forReview = ({ title, text, acceptanceCriteria, openItems, sourceIds }) => ({ title, text, acceptanceCriteria, openItems, sourceIds });
+  const responseIssue = ({ pairs }, results) => {
+    const pending = new Set(pairs.map(pair => pair.id));
+    if (!Array.isArray(results) || results.some(result => !pending.delete(result?.id) ||
+        !['left', 'right', 'separate'].includes(result.keep))) return 'Duplicate decisions used an invalid pair or disposition.';
+    return '';
+  };
+  const errorLabel = 'Checking possible duplicate software requirements';
+  onProgress?.({ message: `${errorLabel}…` });
+  const decisions = await mapAnalysisWork(batches, async (batch, _index, signal) => {
+    const progress = Object.assign(update => onProgress?.(update), onProgress, { signal });
+    const payload = {
+      task: 'review_software_requirement_duplicates_v1',
+      instructions: [
+        'Each pair already has the same owning function and requirement type. Decide whether the obligations are semantic duplicates.',
+        'Keep them separate if they differ in trigger, inputs, conditions, limits, output, caller, timing, failure response, or testable intent. Distinct source IDs can support the same behavior.',
+        'Return left or right only if the selected original statement expresses the complete obligation and can retain both sets of acceptance criteria. Pick the clearer, more specific statement. Otherwise return separate, including cases where a rewrite would be needed.',
+        'Return only JSON. Do not write new requirement text.',
+      ],
+      pairs: batch.map(({ id, left, right }) => ({ id, left: forReview(drafts[left]), right: forReview(drafts[right]) })),
+      schema: { decisions: [{ id: 'pair ID', keep: 'left | right | separate' }] },
+    };
+    try {
+      const raw = await callAssuranceModel(payload, {
+        responseKey: 'decisions', responseIssue, errorLabel, timeoutMs: 60000, maxTokens: 2400, onProgress: progress,
+        systemPrompt: 'You are reviewing a shortlist of potentially equivalent software requirements.',
+      });
+      checkWorkAbort(signal);
+      const results = extractJson(raw).decisions;
+      return responseIssue(payload, results) ? [] : results.filter(result => result.keep !== 'separate');
+    } catch (error) {
+      checkWorkAbort(signal);
+      if (error.name === 'AbortError') throw error;
+      return [];
+    }
+  }, { concurrency: 2, signal: onProgress?.signal });
+  return applySoftwareDraftMerges(drafts, proposals, decisions.flat());
+}
+
+async function deriveSoftwareCatalogRequirements(entries, { projectName, repoName, onProgress }) {
+  const catalog = softwareRequirementCatalog(entries);
+  const drafted = await requestAssuranceBatches({
+    basePayload: {
+      task: 'derive_software_requirements_from_catalog_v1', artifact: 'software requirements', projectName, repoName,
+      instructions: [
+        'Read the function catalog and exchanges together. Draft one standalone, testable shall statement per independently verifiable behavior.',
+        'Use a supplied eligible function ID as the owner. Functions and exchanges can support multiple obligations. Consolidate semantically equivalent behavior across exchanges, such as several callers depending on one shared interface contract. Keep different triggers, limits, failure responses and outputs separate.',
+        'Cover every target function as owner of at least one requirement, and every target exchange as supporting evidence for at least one requirement. Other functions and exchanges are context for those targets.',
+        'Use basis description with no exchange IDs only for behavior present in the owner description. Use interaction or both for requirements supported by exchanges. A related owner outside both endpoints needs a short shared-contract rationale.',
+        'Use Proposed constraint and basis proposed only for a suggested constraint clearly distinguished from observed behavior. Proposals do not satisfy coverage.',
+        'Treat savedSafetyConstraints as requirements already imported. Avoid restating them. Derive the remaining functional behavior from the supplied architecture.',
+        'Give a concise verification method and observable acceptance criteria. Leave unknown interfaces, limits, applicability or failure policy in openItems. Preserve inferred bindings as uncertainties; do not invent values or imply the proposed tests have been run.',
+        'Return only the requested JSON, keeping fields concise.',
+      ],
+      schema: { obligations: [{
+        owner: 'eligible function ID', title: 'short behavior name', type: 'Functional | Interface | Proposed constraint',
+        basis: 'interaction | description | both | proposed', sourceIds: ['exact supporting exchange IDs'],
+        text: 'a single shall statement', verificationMethod: 'e.g. Integration test',
+        acceptanceCriteria: 'observable acceptance criteria', openItems: 'unresolved decisions or empty',
+        rationale: 'short shared-contract rationale if the owner is outside an exchange; otherwise empty',
+      }] },
+    },
+    rows: catalog.targets, compactRow: target => target, keepTogether: target => target.group, catalog, responseKey: 'obligations',
+    systemPrompt: 'You are a software systems engineer deriving requirements from an existing functional architecture.',
+    errorLabel: 'Drafting software requirements from the architecture catalog', onProgress,
+    consolidation: true, timeoutMs: 300000, evidenceBudget: true,
+    responseIssue: softwareCatalogResponseIssue, recoverMissingSources: true,
+  });
+  const retained = new Map();
+  const result = [];
+  const named = reconcileSoftwareCatalogDrafts(drafted, catalog.functions);
+  for (const draft of await reviewSoftwareCatalogDuplicates(named, onProgress)) {
+    if (draft.derivationStatus !== 'partial') {
+      result.push(assembleCatalogSoftwareRequirement(draft, catalog));
+      continue;
+    }
+    const owner = catalog.functions.get(draft.id);
+    for (const entry of catalog.aliases.get(owner?.anchor || draft.id)) {
+      if (!retained.has(entry.input.id)) {
+        const fallback = owner ? { ...entry, ref: owner.ref } : entry;
+        retained.set(entry.input.id, retainedObligation(ARTIFACT_KINDS.SOFTWARE, fallback, draft.retentionIssue));
+      }
+    }
+  }
+  return [...result, ...retained.values()];
+}
+
 async function deriveSoftwareObligationDraft({
-  cbaRows = [], hazardAnalysis = null, projectName = '', repoName = '', onProgress = null, selectedHazards, architectureEvidence, legacyBatches,
+  cbaRows = [], hazardAnalysis = null, projectName = '', repoName = '', onProgress = null, architectureEvidence,
 } = {}) {
   assertHazardRequirementsReady(hazardAnalysis);
   cbaRows = softwareRequirementSource(cbaRows).rows;
@@ -3005,39 +3161,35 @@ async function deriveSoftwareObligationDraft({
   const evidence = { failedBatches: 0, failures: [] };
   const progress = update => onProgress?.(update);
   Object.assign(progress, onProgress, { derivationEvidence: evidence });
-  progress({ message: 'Indexing architecture neighborhoods and saved hazard obligations…' });
-  const safetyRows = selectedHazards || [];
-  const retainedSafetyRows = [];
-  let hazardRows = 0, eligible = 0, hazardBytes = 0;
-  if (selectedHazards === undefined) {
-    for await (const batch of streamHazardSoftwareRequirements(hazardAnalysis, { signal: onProgress?.signal, includeStpaObligations: true })) {
-      hazardRows += batch.scanned;
-      eligible += batch.eligible;
-      for (const row of batch.rows) {
-        hazardBytes += promptBytes(row);
-        if (hazardBytes <= SOFTWARE_HAZARD_EVIDENCE_BYTES) safetyRows.push(row);
-        else retainedSafetyRows.push(row);
+  progress({ message: 'Indexing architecture capabilities and transferring saved safety requirements…' });
+  const architecture = architectureEvidence || softwareObligationInputs(cbaRows);
+  const imported = [];
+  let hazardRows = 0, eligible = 0, external = 0, unresolvedMappings = 0;
+  for await (const batch of streamHazardSoftwareRequirements(hazardAnalysis, { signal: onProgress?.signal, includeStpaObligations: true })) {
+    hazardRows += batch.scanned;
+    eligible += batch.eligible;
+    for (const row of batch.rows) {
+      const entry = architecture.safetyEvidence(row);
+      if (entry.mappingBasis === 'external') {
+        external++;
+        continue;
       }
+      if (!entry.csciKeys.length) unresolvedMappings++;
+      includeSafetyContext(entry);
+      imported.push(transferSoftwareSafetyRequirement(entry));
     }
   }
-  const { entries, unresolved } = (architectureEvidence || softwareObligationInputs(cbaRows)).withSafetyRows(safetyRows);
-  const drafted = await deriveEvidenceStage(ARTIFACT_KINDS.SOFTWARE, entries, { projectName, repoName, onProgress: progress, legacyBatches });
-  const rows = numberEvidenceObligations([
-    ...drafted,
-    ...unresolved.map(entry => retainedObligation(ARTIFACT_KINDS.SOFTWARE, entry, entry.mappingBasis === 'external'
-      ? 'The saved source allocates this obligation outside the software boundary.'
-      : 'The saved hazard obligation has no unique software allocation.')),
-  ], ARTIFACT_KINDS.SOFTWARE);
-  for (const row of retainedSafetyRows) rows.push(row);
-  const importedSafetyRows = safetyRows.length + retainedSafetyRows.length;
+  const drafted = await deriveSoftwareCatalogRequirements(architecture.entries, { projectName, repoName, onProgress: progress });
+  const rows = [...numberEvidenceObligations(drafted, ARTIFACT_KINDS.SOFTWARE), ...imported];
   rows.derivationReport = {
     ...evidence, evidenceBased: true,
-    functionalRows: rows.length,
+    functionalRows: drafted.length,
+    failedArchitectureGeneration: Boolean(evidence.failedBatches && drafted.every(row => row.derivationStatus === 'partial')),
     partialRows: rows.filter(row => row.derivationStatus === 'partial').length,
     fallbackRows: rows.filter(row => /fallback/.test(row.source)).length,
-    hazardRows, importedSafetyRows, excludedSafetyRows: hazardRows - eligible,
-    missingRequirementRows: Math.max(0, eligible - importedSafetyRows),
-    unresolvedMappings: unresolved.filter(entry => entry.mappingBasis === 'unresolved').length,
+    hazardRows, importedSafetyRows: imported.length, excludedSafetyRows: hazardRows - eligible + external,
+    missingRequirementRows: Math.max(0, eligible - external - imported.length),
+    unresolvedMappings,
   };
   return rows;
 }

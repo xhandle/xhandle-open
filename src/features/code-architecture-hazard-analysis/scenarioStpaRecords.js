@@ -141,6 +141,11 @@ export function parseScenarioRecords(response, records, version = 6, governed = 
     if (version === 6 && !action.decisions[key].applicable) report(action,key+' has findings but is marked inapplicable',i);
     if (key === 'D' && !action.duration) report(action,'has a D finding but duration is marked no',i);
     const finding = {fallback:specific === '-' && refs.length > 0,context,deviation,hazardIds,cause,requirement,verification,refs,allocation};
+    const owners = plan.contract?.records[i]?.responsibleEndpoints;
+    if (owners) {
+      finding.responsibleEndpoints = action.level === 'SD' &&
+        owners.every(owner=>specific !== '-' && refs.includes(owner.sourceRowId)) ? owners : [];
+    }
     action.findings.get(key).push(finding);
     findings.push({action,key,finding});
   }

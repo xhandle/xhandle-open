@@ -8,7 +8,8 @@ import { captureHazardAnalysisSources, captureSavedSafetyRequirementSources } fr
 import { hazardRequirementOwners } from './requirementSafety';
 import { isSafetyArtifact } from './safetyArtifactTypes';
 import { captureConsolidatedHazardSources } from './hazardTrackingSources';
-import { requirementDiagramSources, upstreamRequirementTemplate } from './requirementDerivation';
+import { importsCodeRequirements, requirementDiagramSources, upstreamRequirementTemplate } from './requirementDerivation';
+import { captureCodeRequirementEntries } from './codeRequirementImport';
 import { captureRequirementSources } from './requirementDerivationSources';
 import { compactDocumentEvidence, EVIDENCE_DIGEST_PREFIX, usesCompactEvidence } from './evidenceFingerprint';
 
@@ -77,13 +78,14 @@ export function captureSources(config, storage = localStorage, architectureEntri
   const manifest = { modules, entries };
   // Architecture snapshots are saved evidence, not a single AI request. Request
   // sizes are bounded separately by the generation pipeline's evidence review.
-  if (config.templateId === 'architecture' || config.templateId === 'hazard-tracking-list') {
+  const codeImport = importsCodeRequirements(config);
+  if (config.templateId === 'architecture' || config.templateId === 'hazard-tracking-list' || codeImport) {
     // A saved diagram is an exact source snapshot, not a generated narrative.
     // Its capacity is governed by persistent storage, not AI document budgets.
   } else if (architectureEntries.length || isSafetyArtifact(config.templateId)) {
     if (sourceManifestSize(manifest) > DOCUMENT_EVIDENCE_LIMIT) throw new Error('Selected sources exceed the saved supporting-evidence limit. Use a focused source scope.');
   } else if (JSON.stringify(manifest).length > 350000) throw new Error('Selected sources exceed the generation context limit. Select fewer modules or create a focused source module.');
-  const organizationPromptIdentity = getOrganizationPromptContext({storage, projectId: ''}).identity;
+  const organizationPromptIdentity = codeImport ? null : getOrganizationPromptContext({storage, projectId: ''}).identity;
   onProgress?.({ stage: 'Fingerprinting selected document sources' });
   const fingerprint = compact ? { ...manifest, entries: compactDocumentEvidence(entries) } : manifest;
   const hash = (compact ? EVIDENCE_DIGEST_PREFIX : '') + semanticHash(organizationPromptIdentity ? {...fingerprint, organizationPromptIdentity} : fingerprint, {
@@ -95,6 +97,11 @@ export function captureSources(config, storage = localStorage, architectureEntri
 // Read external stores before opening an artifact write transaction.
 export async function captureLiveSourcesInline(config, storage = localStorage, options = {}) {
   validateConfig(config); assertOwner(config, storage);
+  if (importsCodeRequirements(config)) {
+    options.onProgress?.({ stage: 'Reading saved Code-Based Architecture requirements' });
+    const entries = await captureCodeRequirementEntries(config, storage, options);
+    return captureSources({ ...config, sources: [], scenarioSources: [], notes: '', projectNotes: {} }, storage, entries, options.onProgress);
+  }
   const report = options.reportSaveStages ? options.onProgress : undefined;
   const hazardProgress = report && (progress => report({
     stage: 'Reading saved hazard analysis',

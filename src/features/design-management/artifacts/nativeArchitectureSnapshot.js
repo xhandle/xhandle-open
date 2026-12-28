@@ -13,7 +13,9 @@ export function nativeArchitectureState(diagram, onPresentationChange) {
   // Source-project bundling is a display preference, not imported evidence.
   // Start with individual relationships, then restore only this artifact's own
   // saved preferences below. Never overwrite its immutable source snapshot.
-  values.set(key + ':edge-aggregation:v1', JSON.stringify({ aggregateAll: false, aggregateBidirectionalAll: false }));
+  if (!saved?.subsystemEndpoints) {
+    values.set(key + ':edge-aggregation:v1', JSON.stringify({ aggregateAll: false, aggregateBidirectionalAll: false }));
+  }
   const removed = new Set();
   for (const [suffix, value] of Object.entries(diagram.presentation?.storage || {})) {
     if (value === null && suffix === ':edge-aggregation:v1') continue;

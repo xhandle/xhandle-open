@@ -168,7 +168,7 @@ test('shows fallback and hazard-import diagnostics rather than an unqualified su
  await generate();
  expect(host.textContent).toContain('Derivation incomplete.');
  expect(host.textContent).not.toMatch(/for review|needs review/i);
- expect(host.textContent).toContain('2 excluded by safety significance');
+ expect(host.textContent).toContain('2 excluded');
  expect(host.textContent).toContain('1 missing requirement text');
 });
 

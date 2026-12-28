@@ -1,5 +1,6 @@
 import { architectureDescription, architectureEditableSections } from './architectureDescription';
 import { artifactMarkdown } from './artifactExport';
+import { CODE_REQUIREMENT_IMPORT } from './requirementDerivation';
 
 const meta = { id: 'architecture', title: 'Vehicle architecture', templateId: 'architecture', config: { system: 'Vehicle', architectureKind: 'code-based' } };
 const diagram = { id: 'diagram', title: 'Vehicle implementation', sourceType: 'architecture-diagram', workspaceType: 'code-architecture', abstraction: 'csc', snapshot: {
@@ -50,4 +51,19 @@ test('edited architecture prose is exported once without changing the source sna
   expect(markdown.split('Curated architecture description.')).toHaveLength(2);
   expect(markdown).not.toContain(section.paragraphs[0].text);
   expect(JSON.stringify(manifest)).toBe(before);
+});
+
+test('handoff architecture exports omit the fifth section from existing saved revisions', () => {
+  const handoff = { ...meta, config: { ...meta.config, requirementDerivation: CODE_REQUIREMENT_IMPORT } };
+  const review = architectureEditableSections(meta, manifest).find(section => section.id === 'review');
+  const revision = { number: 1, sources: manifest, objects: [
+    { ...review.object, manual: true },
+    { ...review.paragraphs[0].object, text: 'Previous evidence review.', manual: true },
+  ] };
+  const images = { diagram: 'data:image/png;base64,fixture' };
+  const markdown = artifactMarkdown(handoff, revision, images);
+  expect(markdown).toContain('## Interfaces and interactions');
+  expect(markdown).not.toContain('Scope of evidence');
+  expect(markdown).not.toContain('Previous evidence review.');
+  expect(artifactMarkdown(meta, revision, images)).toContain('Previous evidence review.');
 });

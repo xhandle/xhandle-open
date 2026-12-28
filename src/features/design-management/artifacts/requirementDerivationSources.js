@@ -59,7 +59,7 @@ async function readSource(tx, meta) {
   };
   if (revision) return entries(revision.objects, revision.number);
   const job = await readStoredArtifact(tx.objectStore('jobs'), meta.id);
-  if (!job || job.state !== 'ready' || job.baseRevision !== meta.revision || getTemplate(meta.templateId).sections.some(section => !job.sections[section.id])) {
+  if (!job || job.state !== 'ready' || job.baseRevision !== meta.revision || getTemplate(meta.templateId, meta.config).sections.some(section => !job.sections[section.id])) {
     throw new Error(`Finish generating the ${getTemplate(meta.templateId).name} before deriving this specification.`);
   }
   return entries(mergeProposal([], Object.values(job.sections).flat()), meta.revision + 1);

@@ -1,11 +1,22 @@
 import { getTemplate } from './artifactModel';
 import { CODE_ABSTRACTIONS } from './codeArchitectureAbstraction';
+import { CODE_REQUIREMENT_IMPORT } from './requirementDerivation';
+import { codeContextId, codeContextTitles } from './codeArtifactNarrative';
 
 const excerpt = value => {
   const text = String(value || '').replace(/\s+/g, ' ').trim();
   return text.length > 480 ? `${text.slice(0, 477)}…` : text;
 };
 const names = nodes => nodes.slice(0, 6).map(node => node.label).join(', ') + (nodes.length > 6 ? ` and ${nodes.length - 6} others` : '');
+const isCodeHandoff = meta => meta.config?.requirementDerivation === CODE_REQUIREMENT_IMPORT;
+
+export function showArchitectureAnnotation(meta, object) {
+  if (!isCodeHandoff(meta)) return true;
+  const id = `${meta.id}:description:review`;
+  const sectionId = getTemplate('architecture').sections[0].id;
+  return object.id !== id && !object.id.startsWith(`${id}:`) &&
+    !Object.keys(codeContextTitles).some(key => object.id === codeContextId(meta.id, sectionId, key));
+}
 
 // A concise, deterministic reading of the saved revision, not new engineering
 // claims. Never expand aggregate members or the full functional decomposition.
@@ -52,7 +63,7 @@ export function architectureDescription(meta, manifest) {
     if (!edges.length) interactions.push({ text: 'No relationships are recorded in this snapshot. Interfaces and interactions cannot be described from this diagram alone.', references: [diagramRef] });
     add(`diagram-${index}-interfaces`, 'Interfaces and interactions', interactions);
   });
-  add('review', 'Scope of evidence', [{ text: 'This description summarizes saved architecture evidence. Relationship labels alone do not define interface contracts, timing budgets, deployment arrangements or verification results.', references: [] }]);
+  if (!isCodeHandoff(meta)) add('review', 'Scope of evidence', [{ text: 'This description summarizes saved architecture evidence. Relationship labels alone do not define interface contracts, timing budgets, deployment arrangements or verification results.', references: [] }]);
   return sections;
 }
 
@@ -61,21 +72,28 @@ export function architectureEditableSections(meta, manifest, objects = []) {
   const saved = new Map(objects.map(object => [object.id, object]));
   const sources = new Map((manifest?.entries || []).map(source => [source.id, source]));
   const sectionId = getTemplate('architecture').sections[0].id;
+  const referencesFor = object => (object.sourceIds || []).map(sourceId => {
+    const source = sources.get(sourceId);
+    return { sourceId, diagramId: source?.diagramId || sourceId, elementId: source?.elementId, title: source?.title || 'Supporting source' };
+  });
   return architectureDescription(meta, manifest).map(section => {
     const id = `${meta.id}:description:${section.id}`;
     const object = saved.get(id) || { id, sectionId, parentId: null, kind: 'section', title: section.title, text: '', sourceIds: [] };
-    return { ...section, object, paragraphs: section.paragraphs.map((paragraph, index) => {
+    const narrative = section.id === 'scope' && isCodeHandoff(meta)
+      ? Object.keys(codeContextTitles).map(key => saved.get(codeContextId(meta.id, sectionId, key))).filter(row => row && !row.deleted)
+      : [];
+    const generatedParagraphs = narrative.map(row => ({ text: row.text, references: referencesFor(row), object: row }));
+    const sourceParagraphs = section.paragraphs.map((paragraph, index) => {
       const paragraphId = `${id}:p:${index}`;
       const edited = saved.get(paragraphId);
-      const references = edited ? (edited.sourceIds || []).map(sourceId => {
-        const source = sources.get(sourceId);
-        return { sourceId, diagramId: source?.diagramId || sourceId, elementId: source?.elementId, title: source?.title || 'Supporting source' };
-      }) : paragraph.references;
+      if (narrative.length === 2 && !edited) return null;
+      const references = edited ? referencesFor(edited) : paragraph.references;
       return { ...paragraph, references, object: edited || {
         id: paragraphId, sectionId, parentId: id, kind: 'narrative', title: `${section.title} — ${index + 1}`,
         text: paragraph.text, sourceIds: [...new Set(paragraph.references.map(reference => reference.sourceId).filter(Boolean))]
       } };
-    }).filter(paragraph => !paragraph.object.deleted) };
+    }).filter(paragraph => paragraph && !paragraph.object.deleted);
+    return { ...section, object, paragraphs: [...generatedParagraphs, ...sourceParagraphs] };
   }).filter(section => !section.object.deleted);
 }
 

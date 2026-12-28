@@ -42,7 +42,11 @@ export function prepareCitationEdits(data,issues,version = 6) {
   let index = 0;
   const apply = record => {
     const sourceRowIds = edits.get(index++);
-    return sourceRowIds ? {...record,sourceRowIds} : record;
+    if (!sourceRowIds) return record;
+    return {
+      ...record,sourceRowIds,
+      ...(record.responsibleEndpoints?.some(owner=>!sourceRowIds.includes(owner.sourceRowId)) ? {responsibleEndpoints:[]} : {}),
+    };
   };
   // Walk in the same order as flatten(), preserving labels and format for review.
   const updated = data.records ? {...data,records:data.records.map(apply)} :

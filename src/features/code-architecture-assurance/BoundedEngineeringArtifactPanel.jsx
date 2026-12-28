@@ -87,7 +87,8 @@ export default function BoundedEngineeringArtifactPanel({
       if(source?.__xhandlePagedHazard?.kind!=='ordinal'){
         const rows=await DERIVE_BY_KIND[kind]({cbaRows:softwareRequirementSource(cbaRows).rows,hazardAnalysis:source,projectName:project?.name,repoName:repo?.repoName,onProgress});
         if (!rows.length) throw new Error('No software requirements were generated.');
-        if (rows.derivationReport?.failedBatches && rows.every(row => row.derivationStatus === 'partial')) {
+        if (rows.derivationReport?.failedArchitectureGeneration ||
+            (rows.derivationReport?.failedBatches && rows.every(row => row.derivationStatus === 'partial'))) {
           throw new Error('Requirement derivation could not be completed. The saved requirements remain available.');
         }
         if(controller.signal.aborted)throw new DOMException('Requirement derivation stopped.','AbortError');

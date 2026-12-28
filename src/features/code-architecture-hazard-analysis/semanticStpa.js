@@ -135,11 +135,11 @@ export function validatePlan(plan,allowed) {
 // Use compact keys only on the model wire. Restore named fields before the
 // existing contract, citation checks, recovery editor and report builder.
 const aliases={context:'c',unsafeAction:'u',causalScenario:'p',derivedConstraint:'d',verification:'v',
-  allocation:'a',sourceRowIds:'s',significance:'g',significanceBasis:'b',verificationType:'t',hazardNumbers:'h'};
+  allocation:'a',sourceRowIds:'s',significance:'g',significanceBasis:'b',verificationType:'t',hazardNumbers:'h',responsibleEndpoints:'o'};
 // Translate only explicit field identifiers in static prose. Ordinary words
 // like context and allocation may also refer to the scenario or action.
 export function compactFindingInstructions(text) {
-  return text.replace(/\b(sourceRowIds|hazardNumbers|significanceBasis|derivedConstraint|verificationType)\b/g,key=>aliases[key]);
+  return text.replace(/\b(sourceRowIds|hazardNumbers|significanceBasis|derivedConstraint|verificationType|responsibleEndpoints)\b/g,key=>aliases[key]);
 }
 export function compactSchema(schema,compactDecisions=false,sharedText=false) {
   if (sharedText) {
@@ -161,7 +161,7 @@ export function compactSchema(schema,compactDecisions=false,sharedText=false) {
   }
   const f=schema.$defs.finding;
   f.properties=Object.fromEntries(Object.entries(f.properties).map(([k,v])=>[aliases[k]||k,v]));
-  f.required=Object.keys(f.properties);
+  f.required=f.required.map(key=>aliases[key]||key);
   schema.properties.links={type:'array',items:{type:'array',description:'[fromActionIndex,toActionIndex,type,hypothesis]'}};
   schema.required.push('links');
   return schema;

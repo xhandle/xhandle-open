@@ -1,5 +1,52 @@
 import {architectureRowScopes,architectureEndpointResolver,architectureScopeKey} from './architectureSceneScope';
 
+export const CSCI_OVERVIEW_PAGE_SIZE = 24;
+export const csciOverviewStorageKey = (storageKey, firstGroup) => `${storageKey || 'diagram'}:csci-overview:interfaces:${firstGroup || 'empty'}`;
+export const CSCI_OVERVIEW_LAYOUT_FIELDS = ['', ':groups:v1', ':manual:v1', ':element-sizes:v1',
+  ':edge-aggregation:v1', ':edge-routing:v1', ':comments:v1', ':initial-layout:v1', ':safety-highlights:v1'];
+
+function compact(text, limit) {
+  const value = text.replace(/\s+/g, ' ').trim();
+  return value.length > limit ? value.slice(0, limit - 1).trimEnd() + '…' : value;
+}
+
+function interfaceLabel({ examples, count }) {
+  if (!examples?.length) return count === 1 ? '1 relationship' : count + ' relationships';
+  if (examples.length === 1) return compact(examples[0], 44) + (count > 1 ? ' ×' + count : '');
+  const combined = examples.join(' · ');
+  return combined.length <= 48 && examples.length === count
+    ? combined
+    : compact(examples[0], 32) + ' +' + (count - 1);
+}
+
+export function csciOverviewGraph(groups, allGroups, interfaces) {
+  const visible = new Set(groups.map(group => group.key));
+  const names = new Map();
+  for (const { key } of allGroups) {
+    const name = JSON.parse(key)[1];
+    names.set(name, (names.get(name) || 0) + 1);
+  }
+  const labels = Object.fromEntries(groups.map(({ key }) => {
+    const [parent, name] = JSON.parse(key);
+    return ['n:' + key, names.get(name) > 1 ? name + ' · ' + parent : name];
+  }));
+  const rows = [], isolated = new Set(visible);
+  let boundary = 0;
+  for (const edge of interfaces) {
+    const from = visible.has(edge.source), to = visible.has(edge.target);
+    if (from !== to) boundary++;
+    if (!from || !to || edge.source === edge.target) continue;
+    rows.push({
+      fromFunction: edge.source, toFunction: edge.target,
+      controlAction: interfaceLabel(edge), controlDetails: edge.examples?.join('\n'),
+    });
+    isolated.delete(edge.source);
+    isolated.delete(edge.target);
+  }
+  for (const key of isolated) rows.push({ fromFunction: key, toFunction: '', controlAction: '' });
+  return { boundary, rows, labels, visible };
+}
+
 // Summarize saved allocations without constructing the detailed function graph.
 export async function scanCsciOverview(rows, {signal} = {}) {
   const groups=new Map(), interfaces=new Map();

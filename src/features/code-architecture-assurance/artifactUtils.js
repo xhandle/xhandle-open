@@ -2,6 +2,8 @@ import { createArtifactMemoryCache, serializeArtifactFallback } from './artifact
 import { functionalSourceIndex } from '../code-architecture-context/functionalModel';
 import { codeSourceProvenance } from '../code-architecture-context/codeSourceIdentity';
 import { ARTIFACT_DEFINITIONS, ARTIFACT_KINDS } from "./artifactDefinitions";
+import { architectureScopeKey } from '../../components/architectureSceneScope';
+import { requirementCsciLabel } from './requirementCsciMapping';
 
 export function makeId(prefix = "artifact") {
   return typeof crypto !== "undefined" && crypto.randomUUID
@@ -294,8 +296,8 @@ async function writeArtifactRowsToDb(key, rows, revision) {
   }).finally(() => db.close?.());
 }
 
-function localArtifactRecord(key) {
-  const raw = localStorage.getItem(key);
+function localArtifactRecord(key, storage = localStorage) {
+  const raw = storage.getItem(key);
   if (raw == null) return null;
   const parsed = JSON.parse(raw);
   if (Array.isArray(parsed)) return { rows: parsed, revision: 0 };
@@ -304,11 +306,11 @@ function localArtifactRecord(key) {
 }
 
 // Discovery needs only the legacy publication revision, never its row chunks.
-export async function readArtifactStorageRevision(kind,projectId,repoId){
+export async function readArtifactStorageRevision(kind,projectId,repoId,storage){
   const key=storageKeyFor(kind,projectId,repoId);
   const pending=artifactWrites.get(key);if(pending)await pending;
   let localRevision=0;
-  try{localRevision=localArtifactRecord(key)?.revision || 0;}catch{}
+  try{localRevision=localArtifactRecord(key,storage)?.revision || 0;}catch{}
   if(typeof indexedDB==='undefined' || indexedDB.databases && !(await indexedDB.databases()).some(db=>db.name===ARTIFACT_DB_NAME))return localRevision;
   const db=await openArtifactDb();
   try{return Math.max(localRevision,await new Promise((resolve,reject)=>{const request=db.transaction(ARTIFACT_STORE).objectStore(ARTIFACT_STORE).get(key);request.onsuccess=()=>resolve(request.result?.revision || 0);request.onerror=()=>reject(request.error);}));}
@@ -340,20 +342,24 @@ export function loadArtifactRowsAsync(kind, projectId, repoId) {
   return entry.promise;
 }
 
-async function readLatestArtifactRows(kind, projectId, repoId) {
+export function readSavedArtifactRows(kind, projectId, repoId, { storage, signal }) {
+  return readLatestArtifactRows(kind, projectId, repoId, { storage, signal, savedOnly: true });
+}
+
+async function readLatestArtifactRows(kind, projectId, repoId, options = {}) {
   if (kind === ARTIFACT_KINDS.SOFTWARE && typeof indexedDB !== 'undefined') {
     const {readBoundedArtifactRows} = await import('./readBoundedArtifactRows');
-    const paged = await readBoundedArtifactRows(kind, projectId, repoId);
+    const paged = await readBoundedArtifactRows(kind, projectId, repoId, { signal: options.signal, storage: options.storage });
     if (paged !== null) return paged;
   }
   const key = storageKeyFor(kind, projectId, repoId);
   // A notification/read must observe the completed write, never an older snapshot.
-  if (unsavedArtifactRows.has(key)) return unsavedArtifactRows.get(key);
+  if (!options.savedOnly && unsavedArtifactRows.has(key)) return unsavedArtifactRows.get(key);
   const pending = artifactWrites.get(key);
   if (pending) await pending;
   const version = artifactWriteVersions.get(key);
   let local = null, localError = null;
-  try { local = localArtifactRecord(key); } catch (error) { localError = error; }
+  try { local = localArtifactRecord(key, options.storage); } catch (error) { localError = error; }
   let stored;
   try { stored = await readArtifactRowsFromDb(key); }
   catch (error) {
@@ -361,11 +367,11 @@ async function readLatestArtifactRows(kind, projectId, repoId) {
     stored = null;
   }
   // Retry if a write began while the read was in flight.
-  if (artifactWrites.get(key) || version !== artifactWriteVersions.get(key)) return readLatestArtifactRows(kind, projectId, repoId);
+  if (artifactWrites.get(key) || version !== artifactWriteVersions.get(key)) return readLatestArtifactRows(kind, projectId, repoId, options);
   const record = local && (!stored || local.revision > stored.revision) ? local : stored;
   if (!record && localError) throw localError;
   const rows = record?.rows || [];
-  if (!deletingProjects.has(String(projectId))) artifactRowsMemoryCache.set(key, rows);
+  if (!options.savedOnly && !deletingProjects.has(String(projectId))) artifactRowsMemoryCache.set(key, rows);
   return rows;
 }
 
@@ -479,6 +485,8 @@ export function architectureRefFromFunctionalRow(row = {}, rowIndex = 0, mode = 
     fromFile: row.fromFile || "",
     toFile: row.toFile || "",
     mode,
+    ...(row.fromArchitecture?.csci ? { fromCsciKey: architectureScopeKey(row.fromArchitecture) } : {}),
+    ...(row.toArchitecture?.csci ? { toCsciKey: architectureScopeKey(row.toArchitecture) } : {}),
     subsystem: row.architecture?.subsystem || "",
     csci: row.architecture?.csci || "",
     csc: row.architecture?.csc || "",
@@ -515,6 +523,7 @@ export function createBaseArtifactRow(kind, patch = {}, index = 0) {
     artifactType: definition?.artifactType || kind,
     traceLinks: Array.isArray(patch.traceLinks) ? patch.traceLinks : [],
     sourceArchitectureRefs: Array.isArray(patch.sourceArchitectureRefs) ? patch.sourceArchitectureRefs : [],
+    ...(kind === ARTIFACT_KINDS.SOFTWARE ? { csciMapping: requirementCsciLabel(patch) } : {}),
     source: patch.source || "manual",
     updatedAt: patch.updatedAt || now,
     approvedAt: patch.approvedAt || null,

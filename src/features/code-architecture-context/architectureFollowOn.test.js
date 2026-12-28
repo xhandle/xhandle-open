@@ -10,6 +10,7 @@ import { runCodeArchitectureHazardAnalysis } from '../code-architecture-hazard-a
 import { SCENARIO_STPA } from '../code-architecture-hazard-analysis/codeArchitectureHazardTypes';
 import { createRequirementCheckpoint } from '../code-architecture-transfer/requirementCheckpoint';
 import { buildTraceabilityRows } from '../code-architecture-assurance/TraceabilityMatrixPanel';
+import { createCodeEngineeringProject } from '../design-management/artifacts/codeEngineeringProject';
 
 jest.mock('../code-architecture-assurance/artifactAI',()=>({DERIVE_BY_KIND:{
   'software-requirements':jest.fn(),'system-requirements':jest.fn(),
@@ -23,6 +24,7 @@ jest.mock('../code-architecture-assurance/boundedSoftwareRequirements',()=>({der
 jest.mock('../code-architecture-assurance/softwareHazardSource',()=>({resolveSoftwareHazardSource:jest.fn()}));
 jest.mock('../code-architecture-hazard-analysis/codeArchitectureHazardRunner',()=>({runCodeArchitectureHazardAnalysis:jest.fn()}));
 jest.mock('../code-architecture-transfer/requirementCheckpoint',()=>({createRequirementCheckpoint:jest.fn()}));
+jest.mock('../design-management/artifacts/codeEngineeringProject',()=>({createCodeEngineeringProject:jest.fn()}));
 
 const { SOFTWARE, SYSTEM } = ARTIFACT_KINDS;
 const project={id:'synthetic-project',name:'Synthetic project'};
@@ -80,6 +82,98 @@ test('runs safety for the analyzed source, saves software with that safety, and 
  expect(release).toHaveBeenCalledTimes(1);
 });
 
+test('engineering artifacts alone runs both requirement stages and hands off only after both saves', async () => {
+ const checkpoints = [];
+ args.onStageComplete.mockImplementation(stage => checkpoints.push(['saved', stage]));
+ createCodeEngineeringProject.mockImplementationOnce(async ({ project: owner, repo: source }) => {
+  expect(owner).toBe(project);
+  expect(source).toBe(repo);
+  expect(stored.get(SOFTWARE)).toEqual(software);
+  expect(stored.get(SYSTEM)).toEqual(system);
+  return 'se-project:synthetic';
+ });
+ await expect(runArchitectureFollowOn({ ...args, options: { engineeringArtifacts: true },
+  onProgress: ({stage}) => checkpoints.push(['working', stage]),
+ })).resolves.toEqual({
+  software: 1, system: 1, engineeringProjectId: 'se-project:synthetic',
+ });
+ expect(args.onStageComplete.mock.calls.flat()).toEqual(['Software Requirements', 'System Requirements', 'Systems Engineering Artifacts']);
+ expect(checkpoints).toEqual([
+  ['working', 'Software Requirements'], ['saved', 'Software Requirements'],
+  ['working', 'System Requirements'], ['saved', 'System Requirements'],
+  ['working', 'Systems Engineering Artifacts'], ['saved', 'Systems Engineering Artifacts'],
+ ]);
+ expect(runCodeArchitectureHazardAnalysis).not.toHaveBeenCalled();
+});
+
+test('a failed system requirement save prevents the engineering handoff', async () => {
+ saveArtifactRowsAsync.mockImplementation(async (kind, _project, _repo, rows) => {
+  if (kind === SYSTEM) throw new Error('Storage unavailable');
+  stored.set(kind, rows);
+ });
+ await expect(runArchitectureFollowOn({ ...args, options: { engineeringArtifacts: true } })).rejects.toThrow('System Requirements: Storage unavailable');
+ expect(createCodeEngineeringProject).not.toHaveBeenCalled();
+ expect(stored.get(SOFTWARE)).toEqual(software);
+});
+
+test.each([true, false])('handles a rejected system merge before the engineering handoff when separate drafts are available: %s', async recoverySucceeds => {
+ const parents = ['Sensor', 'Recorder', 'Display'].map((name, index) => ({
+  id: `SWR-${index + 1}`,
+  requirementText: `The ${name} shall report its status.`, allocatedArchitecture: name,
+  engineeringObligation: { identity: name },
+ }));
+ DERIVE_BY_KIND[SOFTWARE].mockResolvedValueOnce(parents);
+ DERIVE_BY_KIND[SYSTEM].mockImplementationOnce(jest.requireActual('../code-architecture-assurance/artifactAI').DERIVE_BY_KIND[SYSTEM]);
+ createRequirementCheckpoint.mockImplementation(() => (_basis, generate) => generate());
+ const requests = [];
+ const previousFetch = global.fetch;
+ global.fetch = jest.fn(async (_url, options) => {
+  const payload = JSON.parse(JSON.parse(options.body).messages[1].content);
+  requests.push(payload);
+  const reply = value => ({ ok: true, json: async () => ({ answer: JSON.stringify(value) }) });
+  if (payload.proposals) return reply({
+   reviews: payload.proposals.map(({ id }) => ({ id, accepted: false, reason: 'Two separate status indicators are required.' })),
+  });
+  const draft = (sourceIds, text) => ({
+   actor: 'System', text, sourceIds, trigger: '', applicability: '', reviewIssues: [],
+   verificationObjectives: ['Observe the matching status indicator.'],
+  });
+  if (payload.sources.length === 3) return reply({
+   obligations: [draft(['P-1', 'P-2'], 'The system shall display combined status.')],
+  });
+  if (payload.separateSources && !recoverySucceeds) return reply({ obligations: [] });
+  return reply({ obligations: payload.sources.map(({ id, allocation }) =>
+   draft([id], `The system shall display the ${allocation} status.`)) });
+ });
+ try {
+  createCodeEngineeringProject.mockImplementationOnce(async () => {
+   expect(stored.get(SYSTEM).map(row => [row.parentSwRequirement, row.requirementText])).toEqual([
+    ['SWR-3', 'The system shall display the Display status.'],
+    ['SWR-1', 'The system shall display the Sensor status.'],
+    ['SWR-2', 'The system shall display the Recorder status.'],
+   ]);
+   expect(stored.get(SYSTEM).every(row => row.derivationStatus !== 'partial')).toBe(true);
+   return 'se-project:recovered';
+  });
+  const run = runArchitectureFollowOn({ ...args, options: { engineeringArtifacts: true } });
+  if (recoverySucceeds) {
+   await expect(run).resolves.toMatchObject({ system: 3, engineeringProjectId: 'se-project:recovered' });
+   expect(args.onStageComplete.mock.calls.flat()).toEqual(['Software Requirements', 'System Requirements', 'Systems Engineering Artifacts']);
+  } else {
+   await expect(run).rejects.toThrow('System Requirements: Derivation incomplete. Available results were saved.');
+   expect(stored.get(SYSTEM).filter(row => row.derivationStatus === 'partial')).toHaveLength(2);
+   expect(createCodeEngineeringProject).not.toHaveBeenCalled();
+   expect(args.onStageComplete.mock.calls.flat()).toEqual(['Software Requirements']);
+  }
+  expect(requests[1].sources.map(({ id }) => id)).toEqual(['P-3']);
+  const retry = requests.find(payload => payload.separateSources);
+  expect(retry.sources.map(({ id }) => id)).toEqual(['P-1', 'P-2']);
+ } finally {
+  global.fetch = previousFetch;
+  createCodeEngineeringProject.mockReset();
+ }
+});
+
 test('the automatic workflow reaches system requirements after targeted recovery of missing software evidence', async () => {
  const real = jest.requireActual('../code-architecture-assurance/artifactAI').DERIVE_BY_KIND;
  DERIVE_BY_KIND[SOFTWARE].mockImplementationOnce(real[SOFTWARE]);
@@ -87,6 +181,7 @@ test('the automatic workflow reaches system requirements after targeted recovery
  createRequirementCheckpoint.mockImplementation(() => (_basis, generate) => generate());
  const arch = Array.from({length:49}, (_,i) => ({
   traceId:`FD-${i+1}`, from:'Sampler', action:`Send sample from channel ${i+1}`, to:'Observer',
+  architecture: {subsystem:'Sampling',csci:'Intake'},
  }));
  const header = ['Source Trace IDs','Trace ID','Derived Safety Constraint ID','Software Safety Requirement','Verification','Safety Significant'];
  const findings = Array.from({length:28}, (_,i) => [
@@ -103,13 +198,16 @@ test('the automatic workflow reaches system requirements after targeted recovery
    omitted=sources[1].id;
    sources=sources.filter(source=>source.id!==omitted);
   }
+  if (payload.targets) return {ok:true,json:async()=>({answer:JSON.stringify({obligations:sources.map(source=>({
+   owner:source.from, text:`The sampler shall report rejection for ${source.id}.`,
+   sourceIds:[source.id], basis:'interaction', type:'Functional', title:'Report rejection', verificationMethod:'Test',
+   acceptanceCriteria:`Inject a rejected sample for ${source.id} and observe the report.`,
+   rationale:'', openItems:'',
+  }))})})};
   const obligations=sources.map(source=>({
    actor:'Sampler', text:`The sampler shall report rejection for ${source.sourceId}.`,
    verificationObjectives:[`Inject a rejected sample for ${source.sourceId} and observe the report.`],
    sourceIds:[source.id], trigger:'', applicability:'', reviewIssues:[],
-   ...(payload.artifact==='software requirements' ? {
-    contextualArchitectureIds:[], rationale:'The source defines this channel and its response.',
-   } : {}),
   }));
   return {ok:true,json:async()=>({answer:JSON.stringify({obligations})})};
  });
@@ -123,6 +221,8 @@ test('the automatic workflow reaches system requirements after targeted recovery
   expect(carried).toEqual(new Map(findings.map(row=>[row[2],row[4]])));
   expect(sys.every(row=>row.rationale==='' && row.derivationStatus!=='partial')).toBe(true);
   const requests=global.fetch.mock.calls.map(([,options])=>JSON.parse(JSON.parse(options.body).messages[1].content));
+  const softwareRequests = requests.filter(payload => payload.artifact === 'software requirements');
+  expect(softwareRequests.every(payload => !payload.proposals && payload.sources.every(source => source.id.startsWith('A-')))).toBe(true);
   expect(requests.some(payload=>payload.artifact==='software requirements' &&
    payload.sources.length===1 && payload.sources[0].id===omitted)).toBe(true);
   expect(args.onStageComplete.mock.calls.flat()).toEqual(['Safety analysis','Software Requirements','System Requirements']);

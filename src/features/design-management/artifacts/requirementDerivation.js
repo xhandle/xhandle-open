@@ -1,3 +1,7 @@
+export const CODE_REQUIREMENT_IMPORT = 'code-import';
+export const importsCodeRequirements = config => config?.requirementDerivation === CODE_REQUIREMENT_IMPORT &&
+  ['system-spec', 'software-spec'].includes(config.templateId);
+
 // The engineering direction follows the selected source, not the artifact label.
 // Persist it on derived configurations, which intentionally omit raw diagrams.
 export function requirementDerivationMode(config = {}) {
@@ -15,6 +19,7 @@ export function upstreamRequirementTemplate(config) {
   return null;
 }
 export function requirementDiagramSources(config) {
+  if (importsCodeRequirements(config)) return [];
   const sources = config.architectureSources || [];
   if (requirementDerivationMode(config) !== 'code-first') return upstreamRequirementTemplate(config) ? [] : sources;
   if (config.templateId === 'system-spec') return sources.filter(source => source.workspaceType === 'functional');
@@ -29,9 +34,12 @@ export function requirementPrerequisites(artifacts, config) {
   }
   return result;
 }
-export const requirementDerivationFlow = config => requirementDerivationMode(config) === 'code-first'
-  ? 'Code-Based Architecture → Software Requirements → System Requirements → Hardware Requirements'
-  : 'Projects decomposition → System Requirements → Software and Hardware Requirements';
+export function requirementDerivationFlow(config) {
+  const mode = requirementDerivationMode(config);
+  if (mode === CODE_REQUIREMENT_IMPORT) return 'Saved Code-Based Architecture requirements → System and Software Requirements Specifications';
+  if (mode === 'code-first') return 'Code-Based Architecture → Software Requirements → System Requirements → Hardware Requirements';
+  return 'Projects decomposition → System Requirements → Software and Hardware Requirements';
+}
 
 // A scoped external boundary supplies product-side obligations to the same
 // downstream system specification as its internal software peers.

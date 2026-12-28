@@ -1,6 +1,6 @@
 import { artifactJsonBlob } from './artifactJsonBlob';
 import { diagramWithPresentation, listArchitecturePresentations } from './architecturePresentation';
-import { architectureDescriptionObjects } from './architectureDescription';
+import { architectureDescriptionObjects, showArchitectureAnnotation } from './architectureDescription';
 import { architecturePages } from './architecturePages';
 import { architectureImage, architectureSVG } from './architectureGraph';
 import { artifactObjectText } from './artifactModel';
@@ -37,7 +37,7 @@ function documentObjects(meta, revision) {
   if (meta.templateId !== 'architecture') return orderedObjects(revision.objects);
   const description = architectureDescriptionObjects(meta, revision.sources, revision.objects);
   const descriptionIds = new Set(description.map(object => object.id));
-  return [...description, ...orderedObjects(revision.objects).filter(object => !descriptionIds.has(object.id) && (object.manual || !['section', 'diagram', 'architecture-element'].includes(object.kind)))];
+  return [...description, ...orderedObjects(revision.objects).filter(object => !descriptionIds.has(object.id) && showArchitectureAnnotation(meta, object) && (object.manual || !['section', 'diagram', 'architecture-element'].includes(object.kind)))];
 }
 export function artifactMarkdown(meta, revision, diagramImages = {}) {
   if (meta.templateId === 'hazard-tracking-list') return hazardTrackingMarkdown(meta, revision);

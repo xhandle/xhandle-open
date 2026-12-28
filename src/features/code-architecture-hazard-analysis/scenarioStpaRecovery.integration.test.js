@@ -90,6 +90,28 @@ function fullDraft(){
       evidenceStatus:'Test fixture',anchorRowIds:[2],allowAnchorFallback:false,noEvidenceStatus:'',boundaryReviewNote:false,...decisions}]};
 }
 
+test('saves cited internal endpoints as stable owners and leaves invalid owner selections unallocated', async () => {
+  const draft=fullDraft();
+  const finding=guide=>draft.controlActions[0][guide].findings[0];
+  finding('NP').responsibleEndpoints=[{sourceRowId:2,side:'from'},{sourceRowId:2,side:'to'}];
+  finding('P').responsibleEndpoints=[{sourceRowId:3,side:'from'}];
+  finding('EARLY').responsibleEndpoints=[];
+  fetchLLMResponse.mockReset().mockResolvedValue(JSON.stringify(draft));
+  const saved=await run({
+    method:'STPA-Scenario',projectId:'synthetic-endpoints',repoMeta:{repoId:'inventory'},
+    cbaRows:[{from:'Writer',action:'Publish',to:'Display',traceId:'sample',fromFile:'example.js',
+      fromArchitecture:{subsystem:'Reporting',csci:'Writer'},toArchitecture:{subsystem:'Reporting',csci:'Display'},
+      hazardAnalysisEligibility:'Include',hazardAnalysisEligibilitySource:'manual'}],
+  });
+  const [headers,...rows]=saved.generatedSheets.Summary;
+  const column=name=>rows.map(row=>row[headers.indexOf(name)]);
+  expect(column('CSCI Mapping').slice(0,4)).toEqual([
+    'Reporting / Writer; Reporting / Display','Unallocated','Unallocated','Reporting / Display',
+  ]);
+  expect(column('Responsible Functions')[0]).toBe('Writer; Display');
+  expect(JSON.parse(column('Responsible Endpoint References')[0])).toEqual([{traceId:'sample',side:'from'},{traceId:'sample',side:'to'}]);
+});
+
 test('maps explicit loss codes in catalog order without inferring any hazard links',()=>{
   const {parseScenarioRecords}=require('./scenarioStpaRecords');
   const draft=fullDraft();
@@ -1799,6 +1821,8 @@ test.each([4,16])('wire instructions agree with finding schema at concurrency %i
     const wire=JSON.parse(line.slice(line.indexOf('{"type":"object"')));
     expect(wire.properties.shared).toBeUndefined();
     expect(wire.$defs.finding.required).toEqual(expect.arrayContaining(['h','s']));
+    expect(wire.$defs.finding.properties.o.items.required).toEqual(['sourceRowId','side']);
+    expect(wire.$defs.finding.required).not.toContain('o');
     expect(body).toContain('h is a nonempty array');
     expect(body).not.toMatch(/in hazardNumbers|using hazardNumbers|in sourceRowIds|use findings:|matching one-based entry/);
     expect(body).toContain(body.includes('baseline=')?'Never mix base':'Never emit base');

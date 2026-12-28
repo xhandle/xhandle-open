@@ -15,8 +15,9 @@ import { createHazardRequirementSource } from '../code-architecture-hazard-analy
 import { PAGED_HAZARD } from '../code-architecture-hazard-analysis/hazardRowIndex';
 import { isHazardCsvImportBusy } from '../code-architecture-hazard-analysis/hazardCsvActivity';
 import { checkWorkAbort } from './functionalWorkScheduler';
+import { architectureFollowOnStages, FOLLOW_ON_STAGE } from './architectureFollowOnStages';
 
-export const hasArchitectureFollowOn = options => Boolean(options?.safety || options?.software || options?.system);
+export const hasArchitectureFollowOn = options => architectureFollowOnStages(options || {}).length > 0;
 
 async function runSourceSafety({ projectId, repo, cbaRows, operationalContexts, organization, signal, hazardRegistry,
   confirmContinuation, onSafetyState, onProgress }) {
@@ -86,7 +87,8 @@ export async function runArchitectureFollowOn({
   options, project, repo, cbaRows, organization = {}, signal, hazardRegistry,
   confirmContinuation = () => false, verifyArchitecture, onProgress = () => {}, onSafetyState = () => {}, onStageComplete = () => {},
 }) {
-  if (!hasArchitectureFollowOn(options)) return;
+  const selectedStages = architectureFollowOnStages(options || {});
+  if (!selectedStages.length) return;
   const projectId = project.id, repoId = repo.id;
   const scope = artifactDerivationScope(projectId, repoId);
   if (getArtifactDerivationJob(scope).running) throw new Error('Requirements derivation is already running for this source.');
@@ -126,7 +128,8 @@ export async function runArchitectureFollowOn({
     const save = async (kind, rows, { protectedIds, beforePublish = check } = {}) => {
       const title = ARTIFACT_DEFINITIONS[kind].title;
       const incomplete = rows.derivationReport?.failedBatches || (kind === ARTIFACT_KINDS.SYSTEM && rows.derivationReport?.partialRows);
-      if (!rows.length || (incomplete && rows.every(row => row.derivationStatus === 'partial'))) {
+      if (!rows.length || rows.derivationReport?.failedArchitectureGeneration ||
+          (incomplete && rows.every(row => row.derivationStatus === 'partial'))) {
         throw new Error(rows.derivationReport?.failures?.[0] || `No complete ${title.toLowerCase()} drafts were generated.`);
       }
       const paged = kind === ARTIFACT_KINDS.SOFTWARE && await latestBoundedArtifact(kind, projectId, repoId);
@@ -142,13 +145,13 @@ export async function runArchitectureFollowOn({
     };
     try {
       const result = {};
-      if (options.safety) {
-        result.safety = await stage('Safety analysis', async onProgress => createHazardRequirementSource(await runSourceSafety({
+      if (selectedStages.includes(FOLLOW_ON_STAGE.safety)) {
+        result.safety = await stage(FOLLOW_ON_STAGE.safety, async onProgress => createHazardRequirementSource(await runSourceSafety({
           projectId, repo, cbaRows, operationalContexts: options.operationalContexts, organization, signal, hazardRegistry, confirmContinuation, onSafetyState, onProgress,
         })));
       }
-      if (options.software || options.system) {
-        result.software = await stage('Software Requirements', async progress => {
+      if (selectedStages.includes(FOLLOW_ON_STAGE.software)) {
+        result.software = await stage(FOLLOW_ON_STAGE.software, async progress => {
           await ensureArtifactStorageReady();
           const protectedIds = await readSoftwareParentIds();
           const beforePublish = async () => {
@@ -178,10 +181,16 @@ export async function runArchitectureFollowOn({
           return save(ARTIFACT_KINDS.SOFTWARE, await generate({ cbaRows, hazardAnalysis }), { protectedIds, beforePublish });
         });
       }
-      if (options.system) {
-        result.system = await stage('System Requirements', async progress => {
+      if (selectedStages.includes(FOLLOW_ON_STAGE.system)) {
+        result.system = await stage(FOLLOW_ON_STAGE.system, async progress => {
           const parents = await readArtifactRowsWithRecovery(ARTIFACT_KINDS.SOFTWARE, projectId, repoId, { signal });
           return save(ARTIFACT_KINDS.SYSTEM, await derive(ARTIFACT_KINDS.SYSTEM, progress)({ softwareRequirements: parents }));
+        });
+      }
+      if (selectedStages.includes(FOLLOW_ON_STAGE.engineeringArtifacts)) {
+        result.engineeringProjectId = await stage(FOLLOW_ON_STAGE.engineeringArtifacts, async onProgress => {
+          const { createCodeEngineeringProject } = await import('../design-management/artifacts/codeEngineeringProject');
+          return createCodeEngineeringProject({ project, repo, signal, verifyArchitecture: check, onProgress });
         });
       }
       return result;

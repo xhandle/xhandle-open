@@ -6,7 +6,7 @@ import {openQuickSearch} from './quickSearchUtils';
 import useArchitectureScopeQuickSearch from './useArchitectureScopeQuickSearch';
 import {retryDiagramFocus} from './codeArchitectureNavigation';
 import './boundedArchitectureDiagram.css';
-import {scanCsciOverview,csciDefinition} from './csciOverview';
+import {scanCsciOverview,csciDefinition,CSCI_OVERVIEW_PAGE_SIZE} from './csciOverview';
 const CsciOverviewDiagram=React.lazy(()=>import('./CsciOverviewDiagram'));
 
 // The standard entry point for all code-based architectures. The canvas itself does not exist until a scope
@@ -83,7 +83,7 @@ export default forwardRef(function BoundedArchitectureDiagram({Canvas, rows = EM
   const selectedGroup = groups?.find(group => group.key === selection.scope);
   const scopeName = selectedGroup ? JSON.parse(selectedGroup.key)[1] : 'Selected CSCI';
   const subsystem = selectedGroup ? JSON.parse(selectedGroup.key)[0] : 'Architecture';
-  const overviewPageSize=overviewView==='table'?50:overviewView==='diagram'?24:16;
+  const overviewPageSize=overviewView==='table'?50:overviewView==='diagram'?CSCI_OVERVIEW_PAGE_SIZE:16;
   const scopePages = Math.max(1, Math.ceil((groups?.length || 0) / overviewPageSize));
   const groupPage = Math.min(scopePage, scopePages - 1);
   const visibleGroups = groups?.slice(groupPage * overviewPageSize, (groupPage + 1) * overviewPageSize) || [];

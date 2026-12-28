@@ -2,7 +2,9 @@ import {SCENARIO_CATALOG_KEY,scenarioCatalogSnapshot} from '../../scenario-catal
 import { captureLiveSourcesInline, configOwners } from './artifactSourceCapture';
 import { PROJECT_DELETION_PREFIX } from '../../../lib/projectDeletionRegistry';
 import { requestArtifactWorker } from './requestArtifactWorker';
-import { requirementDiagramSources, upstreamRequirementTemplate } from './requirementDerivation';
+import { importsCodeRequirements, requirementDiagramSources, upstreamRequirementTemplate } from './requirementDerivation';
+import { codeRequirementStorageKey } from './codeRequirementImport';
+import { CSCI_OVERVIEW_LAYOUT_FIELDS } from '../../../components/csciOverview';
 import { hazardRequirementOwners } from './requirementSafety';
 import { sameEvidence } from './sameEvidence';
 export * from './artifactSourceCapture';
@@ -11,7 +13,9 @@ export * from './artifactSourceCapture';
 // localStorage inputs cross threads, never the full code repository or workspace.
 export function artifactStorageSnapshot(config, storage) {
   const keys = new Set(['xhandle.projects', 'xhandle.codeArchitectureProjects', 'xhandle:req-projects', 'xhandle.organizationProfile']);
-  const hazardOwners=hazardRequirementOwners(config);
+  const codeImport = importsCodeRequirements(config);
+  if (codeImport) keys.add(codeRequirementStorageKey(config));
+  const hazardOwners = codeImport ? [] : hazardRequirementOwners(config);
   if(hazardOwners.some(owner=>owner.workspaceType==='functional'))keys.add('xhandle.projectData');
   if(hazardOwners.some(owner=>owner.workspaceType==='code-architecture'))keys.add('xhandle:code-architecture-hazard-analysis:v1');
   if (!upstreamRequirementTemplate(config) && config.sources?.length) keys.add('xhandle:requirements');
@@ -24,7 +28,11 @@ export function artifactStorageSnapshot(config, storage) {
     if (source.workspaceType === 'code-architecture') {
       for (let i = 0; i < storage.length; i++) {
         const key = storage.key(i);
-        if ((key?.startsWith('diagram:github:repo:main:') || key?.startsWith(`functional-v4:[${JSON.stringify(source.projectId)},`)) && /:(notes:v1|comments:v1|csu-edge-routing)$/.test(key)) keys.add(key);
+        if (!(key?.startsWith('diagram:github:repo:main:') || key?.startsWith(`functional-v4:[${JSON.stringify(source.projectId)},`))) continue;
+        if (key.includes(':csci-overview:interfaces:')) {
+          if (config.templateId === 'architecture' && source.abstraction === 'csci' &&
+              CSCI_OVERVIEW_LAYOUT_FIELDS.includes(key.slice(key.lastIndexOf(']') + 1))) keys.add(key);
+        } else if (/:(notes:v1|comments:v1|csu-edge-routing)$/.test(key)) keys.add(key);
       }
     }
     if (source.workspaceType !== 'functional') continue;

@@ -16,6 +16,10 @@ export const useGenerationRun = key => useSyncExternalStore(subscribeGenerationR
 export function startGenerationRun(key, work, metadata = {}) {
   if (runs.has(key)) return runs.get(key).promise;
   const controller = new AbortController();
+  const { signal, activity = true } = metadata;
+  const abort = () => controller.abort();
+  signal?.addEventListener('abort', abort, { once: true });
+  if (signal?.aborted) abort();
   const run = { controller, promise: null };
   const execute = async () => {
     if (controller.signal.aborted) throw pauseError();
@@ -31,8 +35,11 @@ export function startGenerationRun(key, work, metadata = {}) {
   }).then(value => { emit(key, { ...generationRunState(key), running: false, status: 'success', error: '', progress: 'Draft generation complete. Ready for review.', details: { ...generationRunState(key).details, stage: 'complete' } }); return value; }, error => {
     emit(key, { ...generationRunState(key), running: false, status: error.name === 'AbortError' ? 'paused' : 'error', details: { ...generationRunState(key).details, stage: error.name === 'AbortError' ? 'paused' : 'error' }, progress: '', error: error.name === 'AbortError' ? 'Paused. Completed work is saved.' : error.message });
     throw error;
-  }).finally(() => { if (runs.get(key) === run) runs.delete(key); });
-  runs.set(key, run); emit(key, { runId: ++sequence, title: metadata.title || 'Engineering artifact generation', project: metadata.project || null, startedAt: Date.now(), running: true, status: 'running', progress: 'Starting generation…', details: { stage: 'preparing' }, error: '' });
+  }).finally(() => {
+    signal?.removeEventListener('abort', abort);
+    if (runs.get(key) === run) runs.delete(key);
+  });
+  runs.set(key, run); emit(key, { runId: ++sequence, activity, title: metadata.title || 'Engineering artifact generation', project: metadata.project || null, startedAt: Date.now(), running: true, status: 'running', progress: 'Starting generation…', details: { stage: 'preparing' }, error: '' });
   // Work continues without an editor subscriber; avoid an unhandled rejection if
   // its caller disappears. The returned promise still rejects for active callers.
   run.promise.catch(() => {});

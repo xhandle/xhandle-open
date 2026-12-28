@@ -8,6 +8,7 @@ import { assertRequirementInputs } from './requirementDerivationSources';
 import { compactSafetyRequirementMetadata } from './safetyRequirements';
 import { organizeAtomicSafetyRequirements } from './atomicSafetyRequirements';
 import { usesAtomicRequirements } from './requirementArtifactTypes';
+import { importsCodeRequirements } from './requirementDerivation';
 import { libraryParents, libraryDescendants, folderProject } from '../../requirements/components/designLibraryHierarchy';
 import { artifactDocumentSize, DOCUMENT_CONTENT_LIMIT, DOCUMENT_EVIDENCE_LIMIT, sizeDescription } from './artifactSize';
 import { artifactOperation } from './artifactOperation';
@@ -249,7 +250,7 @@ export function validateArtifactObjects(meta, objects) {
 export async function publishArtifactRevision(tx, meta, objects, sourceHash, sources, reason, previousObjects = [], collaboratorEdit = null) {
   if (meta.templateId === 'hazard-tracking-list') objects = assignHazardTrackingRecordNumbers(objects, previousObjects);
   if (meta.templateId === 'safety-requirements') objects = organizeAtomicSafetyRequirements(compactSafetyRequirementMetadata(objects, sources));
-  else if (usesAtomicRequirements(meta.templateId)) objects = organizeAtomicSafetyRequirements(objects);
+  else if (usesAtomicRequirements(meta.templateId) && !importsCodeRequirements(meta.config)) objects = organizeAtomicSafetyRequirements(objects);
   validateArtifactObjects(meta, objects);
   const number = meta.revision + 1;
   const revision = { id: `${meta.id}:${number}`, artifactId: meta.id, projectId: meta.projectId, workspaceType: meta.workspaceType, number, objects, sourceHash, sources, reason, createdAt: new Date().toISOString(), ...(collaboratorEdit ? { collaboratorEdit } : {}) };
@@ -272,9 +273,10 @@ export async function acceptProposal(id, expectedRevision, token) {
     await assertRequirementInputs(tx, meta.config, sources);
     if (sources.hash !== job.sources.hash) throw new Error('Sources changed since generation. Regenerate the proposal before accepting.');
     const current = meta.revision ? await readStoredArtifact(tx.objectStore('revisions'), `${id}:${meta.revision}`) : null;
-    const sections = getTemplate(meta.templateId).sections;
+    const sections = getTemplate(meta.templateId, meta.config).sections;
     if (sections.some(s => !job.sections[s.id])) throw new Error('The proposal is incomplete.');
-    const objects = mergeProposal(current?.objects || [], sections.flatMap(s => job.sections[s.id]));
+    const draft = sections.flatMap(s => job.sections[s.id]);
+    const objects = importsCodeRequirements(meta.config) ? draft : mergeProposal(current?.objects || [], draft);
     const revision = await publishArtifactRevision(tx, { ...meta, freshness: 'current', freshnessError: null }, objects, sources.hash, sources, 'Accepted generated proposal', current?.objects || []);
     await deleteArtifactJob(tx, id);
     return revision;
@@ -303,7 +305,7 @@ export async function saveDraftObjects(id, expectedJob, objects, { collaboratorE
     if (job.state === 'generating' || program?.state === 'generating') throw new Error('Pause generation before editing saved objects.');
     if (meta.templateId === 'hazard-tracking-list') objects = assignHazardTrackingRecordNumbers(objects, Object.values(job.sections).flat());
     if (meta.templateId === 'safety-requirements') objects = organizeAtomicSafetyRequirements(compactSafetyRequirementMetadata(objects, job.sources));
-    else if (usesAtomicRequirements(meta.templateId)) objects = organizeAtomicSafetyRequirements(objects);
+    else if (usesAtomicRequirements(meta.templateId) && !importsCodeRequirements(meta.config)) objects = organizeAtomicSafetyRequirements(objects);
     validateArtifactObjects(meta, objects);
     const sections = Object.fromEntries(Object.keys(job.sections).map(key => [key, []]));
     for (const object of objects) {

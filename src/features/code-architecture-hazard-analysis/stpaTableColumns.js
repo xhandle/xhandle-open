@@ -1,12 +1,15 @@
+import { SAFETY_CSCI_COLUMN, SAFETY_OWNER_REFS_COLUMN } from '../code-architecture-context/safetyCsciAllocation';
+
 // Interface identity is already rendered in the collapsible group heading.
 // Keep that identity available in the picker for copying/individual inspection.
 export const STPA_DEFAULT_COLUMNS = [
   'Operational Context', 'Guide Phrase', 'Guide Phrase Applicable',
   'Unsafe Control Action', 'Loss', 'Hazard', 'Causal Scenario', 'Safety Constraint',
-  'Software Safety Requirement', 'Safety Classification',
+  'Software Safety Requirement', SAFETY_CSCI_COLUMN, 'Safety Classification',
 ];
 const defaultColumns = new Set(STPA_DEFAULT_COLUMNS.map(name => name.toLowerCase()));
 const internalColumns = new Set([
+  SAFETY_OWNER_REFS_COLUMN.toLowerCase(),
   'verification', 'lifecycle phase', 'classification policy version',
   'execution dependency', 'execution evidence quote', 'operator dependency', 'operator context quote',
   'assessed control action', 'assessment basis', 'causal assessment basis',

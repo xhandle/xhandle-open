@@ -1,10 +1,12 @@
 import { codeDisplayDiagram } from './codeArchitectureDisplay';
+import { codeCsciOverviewPages } from './codeCsciOverviewCanvas';
 // Presentation only: the saved graph, element identities and evidence are unchanged.
 export const ARCHITECTURE_PAGE_NODES = 120;
 export const ARCHITECTURE_PAGE_EDGES = 60;
 
 export function architecturePages(diagram) {
   if (diagram.workspaceType === 'code-architecture') diagram = codeDisplayDiagram(diagram);
+  if (diagram.snapshot.csciOverview) return codeCsciOverviewPages(diagram);
   const { nodes } = diagram.snapshot;
   let edges = diagram.snapshot.edges;
   // Coarse abstractions already collapse implementation detail. Keep manageable

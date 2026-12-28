@@ -48,7 +48,9 @@ import {boundedHazardStorage} from './features/code-architecture-hazard-analysis
 import useDiagramAssuranceArtifacts from './features/code-architecture-assurance/useDiagramAssuranceArtifacts';
 import AnalysisModeModal from './features/code-architecture-context/AnalysisModeModal';
 import ArchitectureFollowOnOptions from './features/code-architecture-context/ArchitectureFollowOnOptions';
+import ArchitectureRunCheckpoints from './features/code-architecture-context/ArchitectureRunCheckpoints';
 import { hasArchitectureFollowOn, runArchitectureFollowOn } from './features/code-architecture-context/architectureFollowOn';
+import { ARCHITECTURE_STAGE, architectureFollowOnStages, FOLLOW_ON_STAGE } from './features/code-architecture-context/architectureFollowOnStages';
 import { assertArchitectureAppendDestination } from './features/code-architecture-context/appendCodeArchitecture';
 import { repositoryContextRequestIsCurrent, analysisConfigurationIsCurrent } from './features/code-architecture-context/repositoryContextRequest';
 import { getCbaMethodDraftHeaders } from "./components/haraFhaSharedWorkflow";
@@ -5610,6 +5612,13 @@ async function handleBaselineRepo({
     setCodeArchitectureFollowOnStatus(previous => previous?.scope === storageKey ? null : previous);
   }
   const followOnPlan = codeArchitectureFollowOnPlans.current.get(storageKey);
+  const stages = [ARCHITECTURE_STAGE, ...architectureFollowOnStages(followOnPlan)];
+  let completedStages = 0, safetySaved = false, engineeringProjectId = null;
+  const status = (state, message = '') => {
+    if (followOnPlan) setCodeArchitectureFollowOnStatus({
+      scope: storageKey, stages, completedStages, state, message, safetySaved, engineeringProjectId,
+    });
+  };
   const id = `cba-${targetProject?.id || finalOwner}/${effectiveRepoConfig?.id || finalRepo}`;
   const sourceRunId = `code-architecture-functional-${targetProject?.id || "default"}-${effectiveRepoConfig?.id || finalRepo}-${Date.now()}`;
   setCodeArchitectureFunctionalReviewRunId(sourceRunId);
@@ -5630,6 +5639,7 @@ async function handleBaselineRepo({
   codeArchitectureAnalysisInFlightRef.current = true;
   setCodeArchitectureRunFailure(null);
   codeArchitectureAnalysisAbortRef.current = analysisController;
+  status('running');
   startActivity(id, {
     title: "Generating code-based architecture",
     project: { id: targetProjectId, name: codeArchitectureProjects.find(item => item.id === targetProjectId)?.name || "Code architecture", workspace: "code-architecture" },
@@ -5815,17 +5825,16 @@ async function handleBaselineRepo({
       // load it normally while the selected follow-on work continues.
       codeArchitectureAnalysisScopeRef.current = null;
       const activityId = `${id}-follow-on`;
-      let safetySaved = false;
       let previousStage = '', lastProgress = 0;
-      const status = (state, message) => setCodeArchitectureFollowOnStatus({ scope: storageKey, state, message, safetySaved });
       startActivity(activityId, {
         title: 'Architecture follow-on generation',
         project: { id: targetProjectId, name: targetProject?.name || 'Code architecture', workspace: 'code-architecture' },
         step: 0, total: 0, message: 'Preparing selected outputs…',
       });
-      status('running', 'Preparing selected outputs…');
       try {
         if (!generatedRowsPersisted || !rowCount || !publishedRepo) throw new Error('Save an architecture with source relationships before generating the selected outputs.');
+        completedStages = 1;
+        status('running', 'Preparing selected outputs…');
         const { signal } = analysisController;
         const { identity } = await readPublishedArchitectureState(storageKey, { summaryOnly: true, signal });
         const results = await runArchitectureFollowOn({
@@ -5840,15 +5849,22 @@ async function handleBaselineRepo({
           confirmContinuation: ({ calls }) => codeArchitectureScopeRef.current === storageKey && window.confirm(
             `STPA needs up to ${calls} additional model requests to recover incomplete output. Continue?`
           ),
-          onProgress: ({ stage, message, step, completed, total }) => {
+          onProgress: ({ stage, message, step, completed, total, engineeringProjectId: savedProjectId }) => {
+            if (stage !== stages[completedStages]) return;
             const now = performance.now();
-            if (stage === previousStage && now - lastProgress < 150) return;
+            const newProject = savedProjectId && savedProjectId !== engineeringProjectId;
+            if (savedProjectId) engineeringProjectId = savedProjectId;
+            if (!newProject && stage === previousStage && now - lastProgress < 150) return;
             previousStage = stage;
             lastProgress = now;
             status('running', message);
             updateActivity(activityId, { step: completed ?? step ?? 0, total: total || 0, message });
           },
-          onStageComplete: stage => { if (stage === 'Safety analysis') safetySaved = true; },
+          onStageComplete: stage => {
+            if (stage === FOLLOW_ON_STAGE.safety) safetySaved = true;
+            completedStages += 1;
+            status('running');
+          },
           onSafetyState: (scope, record) => {
             if (codeHazardScopeRef.current !== scope) return;
             setIsRunningCodeArchitectureHazard(record.running);
@@ -5859,7 +5875,8 @@ async function handleBaselineRepo({
         });
         const saved = [results.safety && 'safety analysis',
           results.software && `${results.software} software requirement${results.software === 1 ? '' : 's'}`,
-          results.system && `${results.system} system requirement${results.system === 1 ? '' : 's'}`].filter(Boolean);
+          results.system && `${results.system} system requirement${results.system === 1 ? '' : 's'}`,
+          results.engineeringProjectId && 'a Design Management project ready for review'].filter(Boolean);
         const message = `Saved ${saved.join(', ')}.`;
         status('complete', message);
         finishActivity(activityId, 'success', message);
@@ -5874,9 +5891,12 @@ async function handleBaselineRepo({
     }
   } catch (e) {
     if (analysisController.signal.aborted) {
-      finishActivity(id, "canceled", "Architecture analysis stopped. Saved progress is available for retry.");
+      const message = 'Architecture analysis stopped. Saved progress is available for retry.';
+      status('canceled', message);
+      finishActivity(id, "canceled", message);
       return;
     }
+    status('error');
     finishActivity(id, "error", String(e?.message || e));
     setCodeArchitectureRunFailure({ scope:storageKey, message:String(e?.message || e) });
     throw e;
@@ -5895,6 +5915,11 @@ async function handleBaselineRepo({
 const [cbaLoading, setCbaLoading] = useState(false);
 const [cbaLoadingLabel, setCbaLoadingLabel] = useState("Loading saved analysis...");
 const [cbaLoadingProgress, setCbaLoadingProgress] = useState(null);
+const activeArchitectureRun = codeArchitectureFollowOnStatus?.scope === activeCodeArchitectureRowsKey ? codeArchitectureFollowOnStatus : null;
+const architectureStageRunning = activeArchitectureRun?.state === 'running' && activeArchitectureRun.completedStages === 0;
+const architectureRunMessage = architectureStageRunning
+  ? cbaLoadingLabel + (cbaLoadingProgress === null ? '' : ` ${cbaLoadingProgress}%`)
+  : activeArchitectureRun?.message;
 
 useEffect(() => {
   if (!activeCodeArchitectureProject || !activeCodeArchitectureRepo || !activeCodeArchitectureRowsKey) {
@@ -18363,22 +18388,30 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
         />}
 
         {cbaLoadError && <div role="alert" className="rounded border border-red-200 bg-red-50 p-4 text-sm text-red-700">Unable to load or save this project: {cbaLoadError}</div>}
-        {codeArchitectureFollowOnStatus?.scope === activeCodeArchitectureRowsKey && (
-          <div role={codeArchitectureFollowOnStatus.state === 'error' ? 'alert' : 'status'}
-            className="flex shrink-0 flex-wrap items-center gap-2 rounded border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm">
-            <span>{codeArchitectureFollowOnStatus.message}</span>
-            {codeArchitectureFollowOnStatus.state === 'running' && <button type="button" className="font-semibold text-red-700"
-              onClick={()=>codeArchitectureAnalysisAbortRef.current?.abort()}>Stop follow-on generation</button>}
-            {codeArchitectureFollowOnStatus.safetySaved && <button type="button" className="font-semibold text-blue-700" onClick={()=>{
-              projectHazardScope.selectForProject(activeCodeArchitectureProjectId,'legacy');
-              setCodeArchitectureHazardMethod(SCENARIO_STPA);
-              setHazardRemediationTab('hazard-analysis');
-              setCodeArchitectureWorkspaceTab('safety');
-            }}>Open safety results</button>}
+        {activeArchitectureRun && (
+          <div className="shrink-0 rounded border border-slate-200 bg-slate-50 px-3 py-2">
+            <ArchitectureRunCheckpoints {...activeArchitectureRun} />
+            {(architectureRunMessage || activeArchitectureRun.state === 'running' || activeArchitectureRun.safetySaved || activeArchitectureRun.engineeringProjectId) && (
+              <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+                {architectureRunMessage && <span role={activeArchitectureRun.state === 'error' ? 'alert' : 'status'}>{architectureRunMessage}</span>}
+                {activeArchitectureRun.state === 'running' && <button type="button" className="ml-auto shrink-0 font-semibold text-red-700"
+                  onClick={() => codeArchitectureAnalysisAbortRef.current?.abort()}>{architectureStageRunning ? 'Stop analysis' : 'Stop follow-on generation'}</button>}
+                {activeArchitectureRun.safetySaved && <button type="button" className="font-semibold text-blue-700" onClick={() => {
+                  projectHazardScope.selectForProject(activeCodeArchitectureProjectId, 'legacy');
+                  setCodeArchitectureHazardMethod(SCENARIO_STPA);
+                  setHazardRemediationTab('hazard-analysis');
+                  setCodeArchitectureWorkspaceTab('safety');
+                }}>Open safety results</button>}
+                {activeArchitectureRun.engineeringProjectId && <button type="button" className="font-semibold text-blue-700" onClick={() => {
+                  setScenarioArtifactTarget(activeArchitectureRun.engineeringProjectId);
+                  setSection('requirements');
+                }}>Open Design Management project</button>}
+              </div>
+            )}
           </div>
         )}
         {cbaLoading
-          ? (
+          ? !architectureStageRunning && (
             <div className="min-h-0 overflow-auto rounded-xl border bg-white p-8 text-gray-600 text-sm">
               <div role="status" className="flex items-center gap-3">
                 <XHandleWorkingMark className="h-6 w-6" />

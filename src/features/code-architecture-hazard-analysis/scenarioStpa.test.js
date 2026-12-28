@@ -52,6 +52,7 @@ test('abstracts before assessing, saves cited evidence and assumptions separatel
   expect(first[headers.indexOf('Source Evidence')]).toBe('Record 2: '+row.controlActionDetails);
   expect(first).toEqual(expect.arrayContaining(['Transfer','t1','SD-001','1 of 2 eligible relationships cited · 2 supplied']));
   expect(second).toContain('UCA-004');
+  expect(second[headers.indexOf('CSCI Mapping')]).toBe('System boundary');
   expect(second[headers.indexOf('Trace ID')]).toBe('');
   expect(second[headers.indexOf('Source Evidence')]).toBe('');
 });
@@ -67,13 +68,17 @@ test('uses one request for a selected scenario and requires complete output', as
 test('includes eligible relationships in every generated CSCI and saves the confirmed scenario for the run', async () => {
   respond(plan);
   const cbaRows = [
-    {...row,architecture:{csci:'Scheduler'}},
-    {...row,traceId:'t2',from:'Observer',fromFile:'observer.js',architecture:{csci:'Monitoring'}},
+    {...row,architecture:{subsystem:'Example application',csci:'Scheduler'}},
+    {...row,traceId:'t2',from:'Observer',fromFile:'observer.js',architecture:{subsystem:'Example application',csci:'Monitoring'}},
   ];
   const result = await run({...options,cbaRows,scenarioSelectionScope:'run',focusedEvidence:false,
     operationalContexts:[{id:'s',scenario:'Return',mode:'Auto'}]});
   expect(fetchLLMResponse.mock.calls[0][0]).toContain('observer.js');
   expect(result.generatedSheets['Functional Decomposition']).toHaveLength(3);
+  const [headers, first] = result.generatedSheets.Summary;
+  expect(first[headers.indexOf('CSCI Mapping')]).toBe('Example application / Scheduler');
+  const [reportHeaders, reportRow] = scenarioReport(result.generatedSheets.Summary);
+  expect(reportRow[reportHeaders.indexOf('Proposed Allocation')]).toContain('CSCI Mapping — Example application / Scheduler');
   const saved=normalizeCodeArchitectureHazardRun(saveCodeArchitectureHazardRun.mock.calls[0][0]);
   expect(saved).toMatchObject({scenarioSelectionScope:'run',operationalContexts:[expect.objectContaining({id:'s',scenario:'Return'})]});
   expect(isCodeArchitectureHazardAnalysisStale({

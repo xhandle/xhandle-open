@@ -1,6 +1,10 @@
 import { sha256 } from 'hash.js';
 import { architectureRefFromFunctionalRow, cellText } from './artifactUtils';
 import { planObligationEvidence } from './obligationEvidencePlan';
+import { csciMappingLabel, requirementCsciKeys } from './requirementCsciMapping';
+import {
+  citedSafetyCsciAllocation, isExplicitNonSoftwareAllocation, isSoftwareSafetyDeviation, isSystemBoundarySafetyFinding, resolveSafetyOwners,
+} from '../code-architecture-context/safetyCsciAllocation';
 
 const VERSION = 1;
 const key = value => JSON.stringify(value);
@@ -11,6 +15,7 @@ const interfaceKey = ref => {
 };
 const idSet = ids => [...new Set(ids.filter(Boolean).map(cellText))];
 const textLimit = (value, limit = 700) => cellText(value).slice(0, limit);
+const softwareAllocation = /^(?:software|software component|csci)$/i;
 const meaningful = value => typeof value === 'string' && Boolean(value.trim());
 const texts = values => Array.isArray(values) && values.every(meaningful);
 
@@ -18,11 +23,11 @@ function indexUnique(index, id, entry) {
   if (id) index.set(id, index.has(id) && index.get(id) !== entry ? null : entry);
 }
 
-export function softwareObligationInputs(rows, { useSourceTraceIds = true } = {}) {
-  const neighborhoods = new Map(), byTrace = new Map(), byInterface = new Map();
-  const add = (group, entry) => {
-    if (!neighborhoods.has(group)) neighborhoods.set(group, []);
-    neighborhoods.get(group).push(entry);
+export function softwareObligationInputs(rows) {
+  const neighborhoods = new Map(), byTrace = new Map(), byExactTrace = new Map(), byInterface = new Map(), byCsciName = new Map();
+  const add = (index, group, entry) => {
+    if (!index.has(group)) index.set(group, []);
+    index.get(group).push(entry);
   };
   rows.forEach((row, index) => {
     const ref = architectureRefFromFunctionalRow(row, index);
@@ -44,18 +49,28 @@ export function softwareObligationInputs(rows, { useSourceTraceIds = true } = {}
       },
     };
     for (const id of idSet([row.traceId, ref.canonicalRelationshipId, ...(ref.sourceTraceIds || [])])) indexUnique(byTrace, id, entry);
+    indexUnique(byExactTrace, cellText(row.traceId), entry);
     indexUnique(byInterface, interfaceKey(ref), entry);
-    add(group, entry);
+    for (const csci of requirementCsciKeys({ csciKeys: [
+      ...requirementCsciKeys({ sourceArchitectureRefs: [ref] }), ref.toCsciKey,
+    ] })) {
+      const label = csciMappingLabel(csci);
+      for (const name of [normalize(label), normalize(label.split(' / ').at(-1))]) {
+        if (!byCsciName.has(name)) byCsciName.set(name, new Set());
+        byCsciName.get(name).add(csci);
+      }
+    }
+    add(neighborhoods, group, entry);
   });
+  const entries = [...neighborhoods.values()].flat();
   function matchSafety(row) {
     const hazard = row.obligationHazardSource;
     const from = row.sourceArchitectureRefs?.[0];
     const tuple = interfaceKey(hazard?.sourceInterface) || interfaceKey(from);
     const stable = byTrace.get(hazard?.architectureTraceId);
     const consistent = stable && (!tuple || tuple === interfaceKey(stable.ref));
-    const external = /\bexternal\b/i.test(hazard?.allocation || '');
-    if (external) return { match: null, mappingBasis: 'external', architectureMatches: [] };
-    const cited = useSourceTraceIds ? idSet(hazard?.sourceTraceIds || []) : [];
+    if (isExplicitNonSoftwareAllocation(hazard?.allocation)) return { match: null, mappingBasis: 'external', architectureMatches: [] };
+    const cited = idSet(hazard?.sourceTraceIds || []);
     if (cited.length > 1) {
       const resolved = cited.map(id => byTrace.get(id));
       const architectureMatches = [...new Set(resolved.filter(Boolean))];
@@ -67,38 +82,55 @@ export function softwareObligationInputs(rows, { useSourceTraceIds = true } = {}
     const match = single || byInterface.get(tuple);
     return { match, mappingBasis: single ? 'stable-trace' : match ? 'exact-interface' : 'unresolved', architectureMatches: match ? [match] : [] };
   }
-  function withSafetyRows(safetyRows) {
-    const unresolved = [], hazardsByInterface = new Map();
-    safetyRows.forEach((row, index) => {
-      const hazard = row.obligationHazardSource;
-      const { match, mappingBasis, architectureMatches } = matchSafety(row);
-      const entry = {
-        row, ref: match?.ref, architectureMatches, mappingBasis,
-        input: {
-          id: `H-${index + 1}`, sourceType: 'hazard', sourceId: hazard?.constraintId || row.hazardSummaryRef,
-          revision: hazard?.revision || row.hazardAnalysisRunId,
-          architectureId: match?.input.id || '',
-          ...(match && mappingBasis !== 'source-traces' ? { interfaceContext: [match.input.from, match.input.action, match.input.to] } : {}),
-          ...(mappingBasis === 'source-traces' ? {
-            citedInterfaces: architectureMatches.map(({ input }) => ({
-              from: input.from, action: input.action, to: input.to, allocation: input.allocation,
-            })),
-          } : {}),
-          statement: hazard?.originalText || row.requirementText,
-          context: [row.operationalScenario, row.operationalMode, row.operatingConditions, row.contextAssumptions].filter(Boolean),
-          verification: hazard?.verificationText || row.linkedVerification || '',
-          applicability: hazard?.applicability || '', allocation: hazard?.allocation || '',
-        },
-      };
-      if (!match) unresolved.push(entry);
-      else {
-        if (!hazardsByInterface.has(match)) hazardsByInterface.set(match, []);
-        hazardsByInterface.get(match).push(entry);
+  function safetyEvidence(row) {
+    const hazard = row.obligationHazardSource;
+    const { match, mappingBasis, architectureMatches } = matchSafety(row);
+    let csciKeys = [];
+    if (isSoftwareSafetyDeviation(hazard?.analysisLevel)) {
+      if (Array.isArray(hazard.responsibleEndpoints) && mappingBasis !== 'external') {
+        const citedRows = new Map(idSet(hazard.sourceTraceIds || []).map(id=>[id,byExactTrace.get(id)?.row]));
+        csciKeys = idSet(resolveSafetyOwners(hazard.responsibleEndpoints,citedRows).map(owner=>owner.key));
+      } else {
+        const csci = citedSafetyCsciAllocation({
+          analysisLevel: hazard.analysisLevel, allocation: hazard.allocation, savedLabel: hazard.csciMapping,
+          sources: architectureMatches.map(entry => entry.row), complete: Boolean(match),
+        });
+        if (csci) csciKeys = [csci];
       }
-    });
-    return { entries: [...neighborhoods.values()].flatMap(group => group.flatMap(entry => [entry, ...(hazardsByInterface.get(entry) || [])])), unresolved };
+    } else if (mappingBasis !== 'external' && !isSystemBoundarySafetyFinding(hazard?.analysisLevel)) {
+      const allocation = normalize(hazard?.allocation);
+      const candidates = architectureMatches.flatMap(({ ref }) => [
+        ...requirementCsciKeys({ sourceArchitectureRefs: [ref] }).map(csci => [csci, ref.fromFunction]),
+        ...requirementCsciKeys({ csciKeys: [ref.toCsciKey] }).map(csci => [csci, ref.toFunction]),
+      ]);
+      const named = idSet(candidates.filter(([csci, actor]) => allocation &&
+        [actor, csciMappingLabel(csci), csciMappingLabel(csci).split(' / ').at(-1)].some(name => normalize(name) === allocation))
+        .map(([csci]) => csci));
+      const owners = requirementCsciKeys({ sourceArchitectureRefs: architectureMatches.map(({ ref }) => ref) });
+      const explicitCsci = [...(byCsciName.get(allocation) || [])];
+      if (named.length === 1) csciKeys = named;
+      else if (!named.length && explicitCsci.length === 1) csciKeys = explicitCsci;
+      else if (match && (!allocation || softwareAllocation.test(allocation)) && owners.length === 1) csciKeys = owners;
+    }
+    return {
+      row, architectureMatches, mappingBasis, csciKeys,
+      input: {
+        sourceType: 'hazard', sourceId: hazard?.constraintId || row.hazardSummaryRef,
+        revision: hazard?.revision || row.hazardAnalysisRunId,
+      },
+    };
   }
-  return { matchSafety, withSafetyRows };
+  return { entries, safetyEvidence };
+}
+
+export function includeSafetyContext({ row, csciKeys, architectureMatches }) {
+  if (!csciKeys.length) return;
+  const text = textLimit(row.obligationHazardSource?.originalText, 400);
+  if (!text) return;
+  for (const { input } of architectureMatches) {
+    const constraints = input.savedSafetyConstraints ||= [];
+    if (constraints.length < 4 && !constraints.includes(text)) constraints.push(text);
+  }
 }
 
 export function downstreamObligationInputs(rows) {
@@ -225,7 +257,6 @@ export async function draftEvidenceObligations({
   entries, artifact, projectName, repoName, onProgress, batchRows, requestBatches, assemble, preserve,
 }) {
   const system = artifact === 'system requirements';
-  const software = artifact === 'software requirements';
   const plan = planObligationEvidence(entries, batchRows);
   const byId = new Map(plan.entries.map(entry => [entry.input.id, entry]));
   const expand = (ids = []) => idSet(ids).flatMap(id => plan.aliases.get(id));
@@ -246,7 +277,6 @@ export async function draftEvidenceObligations({
         'Record missing limits, ambiguous mappings, conflicting obligations and unallocated external behavior as review issues. Never invent code, safety significance, verification results or thresholds.',
         'Write the deliverable in final form. State evidence limits directly. Do not add draft labels, review statuses, or requests for human review to any output field.',
         'For every safety constraint preserve its trigger, applicability, protective response and verification intent. Use the architecture link only as context when it does not support the obligation.',
-        ...(software ? ['For a hazard with several cited interfaces, use them as context. Allocate the obligation only to the owner identified by the safety evidence.'] : []),
         ...(separateSources ? ['Draft each supplied source independently. Cite exactly one supporting source ID per obligation. Preserve every independently verifiable behavior in that source.'] : []),
         'Return only the requested JSON.',
       ],
@@ -256,7 +286,7 @@ export async function draftEvidenceObligations({
     keepTogether: entry => entry.input.architectureId || entry.input.id,
     systemPrompt: 'You are a systems engineer writing source-grounded engineering obligations.',
     errorLabel: 'Drafting evidence-based obligations', consolidation: true, timeoutMs: 120000,
-    responseIssue: draftResponseIssue, recoverMissingSources: software, onProgress,
+    responseIssue: draftResponseIssue, recoverMissingSources: system, onProgress,
   });
   const drafted = await generate(plan.entries);
 
@@ -275,7 +305,8 @@ export async function draftEvidenceObligations({
     }
   }
   if (proposals.length) {
-    const reviewProgress = software && onProgress
+    // A review can be recovered by drafting separate, validated requirements.
+    const reviewProgress = system && onProgress
       ? Object.assign(update => onProgress(update), onProgress, { derivationEvidence: undefined }) : onProgress;
     const reviewed = await requestBatches({
       basePayload: {
@@ -298,7 +329,8 @@ export async function draftEvidenceObligations({
       if (review?.accepted) accepted.push({ ...proposal.draft, mergeReview: review.reason });
       else for (const id of proposal.draft.sourceIds) rejected.add(id);
     }
-    if (software && rejected.size) {
+    if (system && rejected.size) {
+      onProgress?.({ message: `Drafting separate ${artifact} for sources with unconfirmed merges…` });
       const signature = draft => key([idSet(draft.sourceIds).sort(), draft.actor, draft.text, draft.trigger, draft.applicability, draft.verificationObjectives]);
       const existing = new Set(accepted.map(signature));
       const separate = await generate([...rejected].map(id => byId.get(id)), true);

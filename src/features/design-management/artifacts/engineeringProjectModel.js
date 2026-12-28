@@ -11,9 +11,19 @@ import { consolidatedHazardSources } from './hazardTrackingSources';
 import { organizeAtomicSafetyRequirements } from './atomicSafetyRequirements';
 import { usesAtomicRequirements } from './requirementArtifactTypes';
 import { assertRequirementStatements, requirementSourceEntries } from './requirementDerivationSources';
-import { isRequirementParent, scopedInterface, requirementDerivationMode, requirementPrerequisites, requirementDiagramSources, upstreamRequirementTemplate } from './requirementDerivation';
+import { CODE_REQUIREMENT_IMPORT, importsCodeRequirements, isRequirementParent, scopedInterface, requirementDerivationMode, requirementPrerequisites, requirementDiagramSources, upstreamRequirementTemplate } from './requirementDerivation';
 
 export const ENGINEERING_PROJECT_TYPE = 'systems-engineering-project';
+
+export function extraCodeHandoffDocuments(program) {
+  if (program.requirementDerivation !== CODE_REQUIREMENT_IMPORT) return [];
+  const codeArchitecture = config => config.templateId === 'architecture' && config.architectureKind === 'code-based' &&
+    config.requirementDerivation === CODE_REQUIREMENT_IMPORT;
+  if (!program.members.some(({ config }) => codeArchitecture(config) && !config.csciScope)) return [];
+  return program.members.filter(({ config }) => (codeArchitecture(config) && config.csciScope) ||
+    (config.templateId === 'software-spec' && importsCodeRequirements(config) && config.unallocatedSoftware));
+}
+
 const rank = ['architecture', 'conops', 'hazard-tracking-list', 'safety-requirements', 'system-spec', 'software-spec', 'hardware-spec', 'subsystem-spec', 'system-design', 'subsystem-design', 'interface-spec'];
 const derivedConfig = config => ({ ...config, architectureSources: requirementDiagramSources(config), sources: [], notes: '', projectNotes: {} });
 const usesConops = config => scopedInterface(config) || ['system-spec', 'software-spec'].includes(config.templateId);
@@ -31,17 +41,18 @@ export function planEngineeringProject(input) {
   if (!Array.isArray(input.owners) || !input.owners.length || input.owners.length > 20) throw new Error('Select 1–20 owning projects.');
   const owners = input.owners.map(owner => ({ id: String(owner.id), workspaceType: owner.workspaceType }));
   if (new Set(owners.map(ownerKey)).size !== owners.length) throw new Error('Owning projects must be unique.');
-  if (!Array.isArray(input.artifacts) || (!input.artifacts.length && !input.architectureSources?.some(source => source.workspaceType === 'code-architecture' && source.csciKeys?.length)) || input.artifacts.length > 24) throw new Error('Select 1–24 artifacts.');
+  const mode = requirementDerivationMode(input);
+  const codeImport = mode === CODE_REQUIREMENT_IMPORT;
+  if (!Array.isArray(input.artifacts) || (!input.artifacts.length && !input.architectureSources?.some(source => source.workspaceType === 'code-architecture' && source.csciKeys?.length)) || (!codeImport && input.artifacts.length > 24)) throw new Error('Select 1–24 artifacts.');
   for (const notes of Object.values(input.projectNotes || {})) if (typeof notes !== 'string' || notes.length > 20000) throw new Error('Limit each project’s source notes to 20,000 characters.');
   requireCsciSelections(input.architectureSources || []);
   const id = `se-project:${newId()}`;
   let selectedArtifacts = input.artifacts.some(item => item.templateId === 'safety-requirements') && !input.artifacts.some(item => item.templateId === 'hazard-tracking-list')
     ? [{ templateId: 'hazard-tracking-list' }, ...input.artifacts] : input.artifacts;
-  const mode = requirementDerivationMode(input);
-  const csciArtifacts = csciSoftwareArtifacts(input.architectureSources,input.system);
+  const csciArtifacts = codeImport ? [] : csciSoftwareArtifacts(input.architectureSources,input.system);
   if (csciArtifacts.length) selectedArtifacts = [...selectedArtifacts.filter(item => item.templateId !== 'software-spec'), ...csciArtifacts];
   selectedArtifacts = requirementPrerequisites(selectedArtifacts, { requirementDerivation: mode });
-  if (selectedArtifacts.length > 24) throw new Error('Select up to 24 artifacts including required upstream specifications.');
+  if (!codeImport && selectedArtifacts.length > 24) throw new Error('Select up to 24 artifacts including required upstream specifications.');
   const configs = selectedArtifacts.map(item => ({
     ...item, title: item.title?.trim() || getTemplate(item.templateId).name,
     projectId: owners[0].id, workspaceType: owners[0].workspaceType, ownerProjects: owners,
@@ -50,15 +61,17 @@ export function planEngineeringProject(input) {
     notes: isSafetyArtifact(item.templateId) ? '' : input.notes || '', projectNotes: isSafetyArtifact(item.templateId) ? {} : Object.fromEntries(owners.map(owner => [ownerKey(owner), input.projectNotes?.[ownerKey(owner)] || ''])), sources: isSafetyArtifact(item.templateId) ? [] : input.sources || [],
   })).sort((a, b) => documentOrder(a.templateId, mode) - documentOrder(b.templateId, mode));
   const documents = configs.map(config => {
-    const effective = upstreamRequirementTemplate(config) ? derivedConfig(config) : { ...config, architectureSources: requirementDiagramSources(config) };
+    const imported = importsCodeRequirements(config);
+    const effective = imported || upstreamRequirementTemplate(config) ? derivedConfig(config) : { ...config, architectureSources: requirementDiagramSources(config) };
     validateConfig(effective); assertOwner(effective);
     const sources = captureSources(effective);
-    if (!isSafetyArtifact(effective.templateId) && !upstreamRequirementTemplate(effective) && !effective.architectureSources.length && !sources.entries.some(entry => entry.sourceType !== 'project')) throw new Error('Provide source content for the selected owning projects.');
+    if (!imported && !isSafetyArtifact(effective.templateId) && !upstreamRequirementTemplate(effective) && !effective.architectureSources.length && !sources.entries.some(entry => entry.sourceType !== 'project')) throw new Error('Provide source content for the selected owning projects.');
     return { id: newId(), config: effective };
   });
   // Earlier selected documents are explicit drafting inputs, not inferred compliance claims.
   // A deterministic order makes resume and joint publication reproducible.
   const members = documents.map((doc, index) => {
+    if (importsCodeRequirements(doc.config) || (codeImport && doc.config.templateId === 'architecture')) return { ...doc, dependsOn: [] };
     const parent = upstreamRequirementTemplate(doc.config);
     if (doc.config.csciScope) return {...doc, dependsOn: conopsDependencies(doc.config, documents)};
     return { ...doc, dependsOn: parent ? [...documents.filter(previous => isRequirementParent(parent,previous.config)).map(previous => previous.id), ...conopsDependencies(doc.config, documents)]
@@ -86,10 +99,11 @@ export function systemRequirementDerivation(program) {
       members.push({ id: newId(), config: { ...shared, templateId: config.templateId, title: getTemplate(config.templateId).name }, dependsOn: [] });
     }
   }
-  if (members.length > 24) throw new Error('The project needs room for its required upstream specifications (24 artifacts maximum).');
+  if (mode !== CODE_REQUIREMENT_IMPORT && members.length > 24) throw new Error('The project needs room for its required upstream specifications (24 artifacts maximum).');
   members = members.map(member => {
     if (!isSpecification(member.config)) return member;
     let config = { ...member.config, programId: program.id, architectureSources: member.config.csciScope ? [member.config.csciScope] : diagrams, requirementDerivation: mode };
+    if (importsCodeRequirements(config)) return { ...member, config: derivedConfig(config), dependsOn: [] };
     const parent = upstreamRequirementTemplate(config);
     if (!parent && upstreamRequirementTemplate(member.config)) config = { ...config, sources: shared.sources || [], notes: shared.notes || '', projectNotes: shared.projectNotes || {} };
     return { ...member, config: parent ? derivedConfig(config) : { ...config, architectureSources: requirementDiagramSources(config) },
@@ -101,9 +115,11 @@ export function systemRequirementDerivation(program) {
 }
 export function proposedRevision(data) {
   if (data.job?.state !== 'ready') throw new Error(`Finish generating ${data.meta.title} first.`);
-  const sections = getTemplate(data.meta.templateId).sections;
+  const sections = getTemplate(data.meta.templateId, data.meta.config).sections;
   if (sections.some(section => !data.job.sections[section.id])) throw new Error('An input proposal is incomplete.');
-  const objects = mergeProposal(data.revision?.objects || [], sections.flatMap(section => data.job.sections[section.id]));
+  const draft = sections.flatMap(section => data.job.sections[section.id]);
+  if (importsCodeRequirements(data.meta.config)) return { number: data.meta.revision + 1, objects: draft };
+  const objects = mergeProposal(data.revision?.objects || [], draft);
   return { number: data.meta.revision + 1, objects: usesAtomicRequirements(data.meta.templateId) ? organizeAtomicSafetyRequirements(objects) : objects };
 }
 // An immutable excerpt belongs to the draft's pinned diagram.
@@ -195,7 +211,7 @@ export function projectInputSources(config, upstream, base = captureSources(conf
   entries.push(...verifiedRepositoryExcerpts(savedSources, base.entries));
   const manifest = { ...base, ...(evidenceVersion >= 2 ? { projectEvidenceVersion: evidenceVersion } : {}), baseHash: base.hash, entries, dependencies: dependencyReferences(dependencies) };
   delete manifest.hash;
-  const size = ['architecture', 'hazard-tracking-list'].includes(config.templateId) ? 0 : sourceManifestSize(manifest);
+  const size = importsCodeRequirements(config) || ['architecture', 'hazard-tracking-list'].includes(config.templateId) ? 0 : sourceManifestSize(manifest);
   if (size > DOCUMENT_EVIDENCE_LIMIT) throw new Error(`${config.title || 'This document'} needs ${sizeDescription(size)} of distinct project evidence, above the evidence limit of ${sizeDescription(DOCUMENT_EVIDENCE_LIMIT)}. Saved work is retained; no selected sources have been discarded.`);
   if (!savedSources || usesCompactEvidence(base.hash)) manifest.hash = hashProjectManifest(manifest, legacyHash);
   if (savedSources) {

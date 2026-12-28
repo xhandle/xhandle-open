@@ -491,7 +491,8 @@ function LegacyEngineeringArtifactPanel({
         throw new Error(`No ${definition.title.toLowerCase()} were generated. Existing results were preserved.`);
       }
       const report = generated.derivationReport;
-      if (rows.length && report?.failedBatches && generated.every(row => row.engineeringObligation && row.derivationStatus === 'partial')) {
+      if (rows.length && (report?.failedArchitectureGeneration ||
+          (report?.failedBatches && generated.every(row => row.engineeringObligation && row.derivationStatus === 'partial')))) {
         throw new Error(`Requirement derivation could not be completed. ${report.failures?.[0] || ''} Existing results were preserved.`);
       }
       const mergedRows = withDiagnosticSync('requirements.merge', {sourceRows:sourceTotal,resultRows:generated.length}, () => mergeGeneratedRows(generated, rows, kind));
@@ -507,7 +508,7 @@ function LegacyEngineeringArtifactPanel({
       const incomplete = retainedCount || report?.failedBatches;
       const retainedMessage = retainedCount ? `Source material was retained for ${retainedCount} ${retainedCount === 1 ? 'row' : 'rows'}.` : '';
       const warning = incomplete ? ` ${['Derivation incomplete.', retainedMessage, report?.failures?.[0]].filter(Boolean).join(' ')}` : '';
-      const importSummary = report && kind === ARTIFACT_KINDS.SOFTWARE ? ` Hazard import: ${report.importedSafetyRows} imported, ${report.excludedSafetyRows} excluded by safety significance, ${report.missingRequirementRows} missing requirement text.${report.hazardRows ? "" : " No hazard summary rows were available."}` : "";
+      const importSummary = report && kind === ARTIFACT_KINDS.SOFTWARE ? ` Hazard import: ${report.importedSafetyRows} imported, ${report.excludedSafetyRows} excluded, ${report.missingRequirementRows} missing requirement text.${report.hazardRows ? "" : " No hazard summary rows were available."}` : "";
       const doneMessage = `${generated.length} ${definition.title.toLowerCase()} row${generated.length === 1 ? "" : "s"} saved${sourceSummary}.${importSummary}${warning}`;
       if (activeStorageKey.current === storageKey) setDeriveMessage(doneMessage);
       publishProgress(doneMessage);

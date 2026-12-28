@@ -11,6 +11,7 @@ export default function DesignGenerationActivities() {
   useEffect(() => {
     const sync = () => {
       for (const [key, run] of generationRunEntries()) {
+        if (run.activity === false) continue;
         let previous = seen.current.get(key);
         if (previous?.snapshot === run) continue;
         if (!previous || previous.runId !== run.runId) {

@@ -4,6 +4,8 @@ import { nativeArchitectureState, nativeElementSource } from './nativeArchitectu
 
 export default forwardRef(function NativeArchitectureDiagram({ diagram, focusId, onSelect, editable = false, onPresentationChange }, ref) {
   const state = useMemo(() => nativeArchitectureState(diagram, onPresentationChange), [diagram, onPresentationChange]);
+  const native = diagram.snapshot.native;
+  const safety = useMemo(() => native?.safety && new Map(native.safety), [native]);
   const canvas = useRef(null);
   const host = useRef(null);
   useImperativeHandle(ref, () => ({ flushPresentation: () => canvas.current?.flushPresentation(), isReady: () => canvas.current?.isReady(), getPNG: () => canvas.current?.getPNG() }), []);
@@ -33,5 +35,10 @@ export default forwardRef(function NativeArchitectureDiagram({ diagram, focusId,
     }, 100);
     return () => clearInterval(timer);
   }, [diagram, focusId]);
-  return <div ref={host} style={{ height: '100%', minHeight: 0 }}><LiteSummaryDiagramReactFlow ref={canvas} rows={state.rows} nodeLabels={diagram.snapshot.native?.nodeLabels} boundaryNodeIds={diagram.snapshot.native?.boundaryNodeIds} preserveSnapshotGeometry={diagram.snapshot.native?.preserveGeometry === true} autoCategories={state.autoCategories} storageKey={state.key} storage={state.storage} exclusiveEdgeAggregation readOnly={!editable} layoutOnly={editable} onInspectElement={target => onSelect?.(nativeElementSource(diagram, target))} /></div>;
+  return <div ref={host} style={{ height: '100%', minHeight: 0 }}><LiteSummaryDiagramReactFlow ref={canvas} rows={state.rows}
+    nodeLabels={native?.nodeLabels} safetyNodeIds={safety} subsystemEndpoints={native?.subsystemEndpoints}
+    boundaryNodeIds={native?.boundaryNodeIds} preserveSnapshotGeometry={native?.preserveGeometry === true}
+    autoCategories={state.autoCategories} storageKey={state.key} storage={state.storage}
+    exclusiveEdgeAggregation={!native?.subsystemEndpoints} readOnly={!editable} layoutOnly={editable}
+    onInspectElement={target => onSelect?.(nativeElementSource(diagram, target))} /></div>;
 });

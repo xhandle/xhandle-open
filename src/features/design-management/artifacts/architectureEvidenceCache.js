@@ -10,7 +10,7 @@ const MAX_SCOPES = 24;
 // deletion marker are rechecked by readFirstCbaRowsFromIndexedDB even on a hit.
 export function architectureEvidenceCache(source, provenance, primary, session, storage, signal) {
   const scope = semanticHash([primary, source, provenance]);
-  const keyFor = key => `${key}:artifact-diagram-fingerprints:v3`;
+  const keyFor = key => `${key}:artifact-diagram-fingerprints:v4`;
   const readScopes = async (db, key, root) => {
     const record = await rawRecord(db, store, keyFor(key), { signal });
     return record?.session === session && record.root === root && Array.isArray(record.scopes) ? record.scopes : [];
@@ -21,16 +21,16 @@ export function architectureEvidenceCache(source, provenance, primary, session, 
       return usesCompactEvidence(saved?.reference?.diagramHash) ? saved : null;
     },
     async reference(saved) {
-      const presentation = await readCodePresentation(source, saved.positionKey, storage);
+      const presentation = await readCodePresentation(source, saved.positionKey, storage, saved.overviewStarts);
       return semanticHash(presentation) === saved.presentationHash ? saved.reference : null;
     },
-    async save(key, root, positionKey, diagram) {
+    async save(key, root, positionKey, diagram, overviewStarts) {
       const { snapshot, ...reference } = diagram;
       let db;
       try {
         db = await openCbaIndexedDB({ signal });
         const scopes = (await readScopes(db, key, root)).filter(entry => entry.scope !== scope).slice(0, MAX_SCOPES - 1);
-        scopes.unshift({ scope, positionKey, reference, presentationHash: semanticHash(snapshot.codeNative) });
+        scopes.unshift({ scope, positionKey, overviewStarts, reference, presentationHash: semanticHash(snapshot.codeNative) });
         await putRawRecord(db, store, keyFor(key), { session, root, scopes });
       } catch (error) {
         if (signal?.aborted) throw error;

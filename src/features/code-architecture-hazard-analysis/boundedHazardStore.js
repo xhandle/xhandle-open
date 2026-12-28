@@ -16,7 +16,7 @@ const range = (id, first = 0, last = Number.MAX_SAFE_INTEGER) => IDBKeyRange.bou
 const bytes = (value,limit=65536) => hazardJsonBytes(value,limit);
 const conflict = () => Object.assign(Error('Hazard run identity or durable progress changed.'), {code:'HAZARD_RUN_CONFLICT'});
 
-export async function openBoundedHazardStore({name = BOUNDED_HAZARD_DB, ordinalPrefix='HA-', editableFields} = {}) {
+export async function openBoundedHazardStore({name = BOUNDED_HAZARD_DB, ordinalPrefix='HA-', editableFields, queryColumns} = {}) {
   const db = await openDB(name, 5, {upgrade(database,oldVersion) {
     if(oldVersion<1){
     const runs = database.createObjectStore('runs', {keyPath:'id'});
@@ -323,6 +323,6 @@ export async function openBoundedHazardStore({name = BOUNDED_HAZARD_DB, ordinalP
       });
     },
   };
-  Object.assign(store,attachBoundedHazardQueries(db,store,transaction,{editableFields}),attachBoundedHazardReset(db,store,transaction));
+  Object.assign(store,attachBoundedHazardQueries(db,store,transaction,{editableFields,queryColumns}),attachBoundedHazardReset(db,store,transaction));
   return store;
 }

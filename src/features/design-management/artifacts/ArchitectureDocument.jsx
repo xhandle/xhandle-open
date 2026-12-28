@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { architectureEditableSections } from './architectureDescription';
+import { architectureEditableSections, showArchitectureAnnotation } from './architectureDescription';
 import { artifactObjectText } from './artifactModel';
 import ArtifactSourcesButton from './ArtifactSourcesButton';
 import ArtifactDocumentLayout from './ArtifactDocumentLayout';
@@ -7,7 +7,7 @@ import ArtifactDocumentLayout from './ArtifactDocumentLayout';
 export default function ArchitectureDocument({ meta, manifest, objects, partial, onOpenDiagram }) {
   const sections = useMemo(() => architectureEditableSections(meta, manifest, objects), [meta, manifest, objects]);
   const descriptionIds = new Set(sections.flatMap(section => [section.object.id, ...section.paragraphs.map(paragraph => paragraph.object.id)]));
-  const notes = objects.filter(object => !descriptionIds.has(object.id) && !object.deleted && (object.architectureSummary || object.manual || !['section', 'diagram', 'architecture-element'].includes(object.kind)));
+  const notes = objects.filter(object => !descriptionIds.has(object.id) && !object.deleted && showArchitectureAnnotation(meta, object) && (object.architectureSummary || object.manual || !['section', 'diagram', 'architecture-element'].includes(object.kind)));
   const contents = [...sections.map(section => ({ id: `architecture-description-${section.id}`, title: section.object.title })), ...(notes.length ? [{ id: 'architecture-description-notes', title: 'Element summaries and annotations' }] : [])];
   return <ArtifactDocumentLayout sections={contents}><article className="artifact-paper architecture-description">
     <header className="artifact-cover"><p>{partial ? 'PARTIAL ARCHITECTURE DESCRIPTION' : 'ARCHITECTURE DESCRIPTION'}</p><h1>{meta.title}</h1>{meta.description && <p>{meta.description}</p>}<p>{meta.config.system} · Revision {meta.revision || '—'}</p><p>Derived from the saved diagrams at their selected abstraction levels.</p><button type="button" className="text-indigo-700 underline" onClick={() => onOpenDiagram()}>Open Diagram view</button></header>

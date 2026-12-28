@@ -11,8 +11,8 @@ import { folderProject, libraryParents, libraryDescendants } from '../../require
 import { ARTIFACT_STORES, listRevisions, loadArtifact, loadArtifactContent, makeArtifactJob, moveArtifactInLibrary, publishArtifactRevision, readArtifactStorage, writeArtifactStorage } from './artifactRepository';
 import { artifactStorageSnapshot, assertOwner, checkedCapturedSources, captureLiveSources, captureLiveSourceHash, configOwners, ownerKey } from './artifactSources';
 import { getTemplate, newId, semanticHash, validateConfig } from './artifactModel';
-import { upstreamRequirementTemplate } from './requirementDerivation';
-import { ENGINEERING_PROJECT_TYPE, generationMembers, engineeringProjectTrace, planEngineeringProject, projectInputSources, projectUsesDependencyReferences, proposedRevision, sameProjectInputs, systemRequirementDerivation, verifyProjectDraftInputs } from './engineeringProjectModel';
+import { importsCodeRequirements, upstreamRequirementTemplate } from './requirementDerivation';
+import { ENGINEERING_PROJECT_TYPE, extraCodeHandoffDocuments, generationMembers, engineeringProjectTrace, planEngineeringProject, projectInputSources, projectUsesDependencyReferences, proposedRevision, sameProjectInputs, systemRequirementDerivation, verifyProjectDraftInputs } from './engineeringProjectModel';
 
 export const listEngineeringProjects = () => readArtifactStorage(async db => (await db.getAll('metadata')).filter(m => m.recordType === ENGINEERING_PROJECT_TYPE && !m.deleted));
 export async function loadEngineeringProject(id, { contentOnly = false } = {}) {
@@ -90,7 +90,7 @@ export async function beginEngineeringGeneration(id, expectedVersion, reset = fa
   // Preserve accepted document identities and resume existing checkpoints as-is.
   const members = reset ? await readArtifactStorage(async db => Promise.all(before.members.map(async member => {
     const {config} = member;
-    if (config.templateId !== 'software-spec' || !config.csciScope) return member;
+    if (config.templateId !== 'software-spec' || !config.csciScope || importsCodeRequirements(config)) return member;
     const item = scopedArtifact(config.csciScope,config.system);
     if (item.templateId === config.templateId || (await db.get('metadata',member.id))?.revision) return member;
     return {...member,config:{...config,...item}};
@@ -132,6 +132,12 @@ function preparedDocumentMeta(meta, sourceHash) {
   return { ...prepared, sourceHash, baseSourceHash: sourceHash, freshness: 'current', freshnessError: null };
 }
 
+function reconcileEngineeringDocument(meta, sources, initial, job) {
+  const snapshot = meta.templateId === 'architecture' || importsCodeRequirements(meta.config);
+  const force = meta.sourceUpdateConfigChanged || (snapshot && (job?.sources || initial.revision?.sources)?.hash !== sources.hash);
+  return reconcileArtifactJob(makeArtifactJob(meta, sources), priorArtifactJob({ ...initial, job }), { force });
+}
+
 export async function prepareEngineeringDocument(program, artifactId, upstream) {
   const initial = await loadArtifact(artifactId);
   const expectedHash = program.incrementalUpdate ? undefined : initial.job?.sources.baseHash || initial.job?.sources.hash;
@@ -147,7 +153,7 @@ export async function prepareEngineeringDocument(program, artifactId, upstream) 
     const sources = reuse ? job.sources : projectInputSources(meta.config, upstream, captured, { evidenceVersion: job ? job.sources.projectEvidenceVersion || 1 : undefined, savedSources: program.incrementalUpdate ? undefined : job?.sources });
     if (!program.incrementalUpdate && job && (job.baseRevision !== meta.revision ||
         (reuse ? !verifyProjectDraftInputs(meta.config, upstream, captured.hash, sources) : !sameProjectInputs(job.sources, sources)))) throw new Error('Project sources or documents changed. Choose Generate fresh update to rebuild proposals; accepted edits are preserved.');
-    if (program.incrementalUpdate) job = reconcileArtifactJob(makeArtifactJob(meta, sources), priorArtifactJob({ ...initial, job }), { force: meta.sourceUpdateConfigChanged || (meta.templateId === 'architecture' && (job?.sources || initial.revision?.sources)?.hash !== sources.hash) });
+    if (program.incrementalUpdate) job = reconcileEngineeringDocument(meta, sources, initial, job);
     else if (!job) job = makeArtifactJob(meta, sources);
     job = { ...job, version: job.version + 1, programRunToken: program.runToken };
     await tx.objectStore('metadata').put(preparedDocumentMeta(meta, live.hash));
@@ -204,7 +210,7 @@ export async function prepareEngineeringDocumentWorker(program, artifactId, stor
     }
     const saved = await tx.objectStore('jobs').get(artifactId), job = initial.job;
     if (saved?.token !== job?.token || saved?.version !== job?.version) throw new Error('The document draft changed during preparation. Retry.');
-    const prepared = program.incrementalUpdate ? reconcileArtifactJob(makeArtifactJob(meta, sources), priorArtifactJob({ ...initial, job }), { force: meta.sourceUpdateConfigChanged || (meta.templateId === 'architecture' && (job?.sources || initial.revision?.sources)?.hash !== sources.hash) }) : job || makeArtifactJob(meta, sources);
+    const prepared = program.incrementalUpdate ? reconcileEngineeringDocument(meta, sources, initial, job) : job || makeArtifactJob(meta, sources);
     const next = { ...prepared, version: prepared.version + 1, programRunToken: program.runToken };
     await store.put(preparedDocumentMeta(meta, live.hash));
     await putArtifactJob(tx, next, false, prepared === job ? { changedFields: [] } : undefined);
@@ -241,7 +247,7 @@ export async function finishEngineeringGeneration(program, state, error = null, 
     }
     if (state === 'ready') for (const member of generationMembers(current)) {
       const meta = await tx.objectStore('metadata').get(member.id), job = await readStoredArtifact(tx.objectStore('jobs'), member.id, ['sections']);
-      if (!meta || meta.deleted || !job || job.state !== 'ready' || job.programRunToken !== program.runToken || job.baseRevision !== meta.revision || getTemplate(meta.templateId).sections.some(section => !job.sections[section.id]?.length)) throw new Error('A project document is incomplete or changed. Resume the project to finish saved drafts.');
+      if (!meta || meta.deleted || !job || job.state !== 'ready' || job.programRunToken !== program.runToken || job.baseRevision !== meta.revision || getTemplate(meta.templateId, meta.config).sections.some(section => !job.sections[section.id]?.length)) throw new Error('A project document is incomplete or changed. Resume the project to finish saved drafts.');
     }
     await tx.objectStore('metadata').put({ ...current, ...(state === 'ready' ? { incrementalUpdate: false } : {}), state, error, version: current.version + 1, updatedAt: new Date().toISOString() });
   }, { notify: typeof window !== 'undefined' });
@@ -333,6 +339,41 @@ export async function deleteEngineeringProject(id) {
       for (const name of ['jobs', 'revisions', 'baselines', 'presentations']) for (const key of await tx.objectStore(name).index('artifactId').getAllKeys(member.id)) await tx.objectStore(name).delete(key);
     }
     await tx.objectStore('metadata').put({ id, projectId: id, recordType: ENGINEERING_PROJECT_TYPE, deleted: true });
+  });
+}
+
+export async function moveExtraCodeHandoffDocuments(id, expectedVersion) {
+  return writeArtifactStorage(['metadata', 'jobs'], async tx => {
+    const store = tx.objectStore('metadata'), jobs = tx.objectStore('jobs');
+    const program = await store.get(id);
+    if (program?.recordType !== ENGINEERING_PROJECT_TYPE || program.deleted || program.version !== expectedVersion) {
+      throw new Error('The project changed. Reopen it before moving artifacts.');
+    }
+    if (program.state === 'generating') throw new Error('Finish project generation before moving artifacts.');
+    const extras = extraCodeHandoffDocuments(program);
+    if (!extras.length) return;
+    const extraIds = new Set(extras.map(member => member.id));
+    const members = program.members.filter(member => !extraIds.has(member.id));
+    if (members.some(member => (member.dependsOn || []).some(dependency => extraIds.has(dependency)))) {
+      throw new Error('A project artifact still uses one of these documents as a drafting input.');
+    }
+    const { folderId } = program;
+    const updatedAt = new Date().toISOString();
+    for (const member of extras) {
+      const meta = await store.get(member.id), job = await jobs.get(member.id);
+      if (!meta || meta.deleted || meta.programId !== id) throw new Error('A project artifact changed. Reopen the project before moving artifacts.');
+      if (job?.state === 'generating') throw new Error('Finish document generation before moving artifacts.');
+      const document = { ...meta }, config = { ...meta.config, folderId };
+      delete document.programId;
+      delete document.dependsOn;
+      delete config.programId;
+      const { projectId, workspaceType } = config;
+      // Keep each draft and its evidence pages intact. A new token invalidates stale editors.
+      const draftCheckpoint = job ? { token: newId(), version: job.version + 1 } : null;
+      if (job) await jobs.put({ ...job, ...draftCheckpoint, projectId, workspaceType, programRunToken: null });
+      await store.put({ ...document, projectId, workspaceType, folderId, config, draftCheckpoint, updatedAt });
+    }
+    await store.put({ ...program, members, updatedAt, version: program.version + 1 });
   });
 }
 

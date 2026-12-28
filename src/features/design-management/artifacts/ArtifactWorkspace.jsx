@@ -2,7 +2,7 @@ import ScenarioSourcePicker from '../../scenario-catalog/ScenarioSourcePicker';
 import DesignActionGroup from './DesignActionGroup';
 import { DesignSaveProgress, useDesignSaveActivity } from './DesignSaveActivity';
 import RequirementSourceFields from './RequirementSourceFields';
-import { upstreamRequirementTemplate } from './requirementDerivation';
+import { importsCodeRequirements, upstreamRequirementTemplate } from './requirementDerivation';
 import DesignDialogForm from '../../requirements/components/DesignDialogForm';
 import LineageSourceFields from '../traceability/LineageSourceFields';
 import { createMatrix } from '../traceability/traceabilityRepository';
@@ -126,7 +126,7 @@ export function ArtifactCreateDialog({ onClose, onCreated, activeFolderId, libra
   </DesignDialogForm></div>;
 }
 
-const draftRows = ({ meta, job }) => getTemplate(meta.templateId).sections.flatMap(section =>
+const draftRows = ({ meta, job }) => getTemplate(meta.templateId, meta.config).sections.flatMap(section =>
   job?.sections[section.id] || job?.previousSections?.[section.id] || []);
 
 function evidenceViewKey(record, draft) {
@@ -225,7 +225,7 @@ export function ArtifactEditor({ id, onDeleted, onOpenProject, focusObjectId, fo
   const proposal = draftRows(data);
   const completeProposal = job?.state === 'ready' && !meta.sourceUpdatePending;
   const draftEvidence = (job?.sources.entries || []).filter(source => source.sourceType !== 'project');
-  const proposedObjects = completeProposal ? mergeProposal(objects, proposal) : proposal;
+  const proposedObjects = completeProposal && !importsCodeRequirements(meta.config) ? mergeProposal(objects, proposal) : proposal;
   const savedDiagram = meta.templateId === 'architecture' && job && (job.sources.deferred || job.sources.entries.some(source => source.sourceType === 'architecture-diagram' && source.snapshot));
   const showDraft = !!job && (review || (!revision && (proposal.length > 0 || savedDiagram)));
   const shown = showDraft ? proposedObjects : objects;
@@ -324,7 +324,7 @@ export function ArtifactEditor({ id, onDeleted, onOpenProject, focusObjectId, fo
   const exactRows = record => {
     if (!showDraft) return record.revision?.objects || [];
     const rows = draftRows(record);
-    return completeProposal ? mergeProposal(record.revision?.objects || [], rows) : rows;
+    return completeProposal && !importsCodeRequirements(record.meta.config) ? mergeProposal(record.revision?.objects || [], rows) : rows;
   };
   const saveShown = async rows => {
     if (isDeferred) {
@@ -394,11 +394,11 @@ export function ArtifactEditor({ id, onDeleted, onOpenProject, focusObjectId, fo
       </>}
     </ArtifactActionsPopover></header>
     <div className="artifact-status">
-    {job && !completeProposal && <p className="artifact-generation-summary" role="status">{progress || (meta.templateId === 'hazard-tracking-list' ? (job.sections.s2 ? 'Hazard table saved' : 'Hazard table pending') : `${Object.keys(job.sections).length} of ${getTemplate(meta.templateId).sections.length} sections saved${partialParts ? ` · ${partialParts} partial parts saved` : ''}`)}</p>}
+    {job && !completeProposal && <p className="artifact-generation-summary" role="status">{progress || (meta.templateId === 'hazard-tracking-list' ? (job.sections.s2 ? 'Hazard table saved' : 'Hazard table pending') : `${Object.keys(job.sections).length} of ${getTemplate(meta.templateId, meta.config).sections.length} sections saved${partialParts ? ` · ${partialParts} partial parts saved` : ''}`)}</p>}
     {job?.sourceChanges && <p className="artifact-generation-summary">Source update: {job.sourceChanges.added.length} added · {job.sourceChanges.modified.length} modified · {job.sourceChanges.removed.length} removed. {job.sourceChanges.reusedSections.length} sections reused; {job.sourceChanges.impactedSections.length} marked for update.</p>}
     {meta.sourceUpdatePending && <p className="artifact-warning">Source changes saved. Previous work is retained while the update is prepared.</p>}
     {showDraft && job?.previousSections && !completeProposal && <p className="artifact-warning">Previous draft sections remain visible while affected sections are updated. They are historical until reconciliation completes.</p>}
-    {showDraft && !completeProposal && !diagramFromSources && <p className="artifact-warning">Partial draft preview — {Object.keys(job.sections).length} of {getTemplate(meta.templateId).sections.length} sections saved. Resume generation to finish the proposal. Saved sections will be reused.</p>}
+    {showDraft && !completeProposal && !diagramFromSources && <p className="artifact-warning">Partial draft preview — {Object.keys(job.sections).length} of {getTemplate(meta.templateId, meta.config).sections.length} sections saved. Resume generation to finish the proposal. Saved sections will be reused.</p>}
     {draftingScope && <p className="text-sm">Drafting at {draftingScope.levels.join(', ')} level. Lower-level implementation detail stays in the linked source evidence; the draft focuses on responsibilities and interfaces at the selected level.</p>}
     {meta.description && <details><summary>Description</summary><p className="artifact-body">{meta.description}</p></details>}
     {completeProposal && job?.reviewWarning && !run.error && <p className="artifact-warning" role="alert">{job.reviewWarning}</p>}

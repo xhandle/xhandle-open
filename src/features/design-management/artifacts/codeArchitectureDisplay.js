@@ -14,7 +14,8 @@ export function codeDisplayDiagram(diagram) {
     const edges = diagram.snapshot.edges.filter(edge => selectedIds.has(edge.from) && selectedIds.has(edge.to));
     // The artifact shows only selected components and their mutual interfaces.
     // Keep the complete saved source evidence unchanged.
-    return { ...diagram, displayScope: 'selected-cscis-only', snapshot: { ...diagram.snapshot, nodes: selectedNodes, edges } };
+    return { ...diagram, displayScope: diagram.snapshot.csciOverview ? 'csci-overview' : 'selected-cscis-only',
+      snapshot: { ...diagram.snapshot, nodes: selectedNodes, edges } };
   }
 
   if (diagram.abstraction !== 'csu' || !diagram.snapshot.nodes.some(node => node.members?.length)) return diagram;

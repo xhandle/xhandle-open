@@ -15,9 +15,12 @@ const deriveSubsystemRequirements = DERIVE_BY_KIND[ARTIFACT_KINDS.SUBSYSTEM];
 const deriveDesignElements = DERIVE_BY_KIND[ARTIFACT_KINDS.DESIGN];
 
 const architecture = [
-  { traceId: 'FD-RECEIVE', from: 'Intake', action: 'Receive records', to: 'Validator' },
-  { traceId: 'FD-ARCHIVE', from: 'Archive', action: 'Store acknowledgements', to: 'Store' },
-  { traceId: 'FD-REJECT', from: 'Intake', action: 'Reject invalid records', to: 'Sender' },
+  { traceId: 'FD-RECEIVE', from: 'Intake', action: 'Receive records', to: 'Validator', fromNodeId: 'intake',
+    fromDetails: 'Receives records and keeps the last result.', architecture: { subsystem: 'Records', csci: 'Intake' } },
+  { traceId: 'FD-ARCHIVE', from: 'Archive', action: 'Store acknowledgements', to: 'Store',
+    fromDetails: 'Stores acknowledgements and maintains the archive.', architecture: { subsystem: 'Records', csci: 'Archive' } },
+  { traceId: 'FD-REJECT', from: 'Intake', action: 'Reject invalid records', to: 'Sender', fromNodeId: 'intake',
+    fromDetails: 'Receives records and keeps the last result.', architecture: { subsystem: 'Records', csci: 'Intake' } },
 ];
 const constraint = 'In restricted mode the validator shall reject a record with a missing signature.';
 const hazard = {
@@ -45,20 +48,13 @@ function draft(sourceIds, text, extras = {}) {
     rationale: 'The cited interfaces support this behavior.', reviewIssues: [], ...extras,
   };
 }
+function catalogDraft(owner, sourceIds, text, extras = {}) {
+  return { owner, sourceIds, text, type: 'Functional', basis: 'interaction', title: 'Observable behavior',
+    verificationMethod: 'Test', acceptanceCriteria: 'Check the observable response.', rationale: '', openItems: '', ...extras };
+}
 const answer = payload => ({ ok: true, json: async () => ({ answer: JSON.stringify(payload) }) });
 const request = options => JSON.parse(JSON.parse(options.body).messages[1].content);
 const calls = () => global.fetch.mock.calls.map(([, options]) => request(options));
-
-function softwareReply(payload, accepted = true) {
-  if (payload.task.startsWith('review_')) {
-    return answer({ reviews: payload.proposals.map(({ id }) => ({ id, accepted, reason: accepted ? 'Every trigger and response is retained.' : 'The outcomes are independently verifiable.' })) });
-  }
-  return answer({ obligations: [
-    draft(['A-1', 'A-3', 'H-1'], 'The intake shall reject unsigned records received in restricted mode.'),
-    draft(['A-1'], 'The intake shall return a receipt for each accepted record.'),
-    draft(['A-2'], 'The archive shall retain acknowledgements.', { contextualArchitectureIds: ['A-1'] }),
-  ] });
-}
 
 beforeAll(() => {
   Object.defineProperty(global, 'crypto', { value: webcrypto, configurable: true });
@@ -69,46 +65,92 @@ beforeAll(() => {
 beforeEach(() => {
   jest.spyOn(console, 'info').mockImplementation(() => {});
   jest.spyOn(console, 'warn').mockImplementation(() => {});
-  global.fetch = jest.fn(async (_url, options) => softwareReply(request(options)));
+  global.fetch = jest.fn(async (_url, options) => answerEachSource(request(options)));
 });
 afterEach(() => jest.restoreAllMocks());
 
-test('derives many-to-many obligations and preserves historical, contextual and conditional evidence', async () => {
+test('drafts from a complete compact catalog and transfers the completed safety wording unchanged', async () => {
   const rows = await deriveSoftwareRequirements({ cbaRows: architecture, hazardAnalysis: hazard });
-  expect(calls()[0].sources.map(item => item.id)).toEqual(['A-1', 'A-3', 'H-1', 'A-2']);
-  expect(calls()[0].sources.find(item => item.id === 'H-1').architectureId).toBe('A-3');
-  expect(calls()[1].task).toBe('review_evidence_obligation_merges_v1');
-  const merged = rows.find(row => row.engineeringObligation.mergeReview);
-  expect(merged.sourceArchitectureRefs.map(ref => ref.traceId)).toEqual(['FD-RECEIVE', 'FD-REJECT']);
-  expect(merged.obligationEvidence).toEqual(expect.arrayContaining([expect.objectContaining({
+  expect(calls()).toHaveLength(1);
+  expect(calls()[0].sources.map(item => item.id)).toEqual(['A-1', 'A-3', 'A-2']);
+  expect(calls()[0].functions.filter(fn => fn.owner).map(fn => fn.name)).toEqual(['Intake', 'Archive']);
+  expect(calls()[0].sources.find(item => item.id === 'A-1').from).toBe(calls()[0].sources.find(item => item.id === 'A-3').from);
+  expect(calls()[0].sources.find(item => item.id === 'A-3').savedSafetyConstraints).toEqual([constraint]);
+  const safety = rows.find(row => row.hazardSummaryRef === 'HZ-001');
+  expect(safety).toMatchObject({
+    id: 'SWR-SAFE-001', requirementText: constraint, source: 'hazard-derived', csciMapping: 'Records / Intake', derivationStatus: '',
+  });
+  expect(safety.obligationEvidence).toEqual(expect.arrayContaining([expect.objectContaining({
     type: 'hazard', sourceId: 'DSC-001', originalText: constraint, originalArchitectureRow: '1',
     verificationId: 'V-001', verificationText: 'Inject an unsigned record in restricted mode.', role: 'supports',
     classification: 'Mission/Reliability', hazardId: 'H-101', mappingBasis: 'stable-trace',
   })]));
-  expect(rows.filter(row => row.obligationEvidence.some(link => link.sourceId === 'FD-RECEIVE' && link.role === 'supports'))).toHaveLength(2);
-  const context = rows.find(row => row.requirementText.includes('retain acknowledgements'));
-  expect(context.obligationEvidence).toEqual(expect.arrayContaining([expect.objectContaining({ sourceId: 'FD-RECEIVE', role: 'context' })]));
   const external = rows.find(row => row.requirementText.includes('external client'));
   expect(external.sourceArchitectureRefs).toEqual([]);
+  expect(external).toMatchObject({ csciMapping: 'Unallocated', derivationStatus: 'partial' });
   expect(external.engineeringObligation.applicability).toBe('Conditional');
   expect(external.obligationEvidence[0].mappingBasis).toBe('unresolved');
   expect(rows.derivationReport).toMatchObject({ importedSafetyRows: 2, excludedSafetyRows: 0, unresolvedMappings: 1 });
 });
 
-test('retains original source drafts when an independent check rejects a merge', async () => {
-  global.fetch.mockImplementation(async (_url, options) => softwareReply(request(options), false));
-  const rows = await deriveSoftwareRequirements({ cbaRows: architecture, hazardAnalysis: hazard });
-  expect(rows.some(row => row.requirementText.includes('received in restricted mode'))).toBe(false);
-  const retained = rows.find(row => row.obligationEvidence.some(link => link.sourceId === 'DSC-001'));
-  expect(retained.obligationEvidence[0]).toMatchObject({ originalText: constraint, verificationId: 'V-001' });
-  expect(retained.derivationStatus).toBe('partial');
-  expect(rows.flatMap(row => row.obligationEvidence.filter(link => link.role === 'supports').map(link => link.sourceId)))
-    .toEqual(expect.arrayContaining(['FD-RECEIVE', 'FD-REJECT', 'FD-ARCHIVE', 'DSC-001', 'DSC-002']));
+test('explicit external, hardware and system-only constraints stay in hazard analysis', async () => {
+  const hazardAnalysis = { ...hazard, summaryRows: [
+    hazard.summaryRows[0],
+    { ...hazard.summaryRows[1], 'Proposed Allocation': 'External client' },
+    { ...hazard.summaryRows[0], 'Derived Safety Constraint ID': 'DSC-HARDWARE', 'Proposed Allocation': 'Hardware' },
+    { ...hazard.summaryRows[0], 'Derived Safety Constraint ID': 'DSC-SYSTEM', 'Software Safety Requirement': '',
+      'System Requirement': 'The system shall provide a record acceptance indication.' },
+  ] };
+  const rows = await deriveSoftwareRequirements({ cbaRows: architecture, hazardAnalysis });
+  const imported = rows.filter(row => row.source === 'hazard-derived');
+  expect(imported.map(row => row.requirementText)).toEqual([constraint]);
+  expect(rows.derivationReport).toMatchObject({ importedSafetyRows: 1, excludedSafetyRows: 3, missingRequirementRows: 0 });
 });
 
-test('a contextual or invented identifier cannot satisfy coverage or be checkpointed', async () => {
+test('allocates saved software deviations to one evidenced CSCI and leaves cross-component and boundary constraints open', async () => {
+  const finding = { ...hazard.summaryRows[0], 'Analysis Level': 'Software deviation', 'Proposed Allocation': 'Record filtering service' };
+  const rows = await deriveSoftwareRequirements({ cbaRows: architecture, hazardAnalysis: {
+    ...hazard, summaryRows: [
+      finding,
+      { ...finding, 'Derived Safety Constraint ID': 'DSC-CROSS', 'Trace ID': '', 'Source Trace IDs': 'FD-REJECT; FD-ARCHIVE' },
+      { ...finding, 'Derived Safety Constraint ID': 'DSC-NAMED', 'Trace ID': '', 'Source Trace IDs': 'FD-REJECT; FD-ARCHIVE',
+        'Proposed Allocation': 'Archive' },
+      { ...finding, 'Derived Safety Constraint ID': 'DSC-BOUNDARY', 'Analysis Level': 'System control action',
+        'Proposed Allocation': 'Intake', 'CSCI Mapping': 'Records / Intake' },
+    ],
+  } });
+  const safety = rows.filter(row => row.source === 'hazard-derived');
+  expect(safety.map(row => row.csciMapping)).toEqual(['Records / Intake', 'Unallocated', 'Records / Archive', 'Unallocated']);
+  expect(safety.map(row => row.requirementText)).toEqual([constraint, constraint, constraint, constraint]);
+  expect(safety[3].engineeringObligation.reviewIssues).toContain('The hazard analysis assigns this constraint at the system boundary.');
+});
+
+test('transfers one shared safety requirement to both selected owners and ignores supporting CSCIs', async () => {
+  const input = architecture.map(row => row.traceId === 'FD-RECEIVE'
+    ? { ...row, toArchitecture: { subsystem: 'Records', csci: 'Validation' } } : row);
+  const owners = [{ traceId: 'FD-RECEIVE', side: 'from' }, { traceId: 'FD-RECEIVE', side: 'to' }];
+  const finding = {
+    ...hazard.summaryRows[0], 'Analysis Level': 'Software deviation', 'Trace ID': '',
+    'Source Trace IDs': 'FD-RECEIVE; FD-ARCHIVE', 'Proposed Allocation': 'Intake and Validator',
+    'Responsible Endpoint References': JSON.stringify(owners),
+  };
+  const rows = await deriveSoftwareRequirements({ cbaRows: input, hazardAnalysis: {
+    ...hazard, summaryRows: [
+      finding,
+      { ...finding, 'Derived Safety Constraint ID': 'DSC-UNCITED',
+        'Responsible Endpoint References': JSON.stringify([...owners, { traceId: 'FD-REJECT', side: 'from' }]) },
+      { ...finding, 'Derived Safety Constraint ID': 'DSC-BOUNDARY', 'Analysis Level': 'System control action' },
+    ],
+  } });
+  const safety = rows.filter(row => row.source === 'hazard-derived');
+  expect(safety.map(row => row.requirementText)).toEqual([constraint, constraint, constraint]);
+  expect(safety.map(row => row.csciMapping)).toEqual(['Records / Intake; Records / Validation', 'Unallocated', 'Unallocated']);
+  expect(safety[0].sourceArchitectureRefs.map(ref => ref.traceId)).toEqual(['FD-RECEIVE', 'FD-ARCHIVE']);
+});
+
+test('invented exchange IDs cannot satisfy coverage or be checkpointed', async () => {
   global.fetch.mockResolvedValue(answer({ obligations: [
-    draft(['A-1', 'outside'], 'The intake shall publish records.', { contextualArchitectureIds: ['A-2'] }),
+    catalogDraft('F-1', ['A-1', 'outside'], 'The intake shall publish records.'),
   ] }));
   const requestCheckpoint = jest.fn(async (_basis, generate, accept) => {
     const output = await generate();
@@ -121,8 +163,8 @@ test('a contextual or invented identifier cannot satisfy coverage or be checkpoi
     onProgress: Object.assign(jest.fn(), { requestCheckpoint }),
   });
   expect(rows).toHaveLength(2);
-  expect(verdicts).toEqual([{ accepted: true, subdivided: true },
-    { accepted: false, subdivided: false }, { accepted: false, subdivided: false }]);
+  expect(verdicts[0]).toEqual({ accepted: true, subdivided: true });
+  expect(verdicts.filter(result => !result.accepted)).toHaveLength(4);
   expect(rows.every(row => row.derivationStatus === 'partial')).toBe(true);
   expect(rows.flatMap(row => row.obligationEvidence.map(link => link.sourceId))).toEqual(['FD-RECEIVE', 'FD-ARCHIVE']);
 });
@@ -138,8 +180,14 @@ test('preserves plural STPA citations as context without forcing a single softwa
     ...original, 'Derived Safety Constraint ID': 'DSC-MISSING',
     'Source Trace IDs': 'FD-REJECT; stale-id',
   };
+  const explicitlyAllocated = {
+    ...original, 'Derived Safety Constraint ID': 'DSC-BOUNDARY',
+    'Source Trace IDs': 'FD-RECEIVE; FD-ARCHIVE', 'Proposed Allocation': 'Archive',
+  };
   global.fetch.mockImplementation(async (_url, options) => answerEachSource(request(options)));
-  const rows = await deriveSoftwareRequirements({ cbaRows: architecture, hazardAnalysis: {...hazard, summaryRows: [original, unresolved]} });
+  const rows = await deriveSoftwareRequirements({
+    cbaRows: architecture, hazardAnalysis: {...hazard, summaryRows: [original, unresolved, explicitlyAllocated]},
+  });
   const matched = rows.find(row => row.obligationEvidence.some(link => link.sourceId === 'DSC-001'));
   expect(matched.derivationStatus).toBe('');
   expect(matched.sourceArchitectureRefs.map(({traceId, obligationRole}) => [traceId, obligationRole])).toEqual([
@@ -152,19 +200,22 @@ test('preserves plural STPA citations as context without forcing a single softwa
   const retained = rows.find(row => row.obligationEvidence.some(link => link.sourceId === 'DSC-MISSING'));
   expect(retained.derivationStatus).toBe('partial');
   expect(retained.sourceArchitectureRefs.map(ref => ref.traceId)).toEqual(['FD-REJECT']);
-  expect(calls()[0].sources.find(source => source.sourceId === 'DSC-001').citedInterfaces).toHaveLength(2);
+  const allocated = rows.find(row => row.hazardSummaryRef === 'HZ-003');
+  expect(allocated).toMatchObject({ csciMapping: 'Records / Archive', requirementText: constraint });
+  expect(allocated.sourceArchitectureRefs.map(ref => ref.traceId)).toEqual(['FD-RECEIVE', 'FD-ARCHIVE']);
+  expect(calls()[0].sources.every(source => source.id.startsWith('A-'))).toBe(true);
 });
 
 test('retries only missing software sources and reuses the validated work on resume', async () => {
   const checkpoint = createRequirementCheckpoint('synthetic-missing-coverage', 'repo', ARTIFACT_KINDS.SOFTWARE);
   global.fetch.mockImplementation(async (_url, options) => {
     const payload = request(options);
-    return answerEachSource(payload.sources.length === 3
-      ? {...payload, sources: payload.sources.filter(source => source.id === 'A-3')} : payload);
+    return answerEachSource(payload.targets.length === 5
+      ? {...payload, targets: ['A-3']} : payload);
   });
   const args = {cbaRows: architecture, onProgress: Object.assign(jest.fn(), {requestCheckpoint: checkpoint})};
   const first = await deriveSoftwareRequirements(args);
-  expect(calls().map(payload => payload.sources.map(source => source.id))).toEqual([['A-1', 'A-3', 'A-2'], ['A-1', 'A-2']]);
+  expect(calls().map(payload => payload.targets)).toEqual([['F-1', 'A-1', 'A-3', 'F-2', 'A-2'], ['A-1', 'F-2', 'A-2']]);
   expect(first.derivationReport).toMatchObject({failedBatches: 0, partialRows: 0});
   expect(new Set(first.map(row => row.sourceTraceId))).toEqual(new Set(architecture.map(row => row.traceId)));
   global.fetch.mockClear();
@@ -173,29 +224,111 @@ test('retries only missing software sources and reuses the validated work on res
   expect(resumed.map(row => row.engineeringObligation.identity)).toEqual(first.map(row => row.engineeringObligation.identity));
 });
 
-test('redrafts unconfirmed merges as separate software obligations', async () => {
+test('several exchanges can support one shared contract with a locally assigned CSCI', async () => {
   global.fetch.mockImplementation(async (_url, options) => {
     const payload = request(options);
-    if (payload.proposals) return {ok:false,status:400,text:async ()=>'Synthetic merge check failure'};
-    if (payload.separateSources) return answerEachSource(payload);
-    return answer({obligations:[draft(['A-1','A-2'], 'The intake shall handle records.', {
-      reviewIssues: ['The source records describe different interface outcomes.'],
-    })]});
+    const intake = payload.functions.find(fn => fn.name === 'Intake');
+    const archive = payload.functions.find(fn => fn.name === 'Archive');
+    return answer({obligations:[
+      catalogDraft(intake.id, ['A-1','A-3'], 'The intake shall return the record decision through its input interface.'),
+      catalogDraft(archive.id, ['A-2'], 'The archive shall retain the acknowledgement.'),
+      catalogDraft(intake.id, [], 'The intake shall keep the last result.', { basis: 'description' }),
+    ]});
   });
-  const rows = await deriveSoftwareRequirements({cbaRows: architecture.slice(0,2)});
-  expect(calls().at(-1).separateSources).toBe(true);
+  const rows = await deriveSoftwareRequirements({cbaRows: architecture});
+  expect(calls()).toHaveLength(1);
   expect(rows.derivationReport).toMatchObject({failedBatches: 0, partialRows: 0});
-  expect(rows.map(row => row.sourceTraceId)).toEqual(['FD-RECEIVE','FD-ARCHIVE']);
-  expect(rows.every(row => row.requirementText !== 'The intake shall handle records.')).toBe(true);
+  expect(rows).toHaveLength(3);
+  expect(rows[0]).toMatchObject({ allocatedFunctionId: 'intake', csciMapping: 'Records / Intake' });
+  expect(rows[0].obligationEvidence.filter(link => link.role === 'supports').map(link => link.sourceId)).toEqual(['FD-RECEIVE', 'FD-REJECT']);
+  expect(rows[2].obligationEvidence).toContainEqual(expect.objectContaining({ type: 'architecture-function', sourceId: 'intake', role: 'supports' }));
 });
 
-test('validated generation and merge review resume through IndexedDB and saved rows retain source metadata', async () => {
+test('a receiving function owns its requirements using the saved receiver allocation', async () => {
+  const cbaRows = [{
+    ...architecture[0], toNodeId: 'validator', toArchitecture: { subsystem: 'Records', csci: 'Validation' },
+  }];
+  global.fetch.mockImplementation(async (_url, options) => {
+    const { sources: [exchange] } = request(options);
+    return answer({ obligations: [
+      catalogDraft(exchange.from, [], 'The intake shall keep the last result.', { basis: 'description' }),
+      catalogDraft(exchange.to, [exchange.id], 'The validator shall check received records.', { csci: 'Ignored model label' }),
+    ] });
+  });
+  const rows = await deriveSoftwareRequirements({ cbaRows });
+  expect(calls()).toHaveLength(1);
+  expect(rows).toHaveLength(2);
+  expect(rows[1]).toMatchObject({ derivedFromFunction: 'Validator', allocatedFunctionId: 'validator', csciMapping: 'Records / Validation' });
+});
+
+test('publishes saved function names wherever the model used compact function labels', async () => {
+  global.fetch.mockImplementation(async (_url, options) => {
+    const { sources: [exchange] } = request(options);
+    return answer({ obligations: [catalogDraft(exchange.from, [exchange.id], `${exchange.from} shall accept records from ${exchange.to}.`, {
+      title: `The ${exchange.from} function accepts records`,
+      acceptanceCriteria: `Send a record to ${exchange.from}. ${exchange.from} accepts the record.`,
+      openItems: `Confirm the interface of ${exchange.to}.`,
+    })] });
+  });
+  const [row] = await deriveSoftwareRequirements({ cbaRows: [architecture[0]] });
+  expect(calls()).toHaveLength(1);
+  expect(row).toMatchObject({
+    title: 'The Intake function accepts records',
+    requirementText: 'The Intake function shall accept records from the Validator function.',
+    linkedVerification: 'Send a record to the Intake function. The Intake function accepts the record.',
+  });
+  expect(row.engineeringObligation.reviewIssues).toEqual(['Confirm the interface of the Validator function.']);
+});
+
+test.each([true, false])('preserves supporting exchanges and distinct conditions when duplicate review is valid=%s', async valid => {
+  const cbaRows = ['Warn on mismatch', 'Report token mismatch', 'Warn in active mode', 'Warn in standby mode']
+    .map((action, index) => ({ ...architecture[0], action, traceId: `FD-WARN-${index}` }));
+  global.fetch.mockImplementation(async (_url, options) => {
+    const payload = request(options);
+    if (payload.pairs) return answer({
+      decisions: valid ? payload.pairs.map(({ id, left, right }) => ({
+        id, keep: [left, right].every(item => item.title === 'Token count mismatch') ? 'right' : 'separate',
+      })) : [{ id: 'unknown-pair', keep: 'right' }],
+    });
+    const [mismatch, repeat, active, standby] = payload.sources;
+    return answer({ obligations: [
+      catalogDraft(mismatch.from, [mismatch.id], 'The intake shall log a warning when the received token count differs from the expected count.',
+        { title: 'Token count mismatch', acceptanceCriteria: 'Verify the warning for a short input.' }),
+      catalogDraft(repeat.from, [repeat.id], 'The intake shall emit a warning diagnostic when the received token count differs from the expected count.',
+        { title: 'Token count mismatch', acceptanceCriteria: 'Verify that a matching input produces no warning.' }),
+      catalogDraft(active.from, [active.id], 'The intake shall log a warning for invalid records received in active mode.', { title: 'Invalid records' }),
+      catalogDraft(standby.from, [standby.id], 'The intake shall log a warning for invalid records received in standby mode.', { title: 'Invalid records' }),
+    ] });
+  });
+  const rows = await deriveSoftwareRequirements({ cbaRows });
+  expect(calls().map(payload => payload.task)).toEqual([
+    'derive_software_requirements_from_catalog_v1', 'review_software_requirement_duplicates_v1',
+  ]);
+  expect(rows).toHaveLength(valid ? 3 : 4);
+  expect(rows.derivationReport.failedBatches).toBe(0);
+  expect(new Set(rows.flatMap(row => row.obligationEvidence.filter(link => link.role === 'supports').map(link => link.sourceId))))
+    .toEqual(new Set(cbaRows.map(row => row.traceId)));
+  if (!valid) return;
+  const merged = rows.find(row => row.title === 'Token count mismatch');
+  expect(merged.requirementText).toContain('emit a warning diagnostic');
+  expect(merged.linkedVerification.split('\n')).toEqual([
+    'Verify that a matching input produces no warning.', 'Verify the warning for a short input.',
+  ]);
+  expect(merged.obligationEvidence.filter(link => link.role === 'supports').map(link => link.sourceId).sort())
+    .toEqual(['FD-WARN-0', 'FD-WARN-1']);
+  expect(rows.filter(row => row.title === 'Invalid records').map(row => row.requirementText)).toEqual([
+    'The intake shall log a warning for invalid records received in active mode.',
+    'The intake shall log a warning for invalid records received in standby mode.',
+  ]);
+});
+
+test('validated architecture drafting resumes through IndexedDB and saved rows retain source metadata', async () => {
   const onProgress = Object.assign(jest.fn(), {
     requestCheckpoint: createRequirementCheckpoint('pilot-checkpoint', 'repo', ARTIFACT_KINDS.SOFTWARE),
   });
   const args = { cbaRows: architecture, hazardAnalysis: hazard, projectName: 'Synthetic namespace', onProgress };
   const first = await deriveSoftwareRequirements(args);
-  expect(global.fetch).toHaveBeenCalledTimes(2);
+  expect(global.fetch).toHaveBeenCalledTimes(1);
   global.fetch.mockClear();
   const next = await deriveSoftwareRequirements(args);
   expect(global.fetch).not.toHaveBeenCalled();
@@ -221,35 +354,42 @@ test('all downstream stages preserve full hazard records and permit multiple ind
   expect([system.length, subsystem.length, design.length]).toEqual([2, 4, 8]);
   expect(system.every(row => row.parentSwRequirement === safety.id)).toBe(true);
   expect(design.every(row => row.obligationEvidence.some(link => link.sourceId === 'DSC-001' && link.originalText === constraint))).toBe(true);
-  expect(calls().slice(2).every(payload => !Object.hasOwn(payload, 'targetRowCount'))).toBe(true);
+  expect(calls().every(payload => !Object.hasOwn(payload, 'targetRowCount'))).toBe(true);
 });
 
-test('the same obligation proposed in separate requests is reconciled through original-source review', async () => {
-  const cbaRows = Array.from({ length: 31 }, (_, index) => ({
-    traceId: `FD-${index}`, from: 'Shared intake', action: `Accept sample ${index}`, to: 'Monitor',
-  }));
+test('drafts 13 internal functions, six external endpoints and 54 exchanges in one catalog request', async () => {
+  const cbaRows = Array.from({ length: 54 }, (_, index) => {
+    const owner = index % 13;
+    const target = (index + 1) % 6;
+    const allocation = { subsystem: 'Sampling', csci: `Intake ${owner}` };
+    return {
+      traceId: `FD-${index}`, fromNodeId: `sender-${owner}`, toNodeId: `endpoint-${target}`,
+      from: `Intake ${owner}`, fromDetails: 'Accepts observations and emits the selected sample.',
+      action: `Publish sample ${index}`, to: `External receiver ${target}`,
+      architecture: allocation, fromArchitecture: allocation,
+      toArchitecture: { subsystem: 'External', csci: 'External Interfaces' },
+      functionalModel: { kind: 'data', sourceTraceIds: [`call-${index}`], sourceRowRefs: [index + 1] },
+    };
+  });
   global.fetch.mockImplementation(async (_url, options) => {
     const payload = request(options);
-    if (payload.task.startsWith('review_')) return answer({ reviews: payload.proposals.map(({ id }) => ({ id, accepted: true, reason: 'All input versions use the same acceptance check.' })) });
-    return answer({ obligations: payload.sources.map(({ id }) => draft([id], 'The intake shall accept valid samples.')) });
+    return answer({ obligations: payload.functions.filter(fn => fn.owner).map(fn => catalogDraft(
+      fn.id, payload.sources.filter(source => source.from === fn.id).map(source => source.id),
+      `The ${fn.name} shall publish the selected sample.`,
+    )) });
   });
   const rows = await deriveSoftwareRequirements({ cbaRows });
-  expect(calls().map(payload => payload.rowCount)).toEqual([30, 1, 1]);
-  expect(rows).toHaveLength(1);
-  expect(rows[0].obligationEvidence).toHaveLength(31);
-});
-
-test('a same-scope architecture merge can finish in the standard derivation request', async () => {
-  global.fetch.mockResolvedValue(answer({ obligations: [
-    draft(['A-1', 'A-2'], 'The intake shall reject unsigned records before returning a response.'),
-  ] }));
-  const rows = await deriveSoftwareRequirements({ cbaRows: [architecture[0], architecture[2]] });
-  expect(global.fetch).toHaveBeenCalledTimes(1);
-  expect(rows).toHaveLength(1);
-  expect(rows[0].sourceArchitectureRefs.map(ref => ref.traceId)).toEqual(['FD-RECEIVE', 'FD-REJECT']);
+  expect(calls().map(payload => [payload.rowCount, payload.functions.length, payload.sources.length])).toEqual([[67, 19, 54]]);
+  expect(rows).toHaveLength(13);
+  const sources = rows.flatMap(row => row.obligationEvidence.filter(link => link.role === 'supports').map(link => link.sourceId));
+  expect(new Set(sources)).toEqual(new Set(cbaRows.map(row => row.traceId)));
+  expect(rows.every(row => row.csciMapping === `Sampling / ${row.derivedFromFunction}`)).toBe(true);
 });
 
 function answerEachSource(payload) {
+  if (payload.targets) return answer({ obligations: payload.targets
+    .filter(id => id.startsWith('A-'))
+    .map(id => catalogDraft(payload.sources.find(source => source.id === id).from, [id], `The monitor shall handle ${id}.`)) });
   return answer({ obligations: payload.sources.map(source => draft([source.id], payload.artifact === 'design'
     ? `The monitor handles ${source.sourceId}.` : `The monitor shall handle ${source.sourceId}.`)) });
 }
@@ -271,7 +411,7 @@ test.each([
   });
   global.fetch.mockImplementation(async (_url, options) => answerEachSource(request(options)));
   const rows = await derive({ [inputKey]: source });
-  expect(calls().map(payload => payload.rowCount)).toEqual([12]);
+  expect(calls().map(payload => payload.rowCount)).toEqual([parentField ? 12 : 13]);
   expect(rows).toHaveLength(12);
   const linked = rows.flatMap(row => parentField ? row[parentField].split(', ') : row.sourceArchitectureRefs.map(ref => ref.traceId));
   expect(new Set(linked)).toEqual(new Set(source.map(row => row.id || row.traceId)));
@@ -291,55 +431,57 @@ test('different limits, verification and safety obligations stay separate even w
   expect(rows).toHaveLength(4);
 });
 
-test('related capabilities share a batch even when the saved source rows alternate', async () => {
-  const cbaRows = Array.from({ length: 18 }, (_, index) => ({
+test('large catalogs use bounded requests and cover every exchange', async () => {
+  const cbaRows = Array.from({ length: 100 }, (_, index) => ({
     traceId: `FD-${index}`, from: `Caller ${index}`, to: 'Receiver',
     action: `${index % 2 ? 'Store outbound receipt' : 'Validate inbound record'} ${index}`,
   }));
   global.fetch.mockImplementation(async (_url, options) => answerEachSource(request(options)));
   const rows = await deriveSoftwareRequirements({ cbaRows });
-  expect(calls()[0].sources.slice(0, 9).every(source => source.action.startsWith('Validate inbound'))).toBe(true);
-  expect(rows).toHaveLength(18);
+  expect(calls().length).toBeGreaterThan(1);
+  expect(calls().every(payload => payload.targets.length <= 72)).toBe(true);
+  expect(rows).toHaveLength(100);
 });
 
-test('an applicable STPA obligation stays with its architecture evidence at the request boundary', async () => {
+test('safety context stays with its architecture source at a request boundary', async () => {
   const cbaRows = Array.from({ length: 30 }, (_, index) => ({
     traceId: `FD-${index}`, from: `Caller ${index}`, to: 'Receiver', action: `Action ${index}`,
+    architecture: { subsystem: 'Records', csci: 'Intake' },
   }));
   const hazardAnalysis = { ...hazard, summaryRows: [{ ...hazard.summaryRows[0],
     'Trace ID': 'FD-29', 'Function (From)': 'Caller 29', 'Control Action': 'Action 29', 'Function (To)': 'Receiver',
   }] };
   global.fetch.mockImplementation(async (_url, options) => answerEachSource(request(options)));
   await deriveSoftwareRequirements({ cbaRows, hazardAnalysis });
-  expect(calls().map(payload => payload.rowCount)).toEqual([29, 2]);
-  expect(calls()[1].sources.map(source => source.id)).toEqual(['A-30', 'H-1']);
+  expect(calls().map(payload => payload.rowCount)).toEqual([60]);
+  expect(calls()[0].sources.at(-1)).toMatchObject({ id: 'A-30', savedSafetyConstraints: [constraint] });
 });
 
 test('resumes a subdivided request from its unfinished branch without resending the parent', async () => {
-  const cbaRows = Array.from({ length: 24 }, (_, index) => ({
+  const cbaRows = Array.from({ length: 14 }, (_, index) => ({
     traceId: `FD-${index}`, from: 'Monitor', to: 'Receiver', action: `Check channel ${index}`,
   }));
   global.fetch.mockImplementation(async (_url, options) => {
     const payload = request(options);
-    if (payload.rowCount === 24) return { ok: true, json: async () => ({ choices: [{ finish_reason: 'length' }] }) };
+    if (payload.rowCount === 15) return { ok: true, json: async () => ({ choices: [{ finish_reason: 'length' }] }) };
     return answerEachSource(payload);
   });
   const controller = new AbortController();
   const checkpoint = createRequirementCheckpoint('synthetic-subdivision', 'repo', ARTIFACT_KINDS.SOFTWARE);
   const interrupt = async (basis, generate, accept) => {
     const response = await checkpoint(basis, generate, accept);
-    if (basis.payload.rowEnd === 12) controller.abort();
+    if (basis.payload.rowEnd === 8) controller.abort();
     return response;
   };
   const progress = properties => Object.assign(jest.fn(), properties);
   await expect(deriveSoftwareRequirements({
     cbaRows, onProgress: progress({ signal: controller.signal, requestCheckpoint: interrupt }),
   })).rejects.toMatchObject({ name: 'AbortError' });
-  expect(calls().map(payload => payload.rowCount)).toEqual([24, 12]);
+  expect(calls().map(payload => payload.rowCount)).toEqual([15, 8]);
 
   global.fetch.mockClear();
   const rows = await deriveSoftwareRequirements({ cbaRows, onProgress: progress({ requestCheckpoint: checkpoint }) });
-  expect(calls().map(payload => [payload.rowStart, payload.rowCount])).toEqual([[13, 12]]);
+  expect(calls().map(payload => [payload.rowStart, payload.rowCount])).toEqual([[9, 7]]);
   expect(rows.map(row => row.obligationEvidence[0].sourceId)).toEqual(cbaRows.map(row => row.traceId));
 });
 

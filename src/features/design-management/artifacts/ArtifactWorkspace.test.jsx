@@ -496,7 +496,7 @@ test('a condensed draft exposes coverage counts and statement citations without 
   expect(document.querySelector('[role="dialog"]').textContent).toContain('Operators request an observation.');
 });
 
-test('code sources require CSCI selection and create named software artifacts alongside architecture', async () => {
+test('code sources select all saved CSCIs and create named software artifacts alongside architecture', async () => {
   localStorage.setItem('xhandle.codeArchitectureProjects', JSON.stringify([{ id:'code',name:'Implementation',repos:[{id:'repo',repoName:'Controller'}]}]));
   const {writeCbaRowsToIndexedDB} = await import('../../code-architecture-assurance/codeArchitectureStorage');
   await writeCbaRowsToIndexedDB('cba:code:repo',[{fromFunction:'Sense',toFunction:'Brake',architecture:{subsystem:'Control',csci:'Controller Software'}}]);
@@ -504,10 +504,12 @@ test('code sources require CSCI selection and create named software artifacts al
   await act(async()=>root.render(<ArtifactCreateDialog onClose={()=>{}} onCreated={created}/>));
   await act(async()=>{setField('Document type','architecture');setField('Owning project','code-architecture:code');setField('Destination folder','f');setField('System','Vehicle');});
   await act(async()=>[...host.querySelectorAll('fieldset')].find(field=>field.querySelector('legend')?.textContent==='Source diagrams').querySelector('input[type=checkbox]').click());
+  const cscis = () => host.querySelector('[aria-label="CSCIs for Implementation"]')?.querySelectorAll('input[type=checkbox]');
+  await until(() => cscis()?.length && [...cscis()].every(input => input.checked));
+  await click('Deselect all CSCIs');
   await act(async()=>host.querySelector('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})));
   expect(created).not.toHaveBeenCalled();expect(host.textContent).toContain('Select at least one CSCI');
-  await until(()=>[...host.querySelectorAll('label')].some(label=>label.textContent.trim()==='Control / Controller Software'));
-  await act(async()=>[...host.querySelectorAll('label')].find(label=>label.textContent.trim()==='Control / Controller Software').querySelector('input').click());
+  await click('Select all CSCIs');
   await act(async()=>host.querySelector('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})));
   await until(()=>created.mock.calls.length>0);
   const {loadEngineeringProject}=await import('./engineeringProjectRepository');

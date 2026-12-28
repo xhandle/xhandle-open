@@ -25,6 +25,10 @@ import {SCENARIO_STPA} from './codeArchitectureHazardTypes';
 import {makeCodeArchitectureHazardId, normalizeCodeArchitectureHazardRun, prepareCompactCodeArchitectureHazardInput} from './codeArchitectureHazardUtils';
 import {resolveCodeArchitectureHazardRun,saveCodeArchitectureHazardRun} from './codeArchitectureHazardStore';
 import {createGenerationBudget, hazardPromptBytes, hazardRequestInputBudget} from './fastHazardBudgets';
+import {
+  citedSafetyCsciAllocation, isExplicitNonSoftwareAllocation, isSystemBoundarySafetyFinding, resolveSafetyOwners, safetyOwnerInstructions,
+  SAFETY_CSCI_COLUMN, SAFETY_OWNER_NAMES_COLUMN, SAFETY_OWNER_REFS_COLUMN,
+} from '../code-architecture-context/safetyCsciAllocation';
 
 import {scenarioReport} from './scenarioStpaCsv';
 import {guidesFor,scenarioVersion,scenarioGuides} from './scenarioStpaGuides';
@@ -44,6 +48,7 @@ Each key must contain ${compact?'a (boolean), r (specific rationale), and f (fin
 // Keep the evidence contract explicit when an operating scenario describes
 // a system outside the software supplied for this part of the analysis.
 const groundingRules = numberedHazards => `Use the evidence as the analysis subject. The operating scenario is context only. Start from the actual functions in evidence and their interactions. Group related calls by mechanism. Do not replace these with a list of imagined scenario functions. Explain any mismatch explicitly in boundary. For a scenario-only interaction use "Boundary control action", boundaryReviewNote true and a written noEvidenceStatus. For "Software interface refinement" every finding must cite a supporting relationshipId in sourceRowIds. Never fabricate a citation.
+${safetyOwnerInstructions}
 Keep prose compact. Aim for one precise sentence per field, no lists or repeated explanations. Use short verification stimuli with an observable acceptance result. Return minified JSON.
 ${numberedHazards ? 'Use positive integers in hazardNumbers. Copy only numbers explicitly assigned in hazards[].number. Keep lossCodes in the hazard catalog. Keep evidence IDs in sourceRowIds and anchorRowIds. Use concise technical phrases, ideally 8 to 18 words per finding field. Avoid repeating the context across fields.' : 'Separate the two link types. Only the hazards catalog links to losses. Inside controlActions, the only valid finding link is hazardIds containing identifiers copied from hazards[].id, for example ["H-01"] if declared. Do not append losses. Check each link again before completing its action.'}
 `;
@@ -137,12 +142,21 @@ function findingRow({context, scenario, scenarioId, model, action, actionId, nam
   const details = rows.map(evidence);
   const source = i => joined(details.map(fields => fields[i]));
   const suffix = serial(number);
+  const analysisLevel = action.originalAnalysisLevel ? 'Boundary assumption' : action.level === 'SD' ? 'Software deviation' : 'System control action';
+  const ownerReferences = finding.responsibleEndpoints?.map(({sourceRowId,side})=>({traceId:sources.get(sourceRowId).traceId,side}));
+  const citedRows = new Map(rows.map(row=>[row.traceId,row]));
+  const owners = ownerReferences && (isExplicitNonSoftwareAllocation(finding.allocation) ? [] : resolveSafetyOwners(ownerReferences,citedRows));
+  const legacyCsci = !owners && citedSafetyCsciAllocation({
+    analysisLevel, allocation: finding.allocation, complete: rows.length > 0,
+    sources: rows,
+  });
+  const csciKeys = owners ? owners.map(owner=>owner.key) : [legacyCsci].filter(Boolean);
   return {
     'Scenario ID':scenarioId, 'Operational Context ID':context.id, 'Operational Scenario':scenario, 'Operational Mode':context.mode,
     'Operating Conditions':context.conditions, 'Context Assumptions':context.assumptions,
     'Scenario Scope':plan.scope, 'Control Structure':plan.structure, 'Control Action ID':actionId,
     'Function (From)':action.controller, 'Control Action':action.action, 'Function (To)':action.target,
-    'Analysis Level':action.originalAnalysisLevel ? 'Boundary assumption' : action.level === 'SD' ? 'Software deviation' : 'System control action',
+    'Analysis Level':analysisLevel,
     'Evidence Status':rows.length ? finding.fallback ? 'Source IDs resolved from action anchors.' : 'Source IDs resolved.' : action.noEvidenceStatus || 'Assumed integration. No direct evidence.',
     'Action Basis':action.basis, 'Guide Phrase':phrases[key], 'Guide Phrase Applicable':'Yes',
     'Guide Phrase Applicability Rationale':action.decisions?.[key].rationale ?? action.applicability,
@@ -152,7 +166,12 @@ function findingRow({context, scenario, scenarioId, model, action, actionId, nam
     'Safety Constraint':linked.map(h => scoped(h.id) + ' ' + h.constraint).join('\n'),
     'Loss Scenario ID':'LS-' + suffix, 'Causal Scenario':finding.cause,
     'Derived Safety Constraint ID':'DSC-' + suffix, 'Software Safety Requirement':finding.requirement,
-    'Proposed Allocation':finding.allocation, 'Verification ID':'V-' + suffix, Verification:finding.verification,
+    'Proposed Allocation':finding.allocation,
+    [SAFETY_CSCI_COLUMN]:joined(csciKeys.map(csci=>JSON.parse(csci).join(' / '))) ||
+      (isSystemBoundarySafetyFinding(analysisLevel) ? 'System boundary' : 'Unallocated'),
+    [SAFETY_OWNER_NAMES_COLUMN]:joined(owners?.map(owner=>owner.functionName) || []),
+    [SAFETY_OWNER_REFS_COLUMN]:owners ? JSON.stringify(owners.map(({traceId,side})=>({traceId,side}))) : '',
+    'Verification ID':'V-' + suffix, Verification:finding.verification,
     'Source Sheet':'Functional Decomposition', 'Source Records (Header = 1)':joined(finding.refs),
     'Function (From) [Source]':source(0), 'Control Action [Source]':source(1), 'Function (To) [Source]':source(2),
     'Related Source File(s)':joined(rows.flatMap(r => r.sourceFiles)),

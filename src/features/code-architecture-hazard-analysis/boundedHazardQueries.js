@@ -7,7 +7,9 @@ const range=id=>IDBKeyRange.bound([id,0],[id,Number.MAX_SAFE_INTEGER]);
 const check=signal=>{if(signal?.aborted)throw new DOMException('Hazard query cancelled.','AbortError');};
 const yieldTask=()=>new Promise(resolve=>setTimeout(resolve,0));
 const text=value=>typeof value==='string'?value:value==null?'':JSON.stringify(value);
-export function attachBoundedHazardQueries(db,store,transaction,{editableFields}={}){
+export function attachBoundedHazardQueries(db,store,transaction,{editableFields,queryColumns={}}={}){
+ const computed=Object.keys(queryColumns);
+ const cell=(cells,column)=>computed.includes(column)?queryColumns[column](cells || {}):cells?.[column];
  return {
   async prepareQuery(id,{search='',filters={},context='all',sort='',direction='asc',target,signal,onProgress=()=>{}}={}){
    const run=await store.manifest(id);if(!run || run.clearedSnapshot)throw Error('Saved hazard run was deleted.');
@@ -21,7 +23,7 @@ export function attachBoundedHazardQueries(db,store,transaction,{editableFields}
     await transaction(['queries','queryPages','querySort'],async write=>{const current=await write.objectStore('queries').get(orphan.id);if(current?.state!=='building'||current.leaseAt>=Date.now()-600000)return;await write.objectStore('queryPages').delete(range(orphan.pages));await write.objectStore('querySort').delete(IDBKeyRange.bound([orphan.pages],[orphan.pages,[]]));await write.objectStore('queries').delete(orphan.id);});
    }
    if(!target && !search.trim() && !Object.keys(filters).length && context==='all' && !sort && direction==='asc')return {runId:id,revision,committed:run.committed,count:run.committed,headers,direct:true};
-   const key=await hazardJsonDigest([id,revision,run.committed,search,filters,context,sort,direction,target || null],{signal});
+   const key=await hazardJsonDigest([id,revision,run.committed,search,filters,context,sort,direction,target || null,...computed],{signal});
    const existing=await db.get('queries',key);if(existing?.state==='complete')return existing;
    // A private build key prevents a concurrent reader/writer from observing staging rows.
    const staging=key+':'+crypto.randomUUID();let count=0,lastLease=Date.now();
@@ -39,9 +41,10 @@ export function attachBoundedHazardQueries(db,store,transaction,{editableFields}
       for(const [column,facet] of facets){if(!facet.complete)continue;const value=text(cells[column]);if(facet.values.has(value))continue;const size=value.length*2+8;if(facet.values.size>=100 || facet.bytes+size>4096){facet.complete=false;facet.values.clear();continue;}facet.values.add(value);facet.bytes+=size;}
       if(target && !matchesTarget(headers.map(header=>cells[header])))return;
       if(context!=='all' && cells['Operational Context ID']!==context)return;
-      if(needle && !Object.values(cells).some(value=>text(value).toLocaleLowerCase().includes(needle)))return;
-      if(Object.entries(filters).some(([column,values])=>values.length && !values.includes(text(cells[column]))))return;
-      selected.push({queryId:staging,value:sort?text(cells[sort]):'',ordinal:page.offset+index});
+      if(needle && !Object.values(cells).some(value=>text(value).toLocaleLowerCase().includes(needle)) &&
+          !computed.some(column=>text(cell(cells,column)).toLocaleLowerCase().includes(needle)))return;
+      if(Object.entries(filters).some(([column,values])=>values.length && !values.includes(text(cell(cells,column)))))return;
+      selected.push({queryId:staging,value:sort?text(cell(cells,sort)):'',ordinal:page.offset+index});
      });
      await transaction(['querySort'],async tx=>{for(const row of selected)await tx.store.put(row);});
      count+=selected.length;onProgress({completed:page.offset+page.rows.length,total:run.committed});check(signal);
@@ -103,7 +106,7 @@ export function attachBoundedHazardQueries(db,store,transaction,{editableFields}
    }
    const values=new Set();let truncated=false;
    for await(const page of store.pages(id,{signal}))for(const row of page.rows){
-    const value=text(row.cells?.[column]);if(!value.toLocaleLowerCase().includes(search.toLocaleLowerCase()) || values.has(value))continue;
+    const value=text(cell(row.cells,column));if(!value.toLocaleLowerCase().includes(search.toLocaleLowerCase()) || values.has(value))continue;
     if(values.size===limit){truncated=true;continue;}values.add(value);
    }
    return {options:[...values].sort(),truncated};

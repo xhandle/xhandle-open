@@ -28,7 +28,7 @@ function validate(rule, value, path) {
       const field=['base','ref','shared','hazardNumbers','hazardIds','sourceRowIds','guide','controlActionId'].includes(key) ? key : '#'+(extra+1);
       fail(' (unexpected field '+field+')');
     }
-    for (const key of rule.required) validate(rule.properties[key],value[key],path+'.'+key);
+    for (const key of new Set([...rule.required,...keys])) validate(rule.properties[key],value[key],path+'.'+key);
   } else if (rule.type === 'array') {
     if (!Array.isArray(value)) fail(value===undefined ? ' (missing required array)' : ' (expected an array)');
     // Legacy guide arrays are checked together by the coverage reporter.

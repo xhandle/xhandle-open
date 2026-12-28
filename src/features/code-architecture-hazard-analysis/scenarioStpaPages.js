@@ -6,6 +6,7 @@ import {validateScenarioFields} from './scenarioStpaContract';
 import {readJson} from './scenarioStpaEvidence';
 import {validCausalLink} from './semanticStpa';
 import {profileInstructions} from './scenarioStpaProfile';
+import {safetyOwnerInstructions} from '../code-architecture-context/safetyCsciAllocation';
 
 const digest=text=>sha256().update(text).digest('hex');
 const check=(ok,message)=>{if (!ok) throw Error('STPA section validation failed: '+message);};
@@ -83,7 +84,7 @@ export async function scenarioPages({source,relationship,governed,send,approve,r
         let page;
         const pageLimit=limit,continuing=Boolean(first);
         try {
-          page=await request('Evaluate only the specified action and guide. Use hazardNumbers from the catalog. Give a specific applicability rationale. If applicable, supply '+(pageLimit===1 ? 'one finding' : 'one to four distinct findings')+'. Otherwise supply none. Continue after the previous finding without repeating it. Set more to true only when further distinct findings remain. Keep the decision fixed across pages.',
+          page=await request('Evaluate only the specified action and guide. Use hazardNumbers from the catalog. Give a specific applicability rationale. If applicable, supply '+(pageLimit===1 ? 'one finding' : 'one to four distinct findings')+'. Otherwise supply none. Continue after the previous finding without repeating it. Set more to true only when further distinct findings remain. Keep the decision fixed across pages. '+safetyOwnerInstructions,
             {...decision,properties:{...decision.properties,more:{type:'boolean'}},required:[...decision.required,'more']},
             {catalog,action,actionIndex:position+1,guide,meaning,after:cursor},value=>{
               const {more,...body}=value;

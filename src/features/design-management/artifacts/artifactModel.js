@@ -4,7 +4,7 @@ import { validateArchitectureSelection } from './architectureSources';
 import Sha256 from 'sha.js/sha256';
 import { isSafetyArtifact } from './safetyArtifactTypes';
 import { hazardTrackingText } from './hazardTrackingFields';
-import { upstreamRequirementTemplate } from './requirementDerivation';
+import { importsCodeRequirements, upstreamRequirementTemplate } from './requirementDerivation';
 
 const template = (id, name, scope, sections) => ({ id, name, scope, version: 1, sections: sections.map((title, i) => ({ id: `s${i + 1}`, title })) });
 // Keep saved template identities and section IDs readable, including document
@@ -30,7 +30,11 @@ ARTIFACT_TEMPLATES.push(
 export const MATRIX_TEMPLATE = { id: 'traceability-matrix', name: 'Traceability Matrix', scope: 'system', version: 1, sections: [], deterministic: true };
 export const CREATABLE_ARTIFACT_TEMPLATES = ['conops', 'architecture', 'system-spec', 'software-spec', 'hardware-spec'].map(id => ARTIFACT_TEMPLATES.find(template => template.id === id));
 export const ENGINEERING_ARTIFACT_TYPES = [...CREATABLE_ARTIFACT_TEMPLATES, MATRIX_TEMPLATE];
-export const getTemplate = id => { const t = [...ARTIFACT_TEMPLATES, MATRIX_TEMPLATE].find(t => t.id === id); if (!t) throw new Error('Unknown artifact template.'); return t; };
+export function getTemplate(id, config) {
+  const template = [...ARTIFACT_TEMPLATES, MATRIX_TEMPLATE].find(item => item.id === id);
+  if (!template) throw new Error('Unknown artifact template.');
+  return importsCodeRequirements(config) ? { ...template, sections: template.sections.filter(section => section.id !== 's6') } : template;
+}
 export const newId = () => crypto.randomUUID();
 export function stableJSON(value) {
   if (Array.isArray(value)) return `[${value.map(stableJSON).join(',')}]`;
@@ -80,7 +84,7 @@ export function semanticHash(value, { onProgress } = {}) {
   return hash.digest('hex');
 }
 export function validateConfig(config) {
-  const t = getTemplate(config.templateId);
+  const t = getTemplate(config.templateId, config);
   validateArchitectureSelection(config);
   validateScenarioSources(config.scenarioSources);
   for (const key of ['projectId', 'workspaceType', 'folderId', 'title', 'system']) if (typeof config[key] !== 'string' || !config[key].trim()) throw new Error(`${key} is required.`);
@@ -89,7 +93,14 @@ export function validateConfig(config) {
   if (t.scope === 'interface' && (!config.endpointA?.trim() || !config.endpointB?.trim())) throw new Error('Both interface endpoints are required.');
   if ((config.notes || '').length > 20000 || config.title.length > 200) throw new Error('Title or source notes are too long.');
   if (!Array.isArray(config.sources) || config.sources.length > 30) throw new Error('Select up to 30 source modules.');
-  if (!isSafetyArtifact(config.templateId) && !upstreamRequirementTemplate(config) && !config.architectureSources?.length && !config.sources.length && !config.scenarioSources?.length && !config.notes?.trim() && !Object.values(config.projectNotes || {}).some(text => text?.trim())) throw new Error('Select source diagrams, a source module, or provide source notes.');
+  if (importsCodeRequirements(config)) {
+    const source = config.codeRequirementSource;
+    const owners = config.ownerProjects || [{ id: config.projectId, workspaceType: config.workspaceType }];
+    if (typeof source?.repoId !== 'string' || !source.repoId.trim() ||
+        !owners.some(owner => owner.workspaceType === 'code-architecture' && String(owner.id) === source.projectId)) {
+      throw new Error('Select a saved Code-Based Architecture repository owned by this project.');
+    }
+  } else if (!isSafetyArtifact(config.templateId) && !upstreamRequirementTemplate(config) && !config.architectureSources?.length && !config.sources.length && !config.scenarioSources?.length && !config.notes?.trim() && !Object.values(config.projectNotes || {}).some(text => text?.trim())) throw new Error('Select source diagrams, a source module, or provide source notes.');
   return t;
 }
 // One canonical object tree drives all four presentations and exports.

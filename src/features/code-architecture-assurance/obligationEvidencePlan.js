@@ -5,11 +5,11 @@ import { cellText } from './artifactUtils';
 const key = value => JSON.stringify(value);
 const prose = new Set('the and are shall should must with when where from before after into during then this that all any one only each given under'.split(' '));
 
-function identicalEvidenceKey({ row, ref, input }, linkedArchitecture) {
+function identicalEvidenceKey({ row, ref, input }) {
   if (input.sourceType === 'architecture') {
     // Only the same identified relationship and revision can share a draft.
     // Include complete descriptions, before the prompt's excerpt limits.
-    if (!ref?.canonicalRelationshipId || linkedArchitecture.has(input.id) ||
+    if (!ref?.canonicalRelationshipId ||
         row.hazardAnalysisEligibilityOverride != null || row.functionalModel?.significance === 'uncertain') return '';
     return stableJson([
       'architecture', row.repoId, row.sourceConnectionId, ref.sourceId, ref.canonicalRelationshipId, input.revision,
@@ -32,14 +32,13 @@ function identicalEvidenceKey({ row, ref, input }, linkedArchitecture) {
 
 function orderByCapability(entries, batchRows) {
   if (entries.length <= batchRows) return entries;
-  const units = [], byArchitecture = new Map(), frequencies = new Map();
+  const units = [], frequencies = new Map();
   for (const entry of entries) {
     const { input, ref } = entry;
-    const owner = input.sourceType === 'hazard' && byArchitecture.get(input.architectureId);
-    if (owner) { owner.entries.push(entry); continue; }
     const unit = {
-      entries: [entry],
-      scope: key([input.sourceType, entry.row.sourceConnectionId || ref?.sourceId || '', input.allocation || '']),
+      entry,
+      scope: key([input.sourceType, entry.row.sourceConnectionId || ref?.sourceId || '',
+        ref ? [ref.subsystem, ref.csci] : input.allocation || '']),
       phrases: new Set(),
     };
     const words = semanticEvidenceTerms(cellText(input.action || input.statement).slice(0, 1200))
@@ -47,7 +46,6 @@ function orderByCapability(entries, batchRows) {
     for (let i = 1; i < words.length; i++) unit.phrases.add(key([unit.scope, words[i - 1], words[i]]));
     for (const phrase of unit.phrases) frequencies.set(phrase, (frequencies.get(phrase) || 0) + 1);
     units.push(unit);
-    if (input.sourceType === 'architecture') byArchitecture.set(input.id, unit);
   }
   const neighborhoods = new Map();
   for (const unit of units) {
@@ -60,14 +58,13 @@ function orderByCapability(entries, batchRows) {
     if (!neighborhoods.has(group)) neighborhoods.set(group, []);
     neighborhoods.get(group).push(unit);
   }
-  return [...neighborhoods.values()].flatMap(group => group.flatMap(unit => unit.entries));
+  return [...neighborhoods.values()].flatMap(group => group.map(unit => unit.entry));
 }
 
 export function planObligationEvidence(entries, batchRows) {
   const representatives = new Map(), aliases = new Map(), distinct = [];
-  const linkedArchitecture = new Set(entries.filter(entry => entry.input.sourceType === 'hazard').map(entry => entry.input.architectureId));
   for (const entry of entries) {
-    const signature = identicalEvidenceKey(entry, linkedArchitecture);
+    const signature = identicalEvidenceKey(entry);
     const representative = signature && representatives.get(signature);
     if (representative) {
       aliases.get(representative.input.id).push(entry);

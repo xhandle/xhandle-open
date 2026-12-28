@@ -1,10 +1,12 @@
 import {ensureHazardAnalysisRowIds} from '../project-hazard-analysis/classificationResolutionStatus';
 import {hazardResultCell} from './hazardCsvStream';
+import {SAFETY_CSCI_COLUMN,SAFETY_OWNER_NAMES_COLUMN} from '../code-architecture-context/safetyCsciAllocation';
 
 // The exchange report has a fixed schema. Keep the native Summary intact for
 // round-trip edits, context filtering and links to the architecture.
 const supplemental = {
   'Analysis Level':['Safety Significance','Safety Significance Rationale'],
+  'Proposed Allocation':[SAFETY_CSCI_COLUMN,SAFETY_OWNER_NAMES_COLUMN],
   'Verification Method / Acceptance Intent':['Verification Type','Verification Status'],
 };
 const columns = [

@@ -1,3 +1,5 @@
+import { requirementCsciLabel } from './requirementCsciMapping';
+
 export const ARTIFACT_KINDS = {
   SOFTWARE: "software-requirements",
   SYSTEM: "system-requirements",
@@ -49,6 +51,7 @@ export const ARTIFACT_DEFINITIONS = {
       },
       { key: "sourceTraceId", label: "Source Functional Row", width: 210, linkType: "functional-row" },
       { key: "architectureSource", label: "Architecture Source", width: 240, readOnly: true, linkType: "architecture-source" },
+      { key: "csciMapping", label: "CSCI Mapping", width: 260, readOnly: true, getValue: requirementCsciLabel },
       { key: "requirementText", label: "Requirement Text", width: 520, longText: true },
       { key: "derivedFromFunction", label: "Derived From Function", width: 260 },
       { key: "derivedFromInterface", label: "Derived From Interface", width: 260 },

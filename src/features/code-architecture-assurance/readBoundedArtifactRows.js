@@ -2,14 +2,14 @@ import { latestBoundedArtifact, openBoundedArtifactStore } from './boundedSoftwa
 
 // Array-based consumers need the complete logical collection, never an arbitrary
 // page. Refuse an oversized snapshot instead of silently using legacy data.
-export async function readBoundedArtifactRows(kind, projectId, repoId, { maxBytes = 32 * 1024 * 1024, signal } = {}) {
-  const run = await latestBoundedArtifact(kind, projectId, repoId);
+export async function readBoundedArtifactRows(kind, projectId, repoId, { maxBytes = 32 * 1024 * 1024, signal, storage } = {}) {
+  const run = await latestBoundedArtifact(kind, projectId, repoId, { storage });
   if (!run) return null;
   const store = await openBoundedArtifactStore();
   const rows = [];
   let bytes = 0;
   const verify = async () => {
-    const current = await latestBoundedArtifact(kind, projectId, repoId);
+    const current = await latestBoundedArtifact(kind, projectId, repoId, { storage });
     if (!current || current.id !== run.id || current.revision !== run.revision || current.committed !== run.committed) {
       throw new Error('Saved requirements changed while loading. Retry with the current requirements.');
     }

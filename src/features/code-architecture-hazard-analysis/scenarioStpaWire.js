@@ -22,6 +22,9 @@ export function scenarioGenerationSchema(allowed, version = 6, namedLosses = fal
       description:'Copy IDs from hazards[].id only. Never put loss IDs here.',
     }} : {hazardIds:base.records.items.properties.hazardIds}),
   });
+  if (version === 6) finding.properties.responsibleEndpoints = {type:'array',items:object({
+    sourceRowId:number,side:{type:'string',enum:['from','to']},
+  })};
   // Share the potentially long source enum across all guides in the prompt.
   const findings = {type:'array',items:allowed ? {$ref:'#/$defs/finding'} : finding};
   const requiredFindings = {...findings,minItems:1};

@@ -35,6 +35,21 @@ test('shows loading failures instead of offering an empty source as usable',asyn
  expect(host.textContent).not.toContain('Choose at least one CSCI');
 });
 
+test('selects every saved CSCI for an unconfigured repository and retains a manual deselection', async () => {
+ const groups = ['Sampler', 'Receiver'].map(name => ({ key: JSON.stringify(['Synthetic', name]), label: name }));
+ readCodeCsciCatalog.mockResolvedValue(groups);
+ const source = { projectId: 'p', repoId: 'r' };
+ function Picker() {
+  const [value, setValue] = React.useState();
+  return <CodeCsciPicker source={source} value={value} onChange={setValue} />;
+ }
+ await act(async () => root.render(<Picker />));
+ expect([...host.querySelectorAll('input[type=checkbox]')].every(input => input.checked)).toBe(true);
+ act(() => [...host.querySelectorAll('button')].find(button => button.textContent === 'Deselect all CSCIs').click());
+ expect([...host.querySelectorAll('input[type=checkbox]')].every(input => !input.checked)).toBe(true);
+ expect(host.textContent).toContain('Choose at least one CSCI.');
+});
+
 test('cancels a superseded lookup and clears results when the active architecture changes', async () => {
  const loads = [];
  readCodeCsciCatalog.mockImplementation((source, storage, { signal, onProgress }) => new Promise(resolve => loads.push({ source, signal, onProgress, resolve })));
