@@ -7,6 +7,7 @@ import ScopedDiagram, {ArchitectureCanvas as Diagram} from './LiteSummaryDiagram
 import FunctionalDiagram from './LiteSummaryDiagramReactFlow';
 import { architectureDiagram } from '../features/design-management/artifacts/architectureSources';
 import { architecturePages } from '../features/design-management/artifacts/architecturePages';
+import {createDiagramHazardIndex} from '../features/code-architecture-hazard-analysis/diagramHazardIndex';
 
 // Exercise the actual CBA component, React Flow edge wrappers/marker definitions,
 // and SVG edge components. Only browser geometry/observation is supplied by the
@@ -112,6 +113,22 @@ async function mount(abstraction = 'detailed', onOuterDoubleClick, options = {})
 
 const paths = () => [...host.querySelectorAll('.react-flow__edge-path')];
 const geometry = () => [...host.querySelectorAll('.react-flow__node')].map(node => [node.dataset.id, node.style.transform]).sort();
+
+test('the CSCI overview prepares paged hazards and releases the scan when it closes', async () => {
+  const request = jest.spyOn(require('../features/code-architecture-hazard-analysis/requestHazardRows'), 'default')
+    .mockImplementation((_, {signal}) => new Promise((resolve, reject) => {
+      signal.addEventListener('abort', () => reject(new DOMException('Cancelled', 'AbortError')), {once: true});
+    }));
+  try {
+    await mount('detailed', undefined, {scoped: true, expectedEdges: 0,
+      hazardProps: {hazardRunDescriptor: {id: 'paged-overview-fixture'}}});
+    expect(host.querySelector('[aria-label="Architecture explorer"]')).not.toBeNull();
+    expect(request).toHaveBeenCalledTimes(1);
+    const signal = request.mock.calls[0][1].signal;
+    await act(async () => root.render(null));
+    expect(signal.aborted).toBe(true);
+  } finally { request.mockRestore(); }
+});
 
 test('CSC source canvas and artifact capture retain shared relationship allocations', async () => {
   const modelRows = [
@@ -909,6 +926,70 @@ test.each([false, true])('scoped CSU opening arranges 28 relationships without a
   }
 });
 
+async function toggleDetails(details, open) {
+  await act(async () => {
+    details.open = open;
+    details.dispatchEvent(new Event('toggle'));
+  });
+}
+
+test('Architecture Trace opens saved and reconstructed GitHub links through the desktop bridge', async () => {
+  const previous = window.xhandleDesktop;
+  const openExternal = jest.fn().mockResolvedValue(undefined);
+  window.xhandleDesktop = {openExternal};
+  const savedUrl = 'https://github.com/example/fixture/blob/pinned/plan.cpp#L5-L7';
+  const sources = [
+    {functionName:'Plan',filePath:'plan.cpp',startLine:5,endLine:7,sourceUrl:savedUrl},
+    {functionName:'Dispatch',filePath:'src/control #1.cpp',startLine:9,endLine:11,sourceType:'github',snapshotId:'a'.repeat(40)},
+    {functionName:'Validate',filePath:'validate.cpp',startLine:12},
+    {functionName:'Local only',filePath:'local.cpp',startLine:4,sourceType:'local',content:'void local() {}'},
+    // eslint-disable-next-line no-script-url -- Fixture verifies that unsafe saved URLs do not become links.
+    {functionName:'Invalid URL',sourceUrl:'javascript:void(0)'},
+  ];
+  const modelRows = [
+    {...rows[0],codeEvidence:{sourceFunctions:sources},
+      sourceEvidence:{functions:[{functionName:'Plan',filePath:'plan.cpp',startLine:'5',endLine:7}]}},
+    rows[1],
+  ];
+  try {
+    await mount('detailed', undefined, {reviewMode:true, rows:modelRows,
+      hazardProps:{repoMeta:{owner:'example',repo:'fixture',commitSha:'savedRevision'}}});
+    const target = host.querySelector('[data-testid="rf__node-paint-a"]');
+    document.elementsFromPoint = () => [target];
+    await act(async () => target.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true})));
+    const trace = [...host.querySelectorAll('details')].find(details => details.querySelector('summary')?.textContent.startsWith('Architecture Trace'));
+    await toggleDetails(trace, true);
+    await toggleDetails(trace.querySelector('details'), true);
+    const links = [...trace.querySelectorAll('a')];
+    const restoredUrl = `https://github.com/example/fixture/blob/${'a'.repeat(40)}/src/control%20%231.cpp#L9-L11`;
+    const repoFallbackUrl = 'https://github.com/example/fixture/blob/savedRevision/validate.cpp#L12';
+    expect([...new Set(links.map(link => link.href))]).toEqual([savedUrl,restoredUrl,repoFallbackUrl]);
+    expect(trace.textContent).toContain('Local only - L4 · View saved source');
+    expect(trace.textContent).toContain('Invalid URL - source · GitHub link unavailable');
+    for (const url of [savedUrl, restoredUrl]) {
+      const link = links.find(candidate => candidate.href === url);
+      const click = new MouseEvent('click',{bubbles:true,cancelable:true});
+      await act(async () => link.dispatchEvent(click));
+      expect(click.defaultPrevented).toBe(true);
+    }
+    expect(openExternal.mock.calls).toEqual([[savedUrl],[restoredUrl]]);
+    expect(host.textContent).not.toContain('Selected Source Trace');
+    openExternal.mockRejectedValueOnce(new Error('No browser handler'));
+    await act(async () => links[0].click());
+    expect(trace.querySelector('[role="alert"]').textContent).toContain('Couldn’t open GitHub');
+
+    delete window.xhandleDesktop;
+    const click = new MouseEvent('click',{bubbles:true,cancelable:true});
+    await act(async () => links[0].dispatchEvent(click));
+    expect(click.defaultPrevented).toBe(false);
+    expect(links[0].target).toBe('_blank');
+    expect(openExternal).toHaveBeenCalledTimes(3);
+  } finally {
+    if (previous === undefined) delete window.xhandleDesktop;
+    else window.xhandleDesktop = previous;
+  }
+});
+
 test.each(['node','edge'])('links scenario findings by repository and trace in the %s popup', async type => {
   const traceId = 'functional-relationship:1';
   const trace = JSON.stringify(['source', traceId]);
@@ -933,45 +1014,160 @@ test.each(['node','edge'])('links scenario findings by repository and trace in t
   const target=host.querySelector(type==='node'?'[data-testid="rf__node-paint-a"]':'[data-testid="rf__edge-paint-command"] .react-flow__edge-path');
   document.elementsFromPoint = () => [target];
   await act(async()=>target.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true})));
-  expect(onRequestHazardDetails).toHaveBeenCalledTimes(1);
+  expect(onRequestHazardDetails).not.toHaveBeenCalled();
   const section=label=>[...host.querySelectorAll('details')].find(d=>d.querySelector('summary')?.textContent.startsWith(label));
   const hazards=section('Associated Hazard Analysis');
-  expect(hazards.open).toBe(true);
+  expect(hazards.open).toBe(false);
+  expect(hazards.textContent).not.toContain('Linked safety issue');
+  const mission = section('Mission/Reliability');
+  expect(mission.textContent).not.toContain('Service interruption');
+  await toggleDetails(hazards, true);
   expect(hazards.textContent).not.toContain(')}');
   expect(hazards.textContent).toContain('2 results');
   expect(hazards.textContent).toContain('OS-02 · SD-02 · Safety — Related · Linked safety issue');
   expect(hazards.textContent).toContain('Legacy issue');
   expect(hazards.textContent).not.toMatch(/Wrong repository|Untraced assumption|Service interruption/);
-  expect(section('Mission/Reliability').textContent).toContain('Service interruption');
+  expect(mission.textContent).not.toContain('Service interruption');
+  await toggleDetails(mission, true);
+  expect(mission.textContent).toContain('Service interruption');
   act(()=>hazards.querySelector('button').click());
   expect(onOpenHazardRow).toHaveBeenCalledWith(1);
 });
 
-test('paged node hazards open above other sections with no redundant paging controls',async()=>{
+test('hazards, mission findings, architecture trace, and requirements share the node details disclosures',async()=>{
+  const traceId='synthetic-trace';
+  const headers=['UCA / SD ID','Hazard','Evidence','Trace ID','Safety Significance'];
+  const index=createDiagramHazardIndex(headers);
+  index.add(['SD-01','Missing update','Synthetic evidence',traceId,'Safety — Direct'],23);
+  index.add(['SD-02','Slow response','Synthetic evidence',traceId,'Mission/Reliability'],24);
   const request=jest.spyOn(require('../features/code-architecture-hazard-analysis/requestHazardRows'),'default')
-    .mockImplementation(async (_,options)=>{
-      if(options.operation==='diagramSafety')return [];
-      if(options.operation==='query')return {indices:[23]};
-      return {headers:['UCA / SD ID','Hazard'],rows:[['SD-01','Missing update']],rowIndices:[23],total:1,nextOffset:1};
-    });
+    .mockResolvedValue({levels:[],index:index.finish()});
   try {
     const onOpenHazardRow=jest.fn();
-    await mount('detailed',undefined,{reviewMode:true,hazardProps:{hazardRunDescriptor:{id:'synthetic'},onOpenHazardRow}});
+    await mount('detailed',undefined,{reviewMode:true,rows:[{...rows[0],traceId},rows[1]],hazardProps:{
+      hazardRunDescriptor:{id:'synthetic'},onOpenHazardRow,
+      assuranceArtifacts:{softwareRequirements:[{
+        id:'SWR-1',requirementText:'The planner shall publish a command.',priority:'High',sourceArchitectureRefs:[{fromNodeId:'paint-a'}],
+      }]},
+    }});
     const target=host.querySelector('[data-testid="rf__node-paint-a"]');
     document.elementsFromPoint=()=>[target];
     await act(async()=>target.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true})));
-    const section=[...host.querySelectorAll('details')].find(d=>d.querySelector('summary')?.textContent.startsWith('Associated Hazard Analysis'));
-    expect(section.open).toBe(true);
-    const region=section.closest('section[aria-label="Linked hazard analyses"]');
-    const software=[...host.querySelectorAll('details')].find(d=>d.querySelector('summary')?.textContent.startsWith('Software Requirements'));
-    expect(region.querySelector('[role="status"]').textContent).toContain('1 of 1 associated hazards');
-    expect(region.parentElement).toBe(software.parentElement);
-    expect(region.compareDocumentPosition(software) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(software.textContent).not.toMatch(/associated hazards|Missing update/i);
-    expect(section.textContent).toContain('Missing update');
-    expect(section.parentElement.textContent).not.toContain('Next hazards');
-    act(()=>section.querySelector('button').click());
+    const find=label=>[...host.querySelectorAll('details')].find(d=>d.firstElementChild?.textContent.startsWith(label));
+    const hazards=find('Associated Hazard Analysis');
+    const mission=find('Mission/Reliability');
+    const trace=find('Architecture Trace');
+    const software=find('Software Requirements');
+    for(const section of [hazards,mission,trace,software]){
+      expect(section.open).toBe(false);
+      expect(section.children).toHaveLength(1);
+      expect(section.firstElementChild.style.display).toBe('flex');
+      expect(section.firstElementChild.style.listStyle).toBe('none');
+      expect(section.firstElementChild.style.cssText).toBe(trace.firstElementChild.style.cssText);
+    }
+    expect(request.mock.calls.every(([,options])=>options.operation==='diagramSafety')).toBe(true);
+    expect(hazards.firstElementChild.textContent).toContain('1 result');
+    expect(mission.firstElementChild.textContent).toContain('1 result');
+    const readsBeforeExpansion=request.mock.calls.length;
+    await toggleDetails(hazards, true);
+    expect(hazards.textContent).toContain('Missing update');
+    expect(hazards.textContent).not.toMatch(/Next page|Synthetic evidence/);
+    expect(mission.children).toHaveLength(1);
+    expect(software.children).toHaveLength(1);
+    act(()=>hazards.querySelector('button').click());
     expect(onOpenHazardRow).toHaveBeenCalledWith(23);
+
+    await toggleDetails(mission, true);
+    await toggleDetails(trace, true);
+    await toggleDetails(software, true);
+    expect(mission.textContent).toContain('Slow response');
+    expect(software.textContent).toContain('The planner shall publish a command.');
+    const cardDetails=[hazards,mission,trace,software].map(section=>section.querySelector('details'));
+    for(const details of cardDetails){
+      expect(details.children).toHaveLength(1);
+      expect(details.firstElementChild.style.cssText).toBe(cardDetails[2].firstElementChild.style.cssText);
+      await toggleDetails(details,true);
+    }
+    expect(hazards.textContent).toContain('Synthetic evidence');
+    expect(software.textContent).toContain('High');
+    expect(request.mock.calls).toHaveLength(readsBeforeExpansion);
+  } finally { request.mockRestore(); }
+});
+
+test('paging node hazards reads only the requested ordinals and reopening reuses the first page',async()=>{
+  const indices=Array.from({length:22},(_,index)=>index+100);
+  const traceId='synthetic-trace';
+  const headers=['UCA / SD ID','Hazard','Trace ID'];
+  const cells=id=>['SD-01',`Finding ${id}`,traceId];
+  const index=createDiagramHazardIndex(headers);
+  for(const ordinal of indices)index.add(cells(ordinal),ordinal);
+  const request=jest.spyOn(require('../features/code-architecture-hazard-analysis/requestHazardRows'),'default')
+    .mockImplementation(async (_,options)=>{
+      if(options.operation==='diagramSafety')return {levels:[],index:index.finish()};
+      const rowIndices=options.indices;
+      return {headers,rows:rowIndices.map(cells),rowIndices};
+    });
+  try {
+    const onOpenHazardRow=jest.fn();
+    await mount('detailed',undefined,{reviewMode:true,rows:[{...rows[0],traceId},rows[1]],
+      hazardProps:{hazardRunDescriptor:{id:'synthetic'},onOpenHazardRow}});
+    const target=host.querySelector('[data-testid="rf__node-paint-a"]');
+    document.elementsFromPoint=()=>[target];
+    await act(async()=>target.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true})));
+    const section=host.querySelector('section[aria-label="Linked hazard analyses"] details');
+    await toggleDetails(section,true);
+    expect(section.textContent).toContain('1–20 of 22');
+    expect(section.textContent).not.toContain('Finding 120');
+    const next=[...section.querySelectorAll('button')].find(button=>button.textContent==='Next page');
+    await act(async()=>next.click());
+    expect(section.textContent).toContain('21–22 of 22');
+    expect(section.textContent).not.toContain('Finding 100');
+    await toggleDetails(section,false);
+    expect(section.textContent).not.toContain('Finding 120');
+    await toggleDetails(section,true);
+    expect(section.textContent).toContain('Finding 120');
+    const open=[...section.querySelectorAll('button')].find(button=>button.textContent==='Open in table');
+    act(()=>open.click());
+    expect(onOpenHazardRow).toHaveBeenCalledWith(120);
+    expect(request.mock.calls.filter(([,options])=>options.operation!=='diagramSafety').map(([,options])=>options.indices))
+      .toEqual([[120,121]]);
+    await act(async()=>[...section.querySelectorAll('button')].find(button=>button.textContent==='First page').click());
+    expect(section.textContent).toContain('Finding 100');
+  } finally { request.mockRestore(); }
+});
+
+test('a large saved analysis can show linked titles while the selected details are fetched',async()=>{
+  const traceId='synthetic-trace';
+  const headers=['UCA / SD ID','Hazard','Trace ID'];
+  const cells=['SD-14800','Late control response',traceId];
+  const index=createDiagramHazardIndex(headers);
+  index.add(cells,14799);
+  const prepared=index.finish();
+  prepared.previews.clear();
+  let finishPage;
+  const request=jest.spyOn(require('../features/code-architecture-hazard-analysis/requestHazardRows'),'default')
+    .mockImplementation(async (_,options)=>{
+      if(options.operation==='diagramSafety')return {levels:[],index:prepared};
+      return new Promise(resolve=>{finishPage=()=>resolve({headers,rows:[cells],rowIndices:[14799]});});
+    });
+  const run={id:'synthetic-late-finding'};
+  try {
+    await mount('detailed',undefined,{reviewMode:true,rows:[{...rows[0],traceId},rows[1]],hazardProps:{hazardRunDescriptor:run}});
+    const target=host.querySelector('[data-testid="rf__node-paint-a"]');
+    document.elementsFromPoint=()=>[target];
+    await act(async()=>target.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true})));
+    expect(request).toHaveBeenCalledWith(run,expect.objectContaining({indices:[14799]}));
+    const reads=request.mock.calls.length;
+    const section=host.querySelector('section[aria-label="Linked hazard analyses"] details');
+    await toggleDetails(section,true);
+    expect(section.textContent).toContain('Late control response');
+    expect(section.textContent).not.toContain('Preparing linked hazards');
+    expect(request.mock.calls).toHaveLength(reads);
+    await toggleDetails(section.querySelector('details'),true);
+    expect(section.textContent).toContain('Preparing finding details');
+    await act(async()=>finishPage());
+    expect(section.textContent).toContain(traceId);
+    expect(section.textContent).not.toContain('Preparing finding details');
   } finally { request.mockRestore(); }
 });
 

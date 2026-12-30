@@ -5,6 +5,8 @@ import { ArchitectureEvidence } from './ArchitectureDiagramView';
 import StructuredAttributeInput from '../../requirements/components/StructuredAttributeInput';
 import { engineeringProjectReport } from './engineeringProjectReport';
 import { artifactMarkdown } from './artifactExport';
+import { TablePanel, computeNumbering } from '../../requirements/components/RequirementsViews';
+import { importedSystemRequirementAttributeLabels } from './codeRequirementImport';
 
 jest.mock('lucide-react', () => new Proxy({}, { get: (_target, key) => key === '__esModule' ? true : () => null }));
 jest.mock('./NativeArchitectureDiagram', () => () => <div>Saved project diagram</div>);
@@ -34,6 +36,24 @@ test('document evidence links open readable saved architecture evidence and the 
 test('module sources retain table content and folder/module labels', () => {
   act(() => root.render(<SourceEvidenceDetails source={{ title: 'Operational need', rowId: 'row', folderId: 'folder', moduleId: 'module', content: { type: 'table', table: { cells: [['Mode', 'State'], ['Standby', false]] } } }} manifest={{ modules: [{ folderId: 'folder', moduleId: 'module', folderName: 'Vehicle designs', name: 'Needs' }] }} />));
   expect(host.textContent).toContain('Vehicle designs'); expect(host.textContent).toContain('Needs'); expect(host.querySelector('table').textContent).toContain('StandbyNo');
+});
+test('imported system specifications display saved software IDs as children', () => {
+  const attributes = { 'Parent Software Requirements': 'SWR-1, SWR-2' };
+  const source = { id: 'source', sourceType: 'code-architecture-requirement', kind: 'system-requirements', title: 'SYS-1', attributes };
+  act(() => root.render(<SourceEvidenceDetails source={source} />));
+  expect(host.querySelector('dt').textContent).toBe('Child Software Requirement IDs');
+  expect(host.querySelector('dd').textContent).toBe('SWR-1, SWR-2');
+
+  const meta = { templateId: 'system-spec', config: { templateId: 'system-spec', requirementDerivation: 'code-import' } };
+  const rows = [{ id: 'SYS-1', title: 'Limit actuator travel', attributes }];
+  act(() => root.render(<TablePanel rows={rows} numbering={computeNumbering(rows)} attrColumns={Object.keys(attributes)}
+    attributeLabels={importedSystemRequirementAttributeLabels(meta)} />));
+  expect(host.querySelector('[aria-label="Filter Child Software Requirement IDs"]')).not.toBeNull();
+  expect(host.querySelector('td[data-object-field="Parent Software Requirements"]').textContent).toBe('SWR-1, SWR-2');
+  const report = engineeringProjectReport({ program: { title: 'Controller', config: { system: 'Controller' }, ownerProjects: [] },
+    records: [], traceability: { nodes: [{ id: 'source', evidence: source }], links: [] } });
+  expect(report).toContain('Child Software Requirement IDs: SWR-1, SWR-2');
+  expect(report).not.toContain('Parent Software Requirements');
 });
 test('structured attribute fields preserve numeric and boolean types and update nested values', () => {
   const original = { threshold: 12, approved: false, reviewers: ['A'] }; const changed = jest.fn();

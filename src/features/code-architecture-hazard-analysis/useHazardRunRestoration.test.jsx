@@ -1,9 +1,10 @@
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import useHazardRunRestoration from './useHazardRunRestoration';
+import useHazardRunRestoration, { hazardReadModeForWorkspace } from './useHazardRunRestoration';
 import HazardRestorationNotice from './HazardRestorationNotice';
 import { createHazardRunRegistry } from './hazardRunRegistry';
 import { incompleteHazardSource } from './hazardSourceIntegrity';
+import { ARTIFACT_KINDS } from '../code-architecture-assurance/artifactDefinitions';
 global.IS_REACT_ACT_ENVIRONMENT = true;
 let root, host, api, config, visible, frames;
 const deferred = () => { let resolve, reject; const promise = new Promise((a,b) => {resolve=a;reject=b;}); return {promise,resolve,reject}; };
@@ -104,6 +105,27 @@ test('leaving a view aborts storage work without clearing a retained saved resul
  const opts=config.read.mock.calls[1][1];config={...config,enabled:false};await render();
  expect(opts.signal.aborted).toBe(true);expect(visible.id).toBe('saved');
  await settle(()=>d.resolve({id:'stale'}));expect(visible.id).toBe('saved');
+});
+test.each([ARTIFACT_KINDS.SOFTWARE, ARTIFACT_KINDS.SYSTEM, 'traceability-matrix'])('opening %s releases the full result and cancels in-flight restoration', async tab => {
+  config.readMode = hazardReadModeForWorkspace('safety', 'remediation');
+  expect(config.readMode).toBe('complete');
+  config.read.mockResolvedValueOnce({id:'saved'});
+  await render();
+  expect(visible.id).toBe('saved');
+
+  const refresh = deferred();
+  config.read.mockReturnValueOnce(refresh.promise);
+  await settle(changed);
+  const {signal} = config.read.mock.calls[1][1];
+  const readMode = hazardReadModeForWorkspace(tab, 'hazard-analysis');
+  config = {...config, enabled:readMode !== 'idle', readMode};
+  await render();
+  await settle(() => refresh.resolve({id:'late'}));
+
+  expect(signal.aborted).toBe(true);
+  expect(visible).toBeNull();
+  expect(api.status).toBe('idle');
+  expect(config.read).toHaveBeenCalledTimes(2);
 });
 test('restoration exposes chunk progress and ignores late updates after cancellation',async()=>{
  const d=deferred();config.read.mockReturnValue(d.promise);await render();

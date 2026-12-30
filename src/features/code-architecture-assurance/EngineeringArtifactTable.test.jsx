@@ -29,10 +29,11 @@ describe('engineering table Markdown copying', () => {
     expect(text).not.toContain('[object Object]');
     if (definition.title === 'Software Requirements') expect(text).toContain('Hazard Analysis');
   });
-  it('copies filtered rows, visible columns, and resolved parent links', async () => {
+  it('copies filtered rows, visible columns, and resolved child software requirement links', async () => {
+    const childColumn = ARTIFACT_DEFINITIONS['system-requirements'].columns.find(column => column.key === 'parentSwRequirement');
     localStorage.setItem('copy-test:hidden-columns', JSON.stringify(['secret']));
     act(() => root.render(<EngineeringArtifactTable storageKey="copy-test" showActions={false} showReview={false}
-      columns={[{ key:'id', label:'ID' }, { key:'parentSwRequirement', label:'Parent' }, { key:'secret', label:'Hidden' }]}
+      columns={[{ key:'id', label:'ID' }, childColumn, { key:'secret', label:'Hidden' }]}
       rows={[
         { id:'Keep', traceLinks:[{ targetType:'software-requirement', targetId:'SWR-1' }], secret:'private-cell' },
         { id:'Exclude' },
@@ -40,7 +41,7 @@ describe('engineering table Markdown copying', () => {
     act(() => host.querySelector('[title="Filter ID"]').click());
     act(() => [...host.querySelectorAll('label')].find(node => node.textContent === 'Keep').querySelector('input').click());
     await act(async () => host.querySelector('[aria-label="Copy table"]').click());
-    expect(writeText).toHaveBeenCalledWith('| ID | Parent |\n| --- | --- |\n| Keep | SWR-1 |');
+    expect(writeText).toHaveBeenCalledWith('| ID | Child Software Requirement IDs |\n| --- | --- |\n| Keep | SWR-1 |');
   });
   it('disables copying when the table is empty', () => {
     act(() => root.render(<EngineeringArtifactTable columns={[{ key:'id', label:'ID' }]} rows={[]} />));

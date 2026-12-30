@@ -3,6 +3,7 @@
 // Pass --electron <Electron> instead for an isolated desktop session.
 const fs = require('node:fs'), path = require('node:path'), http = require('node:http'), assert = require('node:assert/strict');
 const { chromium, _electron } = require(process.env.XHANDLE_PLAYWRIGHT_MODULE || 'playwright-core');
+const { cleanEnvironment, electronFixtureMain } = require('./electron-regression-support.cjs');
 const arg = name => process.argv[process.argv.indexOf(name) + 1];
 const stage = fs.realpathSync(arg('--stage'));
 const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'xhandle-hara-live-'));
@@ -68,8 +69,8 @@ async function waitForSavedHead(predicate, timeoutMs = 90000) {
     if (process.argv.includes('--electron')) {
       for (const name of ['profile','session','downloads']) fs.mkdirSync(path.join(root, name));
       fs.writeFileSync(root + '/package.json', JSON.stringify({ name: 'xhandle-hara-live', version: '1.0.0', main: 'main.cjs' }));
-      fs.writeFileSync(root + '/main.cjs', require('./electron-regression-support.cjs').electronFixtureMain(stage, root));
-      app = await _electron.launch({ executablePath: arg('--electron'), args: [root], env: Object.fromEntries(['PATH','HOME','TMPDIR','LANG'].filter(k => process.env[k]).map(k => [k, process.env[k]])) });
+      fs.writeFileSync(root + '/main.cjs', electronFixtureMain(stage, root));
+      app = await _electron.launch({ executablePath: arg('--electron'), args: [root], env: cleanEnvironment() });
       const desktopLog = [];
       result.desktopLog = desktopLog;
       app.process().stderr?.on('data', chunk => { desktopLog.push(String(chunk).slice(-2000)); if(desktopLog.length > 40) desktopLog.shift(); });
@@ -166,7 +167,7 @@ async function waitForSavedHead(predicate, timeoutMs = 90000) {
     });
     await page.reload();
     await page.getByRole('button', { name: 'HARA brake fixture', exact: true }).click();
-    await page.getByText('Hazard Analysis', { exact: true }).click();
+    await page.getByRole('tab', {name: 'Hazard Analysis', exact: true}).click();
     const method = page.getByLabel('Hazard analysis method', { exact: true });
     await method.waitFor(); await page.waitForFunction(() => !document.querySelector('[aria-label="Hazard analysis method"]').disabled);
     assert.deepEqual(await method.locator('option').allTextContents(), ['STPA','HARA']);
@@ -190,7 +191,7 @@ async function waitForSavedHead(predicate, timeoutMs = 90000) {
     assert.equal(result.requests.length,requestsBeforeSwitch,'Switching methods does not call AI');
     assert.equal(await page.getByRole('button',{name:'Generate',exact:true}).count(),7,'Common STPA fields do not complete HARA assessments');
     check('Switching from completed STPA immediately displays common fields without generating HARA outputs');
-    await page.reload();await page.getByRole('button',{name:'HARA brake fixture',exact:true}).click();await page.getByText('Hazard Analysis',{exact:true}).click();
+    await page.reload();await page.getByRole('button',{name:'HARA brake fixture',exact:true}).click();await page.getByRole('tab', {name: 'Hazard Analysis', exact: true}).click();
     await page.getByText('STPA results ready for HARA',{exact:true}).waitFor();
     assert.equal(await page.getByRole('textbox',{name:'Hazard, row 1',exact:true}).textContent(),savedCommon.Hazard);
     assert.equal((await readHead()).analysisResult,null,'Displaying STPA never persists a completed HARA Summary');
@@ -259,7 +260,7 @@ async function waitForSavedHead(predicate, timeoutMs = 90000) {
     const sourceStpa=(await readStpaFoundation()).analysisResult.Summary;
     assert.equal(cell('Functional Safety Requirements'),sourceStpa[1][sourceStpa[0].indexOf('System Requirement')]);
     check('Workbook exports events, goals, item definition, selected-scenario coverage, quality findings and candidate requirements');
-    await page.reload(); await page.getByRole('button', {name:'HARA brake fixture',exact:true}).click(); await page.getByText('Hazard Analysis', { exact: true }).click();
+    await page.reload(); await page.getByRole('button', {name:'HARA brake fixture',exact:true}).click(); await page.getByRole('tab', {name: 'Hazard Analysis', exact: true}).click();
     await method.waitFor(); await page.waitForFunction(() => document.querySelector('[aria-label="Hazard analysis method"]').value === 'HARA');
     head = await readHead(); assert.equal(cell('ASIL'), 'ASIL B');
     assert(cell('Item Definition').includes('Automated vehicle braking'));
@@ -298,7 +299,7 @@ async function waitForSavedHead(predicate, timeoutMs = 90000) {
     check('Manual exposure edits and reconstructed display retain practical completion without blanket warning labels');
     await page.reload();
     await page.getByRole('button', {name:'HARA brake fixture',exact:true}).click();
-    await page.getByText('Hazard Analysis', { exact: true }).click();
+    await page.getByRole('tab', {name: 'Hazard Analysis', exact: true}).click();
     await method.waitFor();
     await page.waitForFunction(() => !document.querySelector('[aria-label="Hazard analysis method"]').disabled);
     head = await readHead();
@@ -331,7 +332,7 @@ async function waitForSavedHead(predicate, timeoutMs = 90000) {
     assert.deepEqual(await readStpaFoundation(),savedStpa);
     const stpaBeforeReuse=result.requests.filter(request=>request.kind==='stpa').length;
     const haraBeforeReuse=result.requests.filter(request=>request.kind==='hara').length;
-    await page.reload();await page.getByRole('button',{name:'HARA brake fixture',exact:true}).click();await page.getByText('Hazard Analysis',{exact:true}).click();
+    await page.reload();await page.getByRole('button',{name:'HARA brake fixture',exact:true}).click();await page.getByRole('tab', {name: 'Hazard Analysis', exact: true}).click();
     await page.getByRole('button',{name:'Develop risk profile',exact:true}).click();
     await waitForSavedHead(record=>record?.analysisResult?.Summary?.length===8);
     await page.waitForFunction(()=>!document.querySelector('[aria-label="Hazard analysis method"]').disabled,null,{timeout:90000});
@@ -377,7 +378,7 @@ async function waitForSavedHead(predicate, timeoutMs = 90000) {
       assert(XLSX.utils.sheet_to_json(reviewedWorkbook.Sheets.HARA,{header:1}).some(row=>row.includes(changed[0].after)));
       check('Native workbook export includes corrected results and original/replacement cell history');
     }
-    await page.reload();await page.getByRole('button',{name:'HARA brake fixture',exact:true}).click();await page.getByText('Hazard Analysis',{exact:true}).click();
+    await page.reload();await page.getByRole('button',{name:'HARA brake fixture',exact:true}).click();await page.getByRole('tab', {name: 'Hazard Analysis', exact: true}).click();
     await page.getByRole('button',{name:'Undo final review',exact:true}).click();
     await waitForSavedHead(record=>record?.analysisResult?.haraPostReviewHistory?.at(-1)?.undone);
     head=await readHead();assert.deepEqual(head.analysisResult.Summary,beforeReview.analysisResult.Summary);
@@ -385,15 +386,45 @@ async function waitForSavedHead(predicate, timeoutMs = 90000) {
     check('Final review history survives reload; undo restores original results and derived artifacts without changing STPA');
     await clearScope('hara-only');finalReviewServiceFailure=true;
     await page.getByRole('button',{name:'Develop risk profile',exact:true}).click();
-    await waitForSavedHead(record=>record?.analysisResult?.Summary?.length===8);
-    await page.waitForFunction(()=>!document.querySelector('[aria-label="Hazard analysis method"]').disabled,null,{timeout:90000});
-    head=await readHead();
+    const savedAfterFailure = await waitForSavedHead(record=>record?.analysisResult?.Summary?.length===8);
+    const reviewNotice = page.getByRole('alert').filter({hasText: /Additional HARA review was not applied.*401/});
+    await reviewNotice.waitFor();
+    await page.waitForFunction(()=>!document.querySelector('[aria-label="Hazard analysis method"]').disabled);
+    head = await readHead();
+    assert.deepEqual(head.analysisResult, savedAfterFailure.analysisResult);
     assert(head.analysisResult.Summary.slice(1).every(row=>row[head.analysisResult.Summary[0].indexOf('Assessment Status')]===(/^no$/i.test(row[head.analysisResult.Summary[0].indexOf('Guide Phrase Applicable')])?'Not applicable':'Complete')));
     assert.equal(head.analysisResult.haraCompletionPolicy,'projects-hara-practical-v1');
     assert.deepEqual((await readStpaFoundation()).analysisResult,stpaBeforeReview.analysisResult);
-    assert(result.checks.some(message=>message.startsWith('Dialog: The analysis results are final and saved. Additional HARA review was not applied:')));
-    check('A review-service error preserves saved final primary results under the same acceptance bar without incomplete assessments');
-    finalReviewServiceFailure=false;
+    await method.selectOption('STPA-Textbook');
+    await reviewNotice.waitFor({state: 'hidden'});
+    await waitForSavedHead(record => record?.method === 'STPA-Textbook');
+    await page.waitForFunction(()=>!document.querySelector('[aria-label="Hazard analysis method"]').disabled);
+    await method.selectOption('HARA');
+    await waitForSavedHead(record => record?.method === 'HARA');
+    head = await readHead();
+    assert.deepEqual(head.analysisResult, savedAfterFailure.analysisResult);
+    assert.deepEqual(head.draftHazardRowsByIndex, savedAfterFailure.draftHazardRowsByIndex);
+    check('A failed automatic review preserves complete assessments and permits method changes while its notice is visible');
+
+    const stpaBeforeRetry = await readStpaFoundation();
+    // Method switching serializes the displayed STPA column order. Its reuse basis stays intact.
+    assert.deepEqual(stpaBeforeRetry.analysisResult.stpaFoundationBasis, stpaBeforeReview.analysisResult.stpaFoundationBasis);
+    assert.equal(stpaBeforeRetry.analysisResult.Summary.length, stpaBeforeReview.analysisResult.Summary.length);
+    const countsBeforeRetry = result.requests.filter(request => ['stpa', 'hara', 'item'].includes(request.kind)).length;
+    const retryReview = page.getByRole('button', {name: 'Review final results', exact: true});
+    await retryReview.click();
+    const retryNotice = page.getByRole('alert').filter({hasText: /Final HARA review did not complete.*401/});
+    await retryNotice.waitFor();
+    await page.waitForFunction(()=>!document.querySelector('[aria-label="Hazard analysis method"]').disabled);
+    assert.deepEqual((await readHead()).analysisResult, savedAfterFailure.analysisResult);
+    finalReviewServiceFailure = false;
+    await retryReview.click();
+    await waitForSavedHead(record => record?.analysisResult?.haraPostReview?.changedCells > 0);
+    await page.waitForFunction(()=>!document.querySelector('[aria-label="Hazard analysis method"]').disabled);
+    assert(await retryNotice.isHidden());
+    assert.equal(result.requests.filter(request => ['stpa', 'hara', 'item'].includes(request.kind)).length, countsBeforeRetry);
+    assert.deepEqual(await readStpaFoundation(), stpaBeforeRetry);
+    check('Manual review can fail and then recover using the saved HARA results and the independent STPA foundation');
     assert.deepEqual(result.errors,[]);
     if(process.argv.includes('--projects-only'))return;
     if(await page.getByRole('button',{name:'Restore navigation sidebar',exact:true}).count()) await page.getByRole('button',{name:'Restore navigation sidebar',exact:true}).click();

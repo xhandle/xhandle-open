@@ -18,7 +18,13 @@ export async function readHazardChatStream(response, onText) {
         let part;
         try { part = JSON.parse(data); }
         catch { throw new Error('Invalid event in the STPA response stream. No draft saved.'); }
-        if (part?.error) throw new Error('STPA provider error: ' + part.error);
+        if (part?.error) {
+          const error = new Error('STPA provider error: ' + part.error);
+          // The stream has already sent HTTP 200. Use the upstream status for recovery.
+          if (Number.isInteger(part.status) && part.status >= 400 && part.status < 600) error.status = part.status;
+          if (typeof part.code === 'string') error.code = part.code;
+          throw error;
+        }
         if (part?.finish_reason) finishReason = part.finish_reason;
         if (typeof part === 'string') {
           content += part;
@@ -30,6 +36,8 @@ export async function readHazardChatStream(response, onText) {
     if (!complete || !finishReason) throw new Error('STPA response stream ended before completion. No draft saved.');
     return {choices:[{message:{content},finish_reason:finishReason}]};
   } finally {
-    try { await reader.cancel(); } finally { reader.releaseLock(); }
+    try { await reader.cancel(); }
+    catch { /* The disconnected stream can already be errored. */ }
+    finally { reader.releaseLock(); }
   }
 }

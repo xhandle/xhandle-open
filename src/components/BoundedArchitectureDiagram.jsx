@@ -1,6 +1,7 @@
 import React, {forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState} from 'react';
 import {ARCHITECTURE_PAGE_ROWS, architectureRowScopes, architectureScenePage, architectureTargetIndex} from './architectureSceneScope';
 import useArchitectureScopeIndices from './useArchitectureScopeIndices';
+import prepareDiagramHazards from './prepareDiagramHazards';
 import {ArrowLeft, ArrowRight, ChevronLeft, ChevronRight, Layers, Network, Search} from 'lucide-react';
 import {openQuickSearch} from './quickSearchUtils';
 import useArchitectureScopeQuickSearch from './useArchitectureScopeQuickSearch';
@@ -33,6 +34,17 @@ export default forwardRef(function BoundedArchitectureDiagram({Canvas, rows = EM
     scanCsciOverview(rows, {signal: controller.signal}).then(result => {if (result && !controller.signal.aborted) setOverview({...result,rows});});
     return () => controller.abort();
   }, [rows]);
+  const {hazardRunDescriptor, hazardSummary, onRequestHazardDetails} = props;
+  useEffect(() => {
+    if (!rows.length || hazardSummary) return;
+    if (!hazardRunDescriptor) {
+      onRequestHazardDetails?.();
+      return;
+    }
+    const read = prepareDiagramHazards(hazardRunDescriptor);
+    read.promise.catch(() => {});
+    return read.release;
+  }, [rows.length, hazardRunDescriptor, hazardSummary, onRequestHazardDetails]);
   const localIndices = useArchitectureScopeIndices(rows, scopeIndices === undefined ? selection.scope : null);
   const indices = scopeIndices === undefined ? localIndices : scopeIndices;
   const scene = useMemo(() => indices ? architectureScenePage(rows, indices, selection.page) : null, [rows, indices, selection.page]);

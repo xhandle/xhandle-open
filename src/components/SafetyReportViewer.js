@@ -10,6 +10,19 @@ import { REPORT_DIAGRAM_LANGUAGE, isTextDiagram, parseReportDiagram, replaceText
 
 const ReportDiagramContext = React.createContext(null);
 
+// Keep the rendered outline targets mounted when the containing view rerenders.
+const reportHeadings = {
+  h1: ({ node, children, ...props }) => (
+    children ? <h1 className="text-2xl font-bold text-gray-900 mb-4" {...props}>{children}</h1> : null
+  ),
+  h2: ({ node, children, ...props }) => (
+    children ? <h2 className="text-xl font-bold text-gray-800 mt-8 mb-3" {...props}>{children}</h2> : null
+  ),
+  h3: ({ node, children, ...props }) => (
+    children ? <h3 className="text-lg font-semibold text-gray-700 mt-6 mb-2" {...props}>{children}</h3> : null
+  ),
+};
+
 function ReportCodeBlock({ children }) {
   const context = React.useContext(ReportDiagramContext);
   const code = React.Children.toArray(children).find(React.isValidElement);
@@ -67,15 +80,7 @@ export default function SafetyReportViewer({
 
   const markdownComponents = {
     pre: ReportCodeBlock,
-    h1: ({ node, children, ...props }) => (
-      children ? <h1 className="text-2xl font-bold text-gray-900 mb-4" {...props}>{children}</h1> : null
-    ),
-    h2: ({ node, children, ...props }) => (
-      children ? <h2 className="text-xl font-bold text-gray-800 mt-8 mb-3" {...props}>{children}</h2> : null
-    ),
-    h3: ({ node, children, ...props }) => (
-      children ? <h3 className="text-lg font-semibold text-gray-700 mt-6 mb-2" {...props}>{children}</h3> : null
-    ),
+    ...reportHeadings,
     ul: ({ node, ...props }) => (
       <ul className="ml-6 list-disc space-y-1" {...props} />
     ),

@@ -3,6 +3,7 @@ import React from 'react';
 import PagedDetails from './PagedDetails';
 import { readableLabel, readableValue } from '../../requirements/components/readableValues';
 import { availableProjects, ownerKey } from './artifactSources';
+import { codeRequirementEvidenceAttributeLabel } from './codeRequirementImport';
 
 export const sourceTitle = source => source?.title || source?.artifactTitle || source?.diagramTitle || 'Untitled source';
 export const relationshipLabel = value => ({ 'derived-from-project': 'Derived from project', 'originates-in-project': 'Belongs to project', 'uses-drafting-input': 'Uses drafting input', 'derived-from-diagram': 'Derived from diagram', 'element-of-diagram': 'Element of diagram', refines: 'Refines' }[value] || readableLabel(value));
@@ -43,7 +44,7 @@ export default function SourceEvidenceDetails({ source, manifest, onOpenSource }
       {(source.ownerProjects || []).map(owner => <Field key={ownerKey(owner)} label={owner.workspaceType === 'code-architecture' ? 'Owning code architecture project' : 'Owning project'} value={ownerLabel(owner, manifest)} />)}
       {element && <><Field label="From" value={nodeName(element.from) || element.row?.fromFunction} /><Field label="To" value={nodeName(element.to) || element.row?.toFunction} /><Field label="Within boundary" value={nodeName(element.parentId)} /><Field label="Boundary type" value={element.groupType ? readableLabel(element.groupType) : null} /><Field label="Source files" value={element.files?.length ? element.files : null} /><Field label="Architecture allocations" value={element.architectures?.length ? element.architectures : null} /></>}
       {source.snapshot && <Field label="Diagram contents" value={`${source.snapshot.nodes.length} elements and ${source.snapshot.edges.length} relationships`} />}
-      {Object.entries(source.attributes || {}).map(([key, value]) => <Field key={key} label={readableLabel(key)} value={value} />)}
+      {Object.entries(source.attributes || {}).map(([key, value]) => <Field key={key} label={readableLabel(codeRequirementEvidenceAttributeLabel(source, key))} value={value} />)}
     </dl>
     {source.content?.type === 'image' && /^data:image\/(png|jpe?g|gif|webp);base64,/i.test(source.content.image?.dataUrl || '') && <figure><img className="max-w-full" src={source.content.image.dataUrl} alt={source.content.image.name || sourceTitle(source)} /><figcaption>{source.content.image.name}</figcaption></figure>}
     {source.content?.type === 'table' && <div className="overflow-auto"><table className="border-collapse"><tbody>{(source.content.table?.cells || []).map((row, index) => <tr key={index}>{row.map((cell, col) => <td className="border p-2" key={col}><ReadableText value={cell} /></td>)}</tr>)}</tbody></table></div>}

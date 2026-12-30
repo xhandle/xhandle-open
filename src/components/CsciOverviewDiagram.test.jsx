@@ -3,6 +3,7 @@ import React, {act} from 'react';
 import {createRoot} from 'react-dom/client';
 import CsciOverviewDiagram from './CsciOverviewDiagram';
 import {scanCsciOverview} from './csciOverview';
+import prepareDiagramHazards from './prepareDiagramHazards';
 
 let captured, host, root;
 const previousActEnvironment = globalThis.IS_REACT_ACT_ENVIRONMENT;
@@ -89,10 +90,10 @@ test('reads paged safety links for both sides of a cited interface',async()=>{
   const rows=[{...edge(a,b,'Transfer'),traceId:'cross'}];
   const overview=await scanCsciOverview(rows);
   const request=jest.spyOn(require('../features/code-architecture-hazard-analysis/requestHazardRows'),'default')
-    .mockImplementation(async (_,options)=>{
-      const collector=require('./diagramSafety').safetyCollector(options.targets);
-      collector.consume(['Trace ID','Safety Classification'])(['cross','Safety — Related']);
-      return [...collector.matched];
+    .mockImplementation(async ()=>{
+      const index=require('./diagramSafety').createDiagramSafetyIndex(['Trace ID','Safety Classification']);
+      index.add(['cross','Safety — Related']);
+      return {levels:[],safety:index.finish()};
     });
   try {
     await act(async()=>root.render(<CsciOverviewDiagram {...overview} rows={rows} hazardRunDescriptor={{id:'synthetic'}}/>));
@@ -106,4 +107,26 @@ test('an overview without traceable endpoints does not wait forever for a safety
   await act(async()=>root.render(<CsciOverviewDiagram {...overview} rows={[]} hazardRunDescriptor={{id:'empty'}}/>));
   expect(host.textContent).not.toContain('Loading safety links');
   expect(captured.safetyNodeIds.size).toBe(0);
+});
+
+test('shares the hazard preparation and aborts the scan after its last reader leaves', async () => {
+  const request = jest.spyOn(require('../features/code-architecture-hazard-analysis/requestHazardRows'), 'default')
+    .mockImplementation((_, {signal}) => new Promise((resolve, reject) => {
+      signal.addEventListener('abort', () => reject(new DOMException('Cancelled', 'AbortError')), {once: true});
+    }));
+  try {
+    const run = {id: 'scan-fixture'};
+    const overview = prepareDiagramHazards(run);
+    const details = prepareDiagramHazards(run);
+    expect(overview.promise).toBe(details.promise);
+    const rejected = expect(details.promise).rejects.toMatchObject({name: 'AbortError'});
+    const signal = request.mock.calls[0][1].signal;
+    overview.release();
+    await Promise.resolve();
+    expect(signal.aborted).toBe(false);
+    details.release();
+    await rejected;
+    expect(signal.aborted).toBe(true);
+    expect(request).toHaveBeenCalledTimes(1);
+  } finally { request.mockRestore(); }
 });

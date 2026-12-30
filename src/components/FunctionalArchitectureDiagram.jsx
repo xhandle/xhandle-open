@@ -81,7 +81,7 @@ export function functionalTableCsv(rows) {
 
 const FunctionalCanvas = React.memo(LiteSummaryDiagramReactFlowGitHub);
 
-export default forwardRef(function FunctionalArchitectureDiagram({ rows, storageKey, repoName, height, abstractionHeader, scopeSelection, onScopeSelectionChange, onReturnAbstraction, splitPercent: controlledPercent, onSplitPercentChange, projectId, collaboratorSelection, onCollaboratorSelectionChange,
+export default forwardRef(function FunctionalArchitectureDiagram({ rows, storageKey, repoName, repoMeta, height, abstractionHeader, scopeSelection, onScopeSelectionChange, onReturnAbstraction, splitPercent: controlledPercent, onSplitPercentChange, projectId, collaboratorSelection, onCollaboratorSelectionChange,
   hazardSourceId, hazardSummary, hazardRunDescriptor, onRequestHazardDetails, assuranceArtifacts, onOpenHazardRow, onOpenAssuranceArtifactRow,
   onOpenRow, onOpenCsu, reviewMode, ready, progress, error, onProcess, onCancel, viewMode, onViewModeChange, onExportCsvChange, focusTarget, onFocusTargetHandled }, ref) {
   const modelRows = useMemo(() => buildFunctionalModelRows(rows), [rows]);
@@ -215,6 +215,7 @@ export default forwardRef(function FunctionalArchitectureDiagram({ rows, storage
       key={`functional-v4:${storageKey}:${hierarchyRevision}`}
       ref={attachDiagram}
       rows={modelRows}
+      repoMeta={repoMeta}
       scopeSelection={diagramSelection}
       onScopeSelectionChange={setDiagramSelection}
       onReturnAbstraction={onReturnAbstraction}

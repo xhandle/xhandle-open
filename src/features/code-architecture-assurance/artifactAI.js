@@ -17,6 +17,7 @@ import {
 } from '../code-architecture-context/safetyCsciAllocation';
 import { backendURL, buildAIAuthOpts } from "../../components/backendConfig";
 import { ORGANIZATION_CONTEXT_HEADER } from '../../lib/organizationPromptPolicy';
+import { diagnosticCheckpoint } from '../../lib/diagnosticOperations';
 import { resultEvidenceText } from '../../lib/generatedResultPresentation';
 import {
   ARTIFACT_KINDS,
@@ -100,32 +101,109 @@ function extractJson(text) {
   return JSON.parse(jsonText);
 }
 
+const systemValidationCodes = new Map([
+  ['A system obligation draft did not contain a valid shall statement.', 'INVALID_SHALL_STATEMENT'],
+  ['A system obligation draft did not identify a responsible actor.', 'MISSING_ACTOR'],
+  ['A draft was missing an observable verification objective.', 'MISSING_VERIFICATION'],
+  ['A draft was missing valid source references.', 'MISSING_SOURCE_REFERENCES'],
+  ['A draft used an unsupported source reference.', 'UNSUPPORTED_SOURCE_REFERENCE'],
+  ['A draft was missing required engineering fields.', 'MISSING_ENGINEERING_FIELDS'],
+  ['The response contained no obligation drafts.', 'EMPTY_DRAFTS'],
+  ['The response did not contain valid JSON.', 'INVALID_JSON'],
+]);
+const finishReasonLabels = new Map([
+  ['stop', 'stop'], ['length', 'length'], ['max_tokens', 'max-tokens'],
+  ['model_context_window_exceeded', 'context-limit'], ['refusal', 'refusal'],
+  ['content_filter', 'content-filter'], ['tool_calls', 'tool-calls'],
+]);
+const systemRequestErrorCodes = new Set([
+  'ASSURANCE_OUTPUT_LIMIT', 'ASSURANCE_TIMEOUT', 'REQUIREMENT_CHECKPOINT_FAILED',
+]);
+
+function reportSystemBatch(payload, batch, { subdivided = false, error } = {}) {
+  const failed = Boolean(error || (batch.validationIssue && !subdivided));
+  // Routine responses already have sampled checkpoint diagnostics.
+  if (!failed && !subdivided && batch.attempt !== 'correction') return;
+  const pass = payload.task === 'review_evidence_obligation_merges_v1'
+    ? 'merge-review' : payload.separateSources ? 'separate-source' : 'initial-draft';
+  const checkpoint = subdivided ? `${batch.checkpoint}-split` : batch.checkpoint;
+  const operation = `requirements.system.${pass}.${checkpoint}.${batch.attempt}.${batch.finishReason}`;
+  const counts = { batchStart: payload.rowStart, batchEnd: payload.rowEnd, sourceRows: payload.rowCount };
+  const code = systemValidationCodes.get(batch.validationIssue) ||
+    (failed && (!error ? 'RESPONSE_CONTRACT' : systemRequestErrorCodes.has(error.code) ? error.code : 'REQUEST_FAILED'));
+  // Report fixed codes and numeric positions. Provider text and request data stay local.
+  diagnosticCheckpoint(operation, failed ? 'error' : 'complete', counts, {
+    sampled: !failed,
+    ...(failed ? { error: { name: 'SystemRequirementBatchError', message: 'System requirements batch failed.', code } } : {}),
+  });
+}
+
 async function callAssuranceModel(payload, options) {
   const checkpoint = options.onProgress?.requestCheckpoint;
-  const acceptsResponse = raw => {
+  const batch = payload.artifact === 'system requirements'
+    ? { checkpoint: checkpoint ? 'lookup' : 'uncached', attempt: 'initial', finishReason: 'unknown', validationIssue: '' }
+    : null;
+  const responseProblem = raw => {
     try {
       const responseKey = options.responseKey || 'requirements';
-      const rows = extractJson(raw)[responseKey];
-      if (options.responseIssue) return !options.responseIssue(payload, rows, { requireCoverage: !options.recoverMissingSources });
-      return hasCompleteRequirementCoverage(payload, rows, responseKey) && rows.every(row => hasGeneratedContent(row, responseKey));
+      const rows = extractAssuranceRows(raw, responseKey, options.normalizeResponse);
+      if (options.responseIssue) return options.responseIssue(payload, rows, { requireCoverage: !options.recoverMissingSources });
+      return hasCompleteRequirementCoverage(payload, rows, responseKey) && rows.every(row => hasGeneratedContent(row, responseKey))
+        ? '' : 'The response did not cover the requested evidence.';
     }
-    catch { return false; }
+    catch { return 'The response did not contain valid JSON.'; }
   };
+  const acceptsResponse = raw => {
+    const issue = responseProblem(raw);
+    if (batch) batch.validationIssue = issue;
+    return !issue;
+  };
+  const onFinishReason = batch && (reason => { batch.finishReason = finishReasonLabels.get(reason) || 'unknown'; });
+  const request = body => callAssuranceModelUncached(body, options, onFinishReason);
   const generate = async () => {
+    if (batch && checkpoint) { batch.checkpoint = 'miss'; batch.validationIssue = ''; }
     try {
-      const raw = await callAssuranceModelUncached(payload, options);
+      let raw = await request(payload);
+      if (options.repairResponse) {
+        const issue = responseProblem(raw);
+        const repair = issue && options.repairResponse(issue);
+        if (repair) {
+          options.onProgress?.({ phase: options.errorLabel, message: `${options.errorLabel}: correcting a response for one source…` });
+          // Save a validated correction under the existing request key.
+          if (batch) { batch.attempt = 'correction'; batch.finishReason = 'unknown'; }
+          raw = await request(repair);
+        }
+      }
       return options.splitOn && !acceptsResponse(raw) && options.splitOn(new SyntaxError()) ? SUBDIVIDED_EVIDENCE_REQUEST : raw;
     } catch (error) {
       if (options.splitOn?.(error)) return SUBDIVIDED_EVIDENCE_REQUEST;
       throw error;
     }
   };
-  if (!checkpoint) return generate();
-  const headers = buildAIAuthOpts().headers || {};
-  const basis = { payload, systemPrompt: options.systemPrompt, model: ASSURANCE_MODEL,
-    provider: headers['x-ai-provider'] || '', selectedModel: headers['x-ai-model'] || '', effort: headers['x-ai-effort'] || '',
-    ...(options.maxTokens ? { maxTokens: options.maxTokens, evidencePartitions: 1 } : {}) };
-  return checkpoint(basis, generate, raw => (options.splitOn && isSubdivision(raw)) || acceptsResponse(raw));
+  try {
+    let result;
+    if (checkpoint) {
+      const headers = buildAIAuthOpts().headers || {};
+      const basis = { payload, systemPrompt: options.systemPrompt, model: ASSURANCE_MODEL,
+        provider: headers['x-ai-provider'] || '', selectedModel: headers['x-ai-model'] || '', effort: headers['x-ai-effort'] || '',
+        ...(options.maxTokens ? { maxTokens: options.maxTokens, evidencePartitions: 1 } : {}) };
+      result = await checkpoint(basis, generate, raw => (options.splitOn && isSubdivision(raw)) || acceptsResponse(raw));
+      if (batch?.checkpoint === 'lookup') batch.checkpoint = 'hit';
+    } else {
+      result = await generate();
+      if (batch && !isSubdivision(result)) acceptsResponse(result);
+    }
+    if (batch) reportSystemBatch(payload, batch, { subdivided: isSubdivision(result) });
+    return result;
+  } catch (error) {
+    if (batch && error?.name !== 'AbortError') reportSystemBatch(payload, batch, { error });
+    throw error;
+  }
+}
+
+function extractAssuranceRows(raw, responseKey, normalizeResponse) {
+  const rows = extractJson(raw)?.[responseKey];
+  return normalizeResponse ? normalizeResponse(rows) : rows;
 }
 
 const SUBDIVIDED_EVIDENCE_REQUEST = Object.freeze({ subdivided: true });
@@ -139,7 +217,7 @@ async function callAssuranceModelUncached(payload, {
   timeoutMs = 300000,
   maxTokens,
   onThrottle,
-}) {
+}, onFinishReason) {
   const requestBody = JSON.stringify({
     model: ASSURANCE_MODEL,
     xhandleModelLocked: true,
@@ -193,7 +271,9 @@ async function callAssuranceModelUncached(payload, {
         } }, perform)
       : perform());
     if (response.ok) {
-      if (['length', 'max_tokens', 'model_context_window_exceeded'].includes(data.choices?.[0]?.finish_reason)) {
+      const finishReason = data.choices?.[0]?.finish_reason;
+      onFinishReason?.(finishReason);
+      if (['length', 'max_tokens', 'model_context_window_exceeded'].includes(finishReason)) {
         throw Object.assign(new Error(`${errorLabel} reached its output limit.`), { code: 'ASSURANCE_OUTPUT_LIMIT' });
       }
       return data.answer || data.content || data.message || data.choices?.[0]?.message?.content || "";
@@ -355,6 +435,8 @@ async function requestAssuranceBatches({
   keepTogether,
   evidenceBudget = false,
   catalog,
+  singleSourceRepair,
+  normalizeResponse,
 }) {
   if (!rows.length) return [];
   const settings = settingsFromAuth(buildAIAuthOpts());
@@ -433,7 +515,15 @@ async function requestAssuranceBatches({
     const end = indices ? indices.at(-1) + 1 : start + inputs.length;
     const payload = payloadFor(chunk);
     const serializedPrompt = JSON.stringify(payload);
+    const repairSource = catalog ? (original, issue) => ({ ...original, correction: {
+      issue,
+      instructions: 'Return a complete replacement response for the requested target. Use the exact ID of a function whose owner flag is true. Write exactly one shall per requirement. Keep the supplied evidence IDs and the response schema.',
+    } }) : singleSourceRepair;
     try {
+      if (catalog && !payload.functions.some(fn => fn.owner)) {
+        if (payload.functions.every(fn => fn.external)) return [];
+        throw Object.assign(new SyntaxError('The architecture exchange has no eligible software owner.'), { code: 'ASSURANCE_RESPONSE_CONTRACT' });
+      }
       if (measure(serializedPrompt) + bytesOf(systemPrompt) > maxBytes) {
         throw Object.assign(new Error('Assurance evidence exceeds the request budget.'), { status: 413 });
       }
@@ -445,9 +535,16 @@ async function requestAssuranceBatches({
         timeoutMs,
         onProgress: progress,
         responseIssue,
+        normalizeResponse,
         recoverMissingSources,
         maxTokens,
         onThrottle,
+        ...(repairSource && inputs.length === 1 ? {
+          repairResponse: issue => {
+            const repair = repairSource(payload, issue);
+            return bytesOf(repair) + bytesOf(systemPrompt) <= maxBytes ? repair : null;
+          },
+        } : {}),
         splitOn: evidenceBudget && inputs.length > 1
           ? error => requestBudgetFailure(error) || (inputs.length > validationSplitMinimum && error instanceof SyntaxError)
           : undefined,
@@ -461,7 +558,7 @@ async function requestAssuranceBatches({
       console.info(`[xHandle AI] ${errorLabel} response rows ${start + 1}-${end}`, { responseChars: typeof raw === 'string' ? raw.length : 0 });
       let generated;
       try {
-        generated = extractJson(raw)?.[responseKey];
+        generated = extractAssuranceRows(raw, responseKey, normalizeResponse);
       } catch {
         throw Object.assign(new SyntaxError('The response did not contain valid JSON.'), { code: 'ASSURANCE_RESPONSE_CONTRACT' });
       }
@@ -2140,7 +2237,7 @@ async function consolidateSystemRequirementRows(firstPassRows = [], softwareRequ
       "Return fewer, broader system requirements where traceability allows consolidation.",
       "Aim for approximately targetRowCount rows for this pass. Do not preserve one output row per input row unless the input truly contains unrelated obligations.",
       "Each output row must keep all covered parentSwRequirement ids from the consolidated input rows, comma-separated.",
-      "Keep safety-related parent software requirement ids represented in parentSwRequirement.",
+      "Keep safety-related source software requirement IDs represented in parentSwRequirement.",
       "Use higher-level system language. Do not copy candidate requirement text verbatim.",
       "Write each requirement as one clear sentence: 'The system shall <verb phrase> when/if/for <condition or context>.'",
       "Use concrete domain behavior from the source categories. Include thresholds, update rates, latency, data fields, confidence, timestamps, or safety constraints only when they are supported by the input.",
@@ -2165,7 +2262,7 @@ async function consolidateSystemRequirementRows(firstPassRows = [], softwareRequ
     rows: firstPassRows,
     compactRow: compactArtifactRowForPrompt,
     responseKey: "requirements",
-    systemPrompt: "You are a senior systems engineer performing second-pass consolidation. Reduce candidate system requirements into fewer, more abstract system capabilities while preserving all parent software requirement traceability. Produce readable, testable requirement sentences with concrete domain behavior and no generic filler. Return only valid JSON matching the requested schema.",
+    systemPrompt: "You are a senior systems engineer performing second-pass consolidation. Reduce candidate system requirements into fewer, more abstract system capabilities while preserving links to all source software requirements. Produce readable, testable requirement sentences with concrete domain behavior and no generic filler. Return only valid JSON matching the requested schema.",
     errorLabel: "System requirements abstraction pass",
     onProgress: options.onProgress,
   });
@@ -2587,7 +2684,7 @@ async function deriveSystemRequirementsImpl({ softwareRequirements = [], project
       rows: categories,
       compactRow: compactRequirementCategoryForPrompt,
       responseKey: "requirements",
-      systemPrompt: "You are a senior systems requirements engineer reverse-engineering higher-level system requirements from reviewed software requirement categories. Generalize upward from category intent to system capability while preserving all parent software requirement traceability. Produce readable, testable requirement sentences with concrete domain behavior and no generic filler. Return only valid JSON matching the requested schema.",
+      systemPrompt: "You are a senior systems requirements engineer reverse-engineering higher-level system requirements from reviewed software requirement categories. Generalize upward from category intent to system capability while preserving links to all source software requirements. Produce readable, testable requirement sentences with concrete domain behavior and no generic filler. Return only valid JSON matching the requested schema.",
       errorLabel: "System requirements AI",
       onProgress,
     })

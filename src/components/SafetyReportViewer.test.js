@@ -6,6 +6,8 @@ jest.mock("react-markdown", () => {
   const ReactRuntime = require("react");
   return function ReactMarkdownMock({ children, components = {} }) {
     const markdown = String(children || "");
+    const heading = markdown.match(/^## (.+)$/);
+    if (heading) return ReactRuntime.createElement(components.h2 || "h2", null, heading[1]);
     const sourceMatch = markdown.match(/\[Source Row (\d+)\]\(#hazard-source-row-(\d+)\)/);
     if (sourceMatch && components.a) {
       return ReactRuntime.createElement(
@@ -55,6 +57,21 @@ describe("SafetyReportViewer", () => {
     });
 
     expect(container.querySelector("table").className).toContain("min-w-[1200px]");
+  });
+
+  it("preserves a focused outline target when the report viewer rerenders", () => {
+    const renderReport = (expanded) => act(() => {
+      root.render(<SafetyReportViewer reportText="## Verification" expanded={expanded} />);
+    });
+    renderReport(false);
+    const heading = container.querySelector("h2");
+    heading.setAttribute("tabindex", "-1");
+    heading.focus();
+
+    renderReport(true);
+
+    expect(container.querySelector("h2")).toBe(heading);
+    expect(document.activeElement).toBe(heading);
   });
 
   it("opens linked hazard source rows through the workspace callback", () => {

@@ -1,4 +1,4 @@
-import {createHazardAssociationMatcher} from './hazardAssociationMatcher';
+import {createHazardAnalysisGroupReader,createHazardAssociationMatcher,isHazardAssociationHeader} from './hazardAssociationMatcher';
 import {ownershipIdentity} from './hazardAnalystOwnership';
 import {hazardJsonDigest} from './hazardJson';
 const pageSize=256;
@@ -11,19 +11,21 @@ export function attachBoundedHazardQueries(db,store,transaction,{editableFields,
  const computed=Object.keys(queryColumns);
  const cell=(cells,column)=>computed.includes(column)?queryColumns[column](cells || {}):cells?.[column];
  return {
-  async prepareQuery(id,{search='',filters={},context='all',sort='',direction='asc',target,signal,onProgress=()=>{}}={}){
+  async prepareQuery(id,{search='',filters={},context='all',sort='',direction='asc',target,analysisGroup,signal,onProgress=()=>{}}={}){
    const run=await store.manifest(id);if(!run || run.clearedSnapshot)throw Error('Saved hazard run was deleted.');
    const revision=run.revision || 0;
    const headers=run.metadata.headers || Object.keys((await store.readPage(id,0,1,{signal}))[0]?.cells || {});
-   const matchesTarget=createHazardAssociationMatcher(headers,target);
+   const associationHeaders=analysisGroup?headers.filter(isHazardAssociationHeader):headers;
+   const matchesTarget=createHazardAssociationMatcher(associationHeaders,target);
+   const readGroup=analysisGroup && createHazardAnalysisGroupReader(associationHeaders);
    // Abandoned query builds have durable leases. Reclaim crashed builds without
    // deleting a live query in another window or retaining an all-query ID set.
    let orphanAfter;
    for(;;){const tx=db.transaction('queries');let cursor=await tx.store.openCursor(orphanAfter?IDBKeyRange.lowerBound(orphanAfter,true):undefined);while(cursor && !(cursor.value.state==='building' && cursor.value.leaseAt<Date.now()-600000))cursor=await cursor.continue();const orphan=cursor?.value;await tx.done;if(!orphan)break;orphanAfter=orphan.id;
     await transaction(['queries','queryPages','querySort'],async write=>{const current=await write.objectStore('queries').get(orphan.id);if(current?.state!=='building'||current.leaseAt>=Date.now()-600000)return;await write.objectStore('queryPages').delete(range(orphan.pages));await write.objectStore('querySort').delete(IDBKeyRange.bound([orphan.pages],[orphan.pages,[]]));await write.objectStore('queries').delete(orphan.id);});
    }
-   if(!target && !search.trim() && !Object.keys(filters).length && context==='all' && !sort && direction==='asc')return {runId:id,revision,committed:run.committed,count:run.committed,headers,direct:true};
-   const key=await hazardJsonDigest([id,revision,run.committed,search,filters,context,sort,direction,target || null,...computed],{signal});
+   if(!target && !analysisGroup && !search.trim() && !Object.keys(filters).length && context==='all' && !sort && direction==='asc')return {runId:id,revision,committed:run.committed,count:run.committed,headers,direct:true};
+   const key=await hazardJsonDigest([id,revision,run.committed,search,filters,context,sort,direction,target || null,...computed,...(analysisGroup?[analysisGroup]:[])],{signal});
    const existing=await db.get('queries',key);if(existing?.state==='complete')return existing;
    // A private build key prevents a concurrent reader/writer from observing staging rows.
    const staging=key+':'+crypto.randomUUID();let count=0,lastLease=Date.now();
@@ -32,14 +34,16 @@ export function attachBoundedHazardQueries(db,store,transaction,{editableFields,
    const needle=search.trim().toLocaleLowerCase();
    // Small global facets are collected during an already-required scan. They
    // remain durable across reloads, avoiding a second full scan to open a menu.
-   const facets=new Map(facetColumns.map(column=>[column,{values:new Set(),bytes:0,complete:true}]));
+   const facets=new Map((analysisGroup ? [] : facetColumns).map(column=>[column,{values:new Set(),bytes:0,complete:true}]));
    try{
     for await(const page of store.pages(id,{signal})){
      await renew();const selected=[];
      page.rows.forEach((row,index)=>{
       const cells=row.cells || {};
       for(const [column,facet] of facets){if(!facet.complete)continue;const value=text(cells[column]);if(facet.values.has(value))continue;const size=value.length*2+8;if(facet.values.size>=100 || facet.bytes+size>4096){facet.complete=false;facet.values.clear();continue;}facet.values.add(value);facet.bytes+=size;}
-      if(target && !matchesTarget(headers.map(header=>cells[header])))return;
+      const associationCells=(target||readGroup) && associationHeaders.map(header=>cells[header]);
+      if(readGroup && readGroup(associationCells)!==analysisGroup)return;
+      if(target && !matchesTarget(associationCells))return;
       if(context!=='all' && cells['Operational Context ID']!==context)return;
       if(needle && !Object.values(cells).some(value=>text(value).toLocaleLowerCase().includes(needle)) &&
           !computed.some(column=>text(cell(cells,column)).toLocaleLowerCase().includes(needle)))return;
@@ -59,7 +63,7 @@ export function attachBoundedHazardQueries(db,store,transaction,{editableFields,
      await tx.done;if(!ordinals.length)break;
      await db.put('queryPages',{queryId:staging,offset,ordinals});offset+=ordinals.length;await yieldTask();
     }
-    const result={id:key,runId:id,revision,committed:run.committed,count,pages:staging,state:'complete',facets:Object.fromEntries([...facets].filter(([,facet])=>facet.complete).map(([column,facet])=>[column,[...facet.values].sort()])),headers:run.metadata.headers || Object.keys((await store.readPage(id,0,1))[0]?.cells || {})};
+    const result={id:key,runId:id,revision,committed:run.committed,count,pages:staging,state:'complete',facets:Object.fromEntries([...facets].filter(([,facet])=>facet.complete).map(([column,facet])=>[column,[...facet.values].sort()])),headers};
     await transaction(['runs','queries','heads','queryPages'],async tx=>{
      const current=await tx.objectStore('runs').get(id);
      if(!current || current.clearedSnapshot || (current.revision||0)!==revision || current.committed!==run.committed)throw Error('Hazard results changed during query preparation. Retry.');
@@ -76,23 +80,23 @@ export function attachBoundedHazardQueries(db,store,transaction,{editableFields,
    }catch(error){await db.delete('queryPages',range(staging));throw error;}
    finally{await db.delete('querySort',IDBKeyRange.bound([staging],[staging,[]]));await db.delete('queries',staging);}
   },
-  async queryPage(query,offset=0,{signal}={}){
+  async queryPage(query,offset=0,{signal,startAt=0,limit=pageSize}={}){
    check(signal);if(offset%pageSize || offset<0)throw Error('Invalid query page offset.');
    const run=await store.manifest(query.runId);if(!run || run.clearedSnapshot || (run.revision||0)!==query.revision)throw Error('Saved hazard results changed. Refresh the table.');
    const assertSnapshot=async()=>{const current=await store.manifest(query.runId);if(!current || current.clearedSnapshot || (current.revision||0)!==query.revision || current.committed<query.committed)throw Error('Saved hazard results changed. Refresh the table.');};
-   if(query.direct){const count=Math.max(0,Math.min(pageSize,query.count-offset));const rows=count?await store.readPage(query.runId,offset,count,{signal}):[];await assertSnapshot();return {rows,rowIndices:rows.map((_,i)=>offset+i),headers:query.headers,total:query.count};}
+   if(query.direct){const start=offset+startAt,count=Math.max(0,Math.min(pageSize-startAt,limit,query.count-start));const rows=count?await store.readPage(query.runId,start,count,{signal}):[];await assertSnapshot();return {rows,rowIndices:rows.map((_,i)=>start+i),headers:query.headers,total:query.count};}
    const page=await db.get('queryPages',[query.pages,offset]);
    if(!page){if(offset<query.count)throw Error('Saved query page is missing.');return {rows:[],rowIndices:[],headers:query.headers,total:query.count};}
-   const rows=[];
+   const rowIndices=page.ordinals.slice(startAt,startAt+limit),rows=[];
    // Bound decoded result pages even when the selected ordering scatters rows.
    let cachedOffset=-1,cached=[];
-   for(const ordinal of page.ordinals){
+   for(const ordinal of rowIndices){
     check(signal);const start=Math.floor(ordinal/pageSize)*pageSize;
     if(start!==cachedOffset){cached=await store.readPage(query.runId,start,pageSize,{signal});cachedOffset=start;}
     rows.push(cached[ordinal-start]);
    }
    await assertSnapshot();
-   return {rows,rowIndices:page.ordinals,headers:query.headers,total:query.count};
+   return {rows,rowIndices,headers:query.headers,total:query.count};
   },
   async filterOptions(id,column,{search='',signal,limit=100}={}){
    check(signal);const run=await store.manifest(id);if(!run || run.clearedSnapshot)throw Error('Saved hazard run was deleted.');

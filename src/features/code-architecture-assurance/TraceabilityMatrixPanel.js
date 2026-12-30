@@ -253,17 +253,17 @@ export function buildTraceabilityRows({ cbaRows, softwareRows = EMPTY_ROWS, syst
   });
   systemRows.forEach(sys => {
     const systemId = cellText(sys.id);
-    const parents = parentIdsFor(sys, "parentSwRequirement", "software-requirement");
-    const missing = parents.length ? parents.filter(id => !softwareIds.has(id)) : [""];
+    const childIds = parentIdsFor(sys, "parentSwRequirement", "software-requirement");
+    const missing = childIds.length ? childIds.filter(id => !softwareIds.has(id)) : [""];
     if (!missing.length) return;
     const refs = resolveArtifactArchitectureRefs(sys, ARTIFACT_KINDS.SYSTEM, artifacts);
     missing.forEach(swId => {
       rows.push(incompleteChain({
         chainIndex: chainIndex++, swId, systemId, refs,
-        completeness: swId ? "Broken Parent Link" : "Missing Parent SW Requirement",
+        completeness: swId ? "Broken Child Software Requirement Link" : "Missing Child Software Requirement",
         issue: swId
-          ? `System Requirement ${systemId} references missing SW requirement ${swId}.`
-          : `System Requirement ${systemId} is missing its parent software requirement.`,
+          ? `System Requirement ${systemId} references a missing child software requirement, ${swId}.`
+          : `System Requirement ${systemId} has no linked child software requirement.`,
       }));
     });
   });

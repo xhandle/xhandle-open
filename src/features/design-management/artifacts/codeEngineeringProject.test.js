@@ -19,6 +19,7 @@ import { csciOverviewStorageKey } from '../../../components/csciOverview';
 import { codeCsciOverviewCanvas } from './codeCsciOverviewCanvas';
 import { architectureEditableSections } from './architectureDescription';
 import { CODE_ARTIFACT_CONTEXT_TASK } from './codeArtifactNarrative';
+import { artifactDocumentSize, DOCUMENT_CONTENT_LIMIT } from './artifactSize';
 import { refreshAssuranceDesign } from '../../continuous-assurance/assuranceDesign';
 
 const { SYSTEM, SOFTWARE } = ARTIFACT_KINDS;
@@ -242,6 +243,51 @@ test('a stopped handoff reuses the saved project and document IDs on resume', as
   await expect(createCodeEngineeringProject({ ...args, onProgress: jest.fn() })).resolves.toBe(id);
   expect(global.fetch).toHaveBeenCalledTimes(requestCount);
 });
+
+test('resumes and accepts a paged system specification above the document content limit', async () => {
+  const statements = Array.from({ length: 1800 }, (_, index) => ({
+    ...system[0], id: `SYS-${index + 1}`,
+    requirementText: `The system shall retain fixture record ${index + 1}. ${'Synthetic condition. '.repeat(720)}`,
+  }));
+  await save(SYSTEM, statements);
+  const id = 'se-project:large-fixture';
+  const args = { id, project, repo, verifyArchitecture: jest.fn() };
+  const controller = new AbortController();
+  await expect(createCodeEngineeringProject({
+    ...args, signal: controller.signal, onProgress: update => {
+      if (update.engineeringProjectId) controller.abort();
+    },
+  })).rejects.toMatchObject({ name: 'AbortError' });
+
+  const checkpoint = new AbortController();
+  const systemTitle = template((await loadEngineeringProject(id)).records, 'system-spec').meta.title;
+  await expect(generateEngineeringProject(id, {
+    signal: checkpoint.signal,
+    onProgress: (_, details) => {
+      if (details.documentTitle === systemTitle && details.stage === 'saving' &&
+          details.sectionTitle && details.documentCompletedSections === details.documentTotalSections) checkpoint.abort();
+    },
+  })).rejects.toMatchObject({ name: 'AbortError' });
+  const stopped = await loadEngineeringProject(id);
+  const saved = template(stopped.records, 'system-spec');
+  expect(stopped.program.state).toBe('paused');
+  expect(artifactDocumentSize(Object.values(saved.job.sections).flat(), { measureEvidence: false }).content)
+    .toBeGreaterThan(DOCUMENT_CONTENT_LIMIT);
+
+  const request = jest.fn(({ sources }) => narrative(sources.entries[0].id));
+  await generateEngineeringProject(id, { request });
+  expect(request.mock.calls.some(([{ meta }]) => meta.id === saved.meta.id)).toBe(false);
+  const ready = await loadEngineeringProject(id);
+  expect(ready.program.state).toBe('ready');
+  expect(template(ready.records, 'system-spec').job.sections.s1).toEqual(saved.job.sections.s1);
+  await acceptEngineeringProject(id, ready.program.version, ready.program.runToken);
+
+  const accepted = await loadArtifact(saved.meta.id);
+  const requirements = objects(accepted, true);
+  expect(requirements).toHaveLength(statements.length);
+  const sourceText = new Map(statements.map(row => [row.id, row.requirementText]));
+  expect(requirements.filter(row => row.text !== sourceText.get(row.title)).map(row => row.title)).toEqual([]);
+}, 60000);
 
 test('Continuous Assurance refreshes the linked handoff and its CSCI set while preserving accepted revisions', async () => {
   const id = await importProject(jest.fn());

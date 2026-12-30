@@ -1,8 +1,9 @@
 import {hazardGroupIndex} from './hazardGroupIndex';
-import {safetyCollector} from '../../components/diagramSafety';
+import {createDiagramSafetyIndex,safetyCollector} from '../../components/diagramSafety';
+import {createDiagramHazardIndex} from './diagramHazardIndex';
 import {createHazardFilterOptions} from './hazardFilterOptions';
 import {validateHazardTableIndex} from './hazardTableIndex';
-import {createHazardAssociationMatcher} from './hazardAssociationMatcher';
+import {createHazardAnalysisGroupReader,createHazardAssociationMatcher,isHazardAssociationHeader} from './hazardAssociationMatcher';
 import {openHazardSchema} from './hazardSchema';
 import {hazardChunkKey,hazardChunkDigest,HAZARD_CHUNKS} from './hazardRunChunks';
 import {createHazardRowIndex,validateHazardRowIndex,PAGED_HAZARD} from './hazardRowIndex';
@@ -11,7 +12,7 @@ import {createHazardRowNormalizer} from '../project-hazard-analysis/classificati
 import {fillNotApplicableHazardCells} from '../project-hazard-analysis/hazardNotApplicableCells';
 import {createCodeArchitectureHazardLayout} from './codeArchitectureHazardGrouping';
 const check=signal=>{if(signal?.aborted)throw new DOMException('Table read cancelled.','AbortError');};
-export async function queryHazardRows(run,{operation='page',raw=false,field,target,targets,partial=false,offset=0,limit=100,indices,filters={},search='',context='all',column=0,optionSearch='',signal,onProgress=()=>{}}={}){
+export async function queryHazardRows(run,{operation='page',raw=false,field,target,targets,analysisGroup,includeAssociations=false,partial=false,offset=0,limit=100,indices,filters={},search='',context='all',column=0,optionSearch='',signal,onProgress=()=>{}}={}){
  const descriptor=run[PAGED_HAZARD];if(!descriptor)throw Error('This run has no saved row provider.');
  const db=await openHazardSchema({signal});const tx=db.transaction(['hazardAnalysisRuns','runMetadata',HAZARD_CHUNKS]);tx.done.catch(()=>{});
  const abort=()=>{try{tx.abort();}catch{}};signal?.addEventListener('abort',abort,{once:true});
@@ -34,9 +35,9 @@ export async function queryHazardRows(run,{operation='page',raw=false,field,targ
    if(expected!==page.digest)throw Error('Saved table page failed integrity verification.');
    if(cache.size>=16)cache.delete(cache.keys().next().value);cache.set(seq,page);return page;
   };
-  const readSpan=async(span,maxBytes)=>{
+  const readSpan=async(span,maxBytes,options)=>{
    if(!span)throw Error('Saved value no longer exists.');
-   const assembler=createValueAssembler();let bytes=0;
+   const assembler=createValueAssembler(options);let bytes=0;
    for(let seq=span[0];seq<=span[2];seq++){
     const page=await get(seq),start=seq===span[0]?span[1]:0,end=seq===span[2]?span[3]:page.tokens.length;
     if(end>page.tokens.length)throw Error('Invalid saved row range.');
@@ -76,12 +77,35 @@ export async function queryHazardRows(run,{operation='page',raw=false,field,targ
   }
   if(operation==='diagramSafety'){
    const collector=safetyCollector(targets),consume=collector.consume(headers);
-   for(let i=0;i<index.spans.length;i++){check(signal);consume(await row(i));}
+   const associations=includeAssociations?createDiagramHazardIndex(headers):null;
+   const safety=includeAssociations?createDiagramSafetyIndex(headers):null;
+   for(let i=0;i<index.spans.length;i++){
+    check(signal);
+    const cells=await row(i);
+    if(targets.length)consume(cells);
+    associations?.add(cells,i);
+    safety?.add(cells);
+   }
    await tx.done;check(signal);
-   return [...collector.matched];
+   const levels=[...collector.matched];
+   return associations?{levels,index:associations.finish(),safety:safety.finish()}:levels;
+  }
+  if(operation==='query' && target && analysisGroup && !search.trim() && !Object.keys(filters).length && context==='all'){
+   // Association lookup needs source references and classification only.
+   const sourceHeaders=index.headers.map(header=>String(header).trim().replace(/\s+/g,' '));
+   const matches=createHazardAssociationMatcher(sourceHeaders,target),readGroup=createHazardAnalysisGroupReader(sourceHeaders);
+   const keep=sourceHeaders.map(isHazardAssociationHeader),indices=[];
+   for(let i=0;i<index.spans.length;i++){
+    check(signal);
+    const cells=await readSpan(index.spans[i],8*1024*1024,{omitRootArrayItem:column=>!keep[column]});
+    if(readGroup(cells)===analysisGroup && matches(cells))indices.push(i);
+    if(i%100===0)onProgress({completed:i,total:index.spans.length});
+   }
+   await tx.done;check(signal);return {indices,total:indices.length};
   }
   const contextIndex=headers.findIndex(h=>['operational context id','context id'].includes(String(h).toLowerCase()));
   const matchesTarget=createHazardAssociationMatcher(headers,target);
+  const readGroup=analysisGroup && createHazardAnalysisGroupReader(headers);
   const text=v=>String(v??'').trim();
   if(operation==='query' || operation==='options' || operation==='layout'){
    let optionBytes=0,truncated=false;const matches=[],options=new Set(),needle=search.trim().toLowerCase(),optionNeedle=optionSearch.trim().toLowerCase();
@@ -97,7 +121,7 @@ export async function queryHazardRows(run,{operation='page',raw=false,field,targ
      }
      // Keep only the first 500 sorted options, with bounded option memory.
      if(options.size>500){const sorted=[...options].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true,sensitivity:'base'}));const removed=sorted[sorted.length-1];options.delete(removed);optionBytes-=removed.length*2;truncated=true;}
-    }else if((!target||matchesTarget(cells)) && (context==='all'||text(cells[contextIndex])===context) && (!needle||cells.some(v=>text(v).toLowerCase().includes(needle))) && Object.entries(filters).every(([key,values])=>!values.length||values.includes(text(cells[Number(key)])||'(blank)'))){
+    }else if((!readGroup||readGroup(cells)===analysisGroup) && (!target||matchesTarget(cells)) && (context==='all'||text(cells[contextIndex])===context) && (!needle||cells.some(v=>text(v).toLowerCase().includes(needle))) && Object.entries(filters).every(([key,values])=>!values.length||values.includes(text(cells[Number(key)])||'(blank)'))){
      if(layout)layout.addRow(i,cells);else matches.push(i);
     }
     if(i%100===0)onProgress({completed:i,total:index.spans.length});

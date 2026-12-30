@@ -26,6 +26,7 @@ import CollaboratorAttachmentCard from './CollaboratorAttachmentCard';
 import SentAttachmentChips from './SentAttachmentChips';
 import { promptDisplayText, revisePromptMessage } from '../lib/collaboratorMessagePresentation';
 import { buildPastedTextAttachment, readClipboardContent } from '../lib/pastedTextAttachment';
+import { splitMarkdownTableRow } from '../lib/tableMarkdown';
 import React from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -1701,7 +1702,7 @@ export function isFunctionalDecompositionDraftRequest(promptText = "") {
   // Only an explicit functional-decomposition target is a draft. "Add a braking
   // subsystem to the project" is a real workspace edit and must keep its route.
   if (!/functional\s+(?:decomposition|architecture|diagram|table|rows?)/.test(query)) return false;
-  if (getPendingFunctionalProjectCreateName(promptText)) return false;
+  if (namedFunctionalProjectRequest(promptText)) return false;
   if (isApplyPendingFunctionalRowsRequest(promptText)) return false;
   return true;
 }
@@ -1710,7 +1711,7 @@ export function needsFunctionalAbstractionClarification(promptText = "") {
   // Project-creation commands that reference an existing/pending decomposition
   // are mutations, not requests to generate another decomposition. Handle them
   // in the pending-row apply flow instead of reopening the abstraction picker.
-  if (getPendingFunctionalProjectCreateName(promptText)) return false;
+  if (namedFunctionalProjectRequest(promptText)) return false;
   // Engineering feedback revises the abstraction already represented by the
   // active table. Asking for a new abstraction level would incorrectly route
   // the request back through generation instead of the review/apply workflow.
@@ -3332,6 +3333,8 @@ function groupTurns(msgs = []) {
   const groups = [];
   let current = null;
   msgs.forEach((m, messageIndex) => {
+    // The saved choice can resume a draft even though the picker is closed.
+    if (m.choicePrompt?.type === "functional-abstraction" && m.choicePrompt.completed) return;
     if (m.role === "user") {
       if (current) groups.push(current);
       current = { user: { ...m, messageIndex }, assistant: [] };
@@ -3795,7 +3798,7 @@ function isApplyPendingFunctionalRowsRequest(text = "") {
 }
 
 export function shouldHandlePendingRowsApply(text = "", { abstractionResolved = false } = {}) {
-  return !abstractionResolved && isApplyPendingFunctionalRowsRequest(text);
+  return !abstractionResolved && !namedFunctionalProjectRequest(text) && isApplyPendingFunctionalRowsRequest(text);
 }
 
 function isExplicitApplyPendingRowsRequest(text = "") {
@@ -3851,24 +3854,33 @@ function extractFunctionLabelRenameRequest(text = "", pendingReference = null) {
   return null;
 }
 
+const projectDraftAction = "(?:add|apply|attach|include|import|copy|move|put|save|use|using|with|from|as)";
+const namedDraftReference = "(?:(?:this|that|these|those|the)\\s+)?(?:(?:current|pending|previous|proposed|generated)\\s+)?" +
+  "(?:functional\\s+(?:decomposition|architecture|diagram|table|rows?)|decomposition|draft|table|rows?|above)\\b";
+const draftPronoun = "(?:this|that|it|these|those|them)\\b" +
+  "(?!\\s+(?:to|in|into)\\s+(?:(?:the|my|our)\\s+)?workspace\\b)" +
+  "(?=\\s*(?:[.!?,]|$)|\\s+(?:to|in|into)\\b)";
+const projectDraftReference = new RegExp(
+  `\\b${projectDraftAction}\\s+(?:${namedDraftReference}|${draftPronoun})`,
+  "i",
+);
+
+function namedFunctionalProjectRequest(text = "") {
+  const match = String(text || "").trim().match(
+    /\b(?:(?:create|make|start)\s+(?:(?:a\s+)?new\s+|anew\s+|a\s+)?project\s+(?:call|called|named|for)\s+|new\s+project\s*:\s*)([\s\S]+)/i,
+  );
+  if (!match) return null;
+  const tail = match[1];
+  const quoted = tail.match(/^(?:"([^"]+)"|“([^”]+)”)([\s\S]*)$/);
+  const reference = (quoted ? quoted[3] : tail).match(projectDraftReference);
+  const name = quoted ? (quoted[1] || quoted[2]).trim()
+    : tail.slice(0, reference?.index).trim().replace(/[,.!?]$/, "").replace(/\s+and$/i, "");
+  return { name, hasDraftReference: Boolean(reference) };
+}
+
 export function getPendingFunctionalProjectCreateName(text = "") {
-  const raw = String(text || "").trim();
-  if (!/\b(create|make|start|new)\b/i.test(raw) || !/\bproject\b/i.test(raw)) return "";
-  if (!/\b(use|with|from|as|functional decomposition|decomposition|these|this|above|pending)\b/i.test(raw)) return "";
-  const patterns = [
-    /\b(?:create|make|start)\s+(?:(?:a\s+)?new|anew)\s+project\s+(?:call|called|named|for)\s+["“]?(.+?)["”]?(?:\s+and\b|\s+with\b|\s+using\b|\s+use\b|\s+as\b|[.!?]?$)/i,
-    /\b(?:create|make|start)\s+(?:a\s+)?project\s+(?:call|called|named|for)\s+["“]?(.+?)["”]?(?:\s+and\b|\s+with\b|\s+using\b|\s+use\b|\s+as\b|[.!?]?$)/i,
-    /\bnew\s+project\s*:\s*["“]?(.+?)["”]?(?:\s+and\b|\s+with\b|\s+using\b|\s+use\b|\s+as\b|[.!?]?$)/i,
-  ];
-  for (const pattern of patterns) {
-    const match = raw.match(pattern);
-    const name = match?.[1]?.trim?.()
-      .replace(/[.!?]\s*$/g, "")
-      .replace(/\s+(?:and\s+)?(?:use|using|with|as)\s+.*$/i, "")
-      .trim();
-    if (name) return name;
-  }
-  return "";
+  const request = namedFunctionalProjectRequest(text);
+  return request?.hasDraftReference ? request.name : "";
 }
 
 function isFunctionalMutationContinuationRequest(text = "") {
@@ -3891,16 +3903,18 @@ function parsePendingFunctionalRowsCellUpdate(text = "") {
   return null;
 }
 
-function splitAssistantTableLine(line = "") {
+function splitAssistantTableLine(line = "", delimiter = assistantTableDelimiter(line)) {
   const trimmed = String(line || "").trim();
   if (!trimmed) return [];
-  if (trimmed.includes("|")) {
-    return trimmed.split("|").map((cell) => cell.trim()).filter(Boolean);
-  }
-  if (trimmed.includes("\t")) {
-    return trimmed.split(/\t+/).map((cell) => cell.trim()).filter(Boolean);
-  }
+  if (delimiter === "|") return splitMarkdownTableRow(trimmed);
+  if (delimiter === "\t") return line.split("\t").map((cell) => cell.trim());
   return trimmed.split(/\s{2,}/).map((cell) => cell.trim()).filter(Boolean);
+}
+
+function assistantTableDelimiter(line) {
+  if (line.trimStart().startsWith("|")) return "|";
+  if (line.includes("\t")) return "\t";
+  return line.includes("|") ? "|" : "";
 }
 
 function normalizeFunctionalTableHeader(header = "") {
@@ -3918,7 +3932,7 @@ function normalizeFunctionalTableHeader(header = "") {
 }
 
 export function extractFunctionalRowsFromAssistantText(text = "") {
-  const lines = String(text || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const lines = String(text || "").split(/\r?\n/);
   const rows = [];
   for (let index = 0; index < lines.length; index += 1) {
     const headers = splitAssistantTableLine(lines[index]).map(normalizeFunctionalTableHeader);
@@ -3927,11 +3941,14 @@ export function extractFunctionalRowsFromAssistantText(text = "") {
       headers.includes("controlAction") &&
       headers.includes("toFunction");
     if (!hasFunctionalHeader) continue;
+    const delimiter = assistantTableDelimiter(lines[index]);
     for (let rowIndex = index + 1; rowIndex < lines.length; rowIndex += 1) {
       const rawLine = lines[rowIndex];
-      if (/^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?$/.test(rawLine)) continue;
-      const cells = splitAssistantTableLine(rawLine);
-      if (cells.length < 3) break;
+      if (delimiter && (!rawLine.trim() || !rawLine.includes(delimiter))) break;
+      if (!rawLine.trim()) continue;
+      if (/^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?$/.test(rawLine.trim())) continue;
+      const cells = splitAssistantTableLine(rawLine, delimiter);
+      if (!delimiter && cells.length < 3) break;
       const row = {};
       headers.forEach((field, cellIndex) => {
         if (field) row[field] = cells[cellIndex] || "";
@@ -4020,7 +4037,7 @@ export function extractFunctionalRowsFromAssistantText(text = "") {
 export function findLatestFunctionalRowsInMessages(messages = []) {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
-    if (message?.role !== "assistant") continue;
+    if (message?.role !== "assistant" || message.responseStopped || message.requestFailed) continue;
     const rows = extractFunctionalRowsFromAssistantText(message?.content || "");
     if (rows.length) return rows;
   }
@@ -4586,8 +4603,15 @@ function cancelCtxEditor() {
   const [regionCaptureError, setRegionCaptureError] = useState("");
   const regionCaptureInFlight = useRef(false);
   // items like { id, text?, tableMarkdown?, imageDataUrl? }
-  const [pendingFunctionalRows, setPendingFunctionalRows] = useState([]);
-  const [pendingFunctionalProjectName, setPendingFunctionalProjectName] = useState("");
+  const [pendingFunctionalDraft, setPendingFunctionalDraft] = useState(null);
+  const [pendingFunctionalDestination, setPendingFunctionalDestination] = useState(null);
+  const pendingFunctionalRows = pendingFunctionalDraft && pendingFunctionalDraft.threadId === activeId ? pendingFunctionalDraft.rows : [];
+  const pendingFunctionalProjectName = pendingFunctionalDestination && pendingFunctionalDestination.threadId === activeId ? pendingFunctionalDestination.name : "";
+  const setPendingFunctionalRows = (update) => setPendingFunctionalDraft((previous) => ({
+    threadId: activeId,
+    rows: typeof update === "function" ? update(previous && previous.threadId === activeId ? previous.rows : []) : update,
+  }));
+  const setPendingFunctionalProjectName = (name) => setPendingFunctionalDestination({ threadId: activeId, name });
   const [pendingFunctionalMutationRequest, setPendingFunctionalMutationRequest] = useState("");
   const [pendingFunctionalAbstractionRequest, setPendingFunctionalAbstractionRequest] = useState(null);
   const pendingFunctionalAbstractionRequestRef = useRef(null);
@@ -6653,6 +6677,33 @@ useEffect(() => {
       error.name = "AbortError";
       throw error;
     };
+    const createProjectFromDraft = async (projectName, rows) => {
+      const provider = await waitForActionProvider("project-functional-diagram", 1800);
+      throwIfPromptStopped();
+      setPendingFunctionalProjectName(projectName);
+      try {
+        if (!provider?.createProjectFromFunctionalDecompositionRows) {
+          throw new Error("Project creation is unavailable. Try again when the workspace is ready.");
+        }
+        const result = await provider.createProjectFromFunctionalDecompositionRows({
+          projectName, rows, source: "collaborator-chat-new-project",
+        });
+        const added = result?.addedCount ?? 0;
+        const skipped = result?.skippedAddCount ?? 0;
+        const summary = `Created project “${result?.projectName || projectName}” and added ${added} functional decomposition row${added === 1 ? "" : "s"}.`;
+        appendMessage(activeId, {
+          role: "assistant",
+          content: skipped ? `${summary} Skipped ${skipped} duplicate or conflicting row${skipped === 1 ? "" : "s"}.` : summary,
+        });
+        if (added > 0) {
+          setPendingFunctionalRows([]);
+          setPendingFunctionalProjectName("");
+        }
+      } catch (error) {
+        appendMessage(activeId, { role: "assistant", content: `I couldn’t create the project from the pending functional decomposition: ${error?.message || "unknown error"}` });
+      }
+      setThreads(loadThreads());
+    };
     setBusy(true);
     reportProgress("Considering your request.");
     try {
@@ -6663,6 +6714,20 @@ useEffect(() => {
       const activeReview = focusedProjectId ? loadVibeReviewSession(focusedProjectId, activeId) : null;
       const activeFunctionalReview = focusedProjectId ? loadFunctionalVibeReviewSession(focusedProjectId, activeId) : null;
       const threadAtActionStart = loadThreads().find((thread) => thread.id === activeId);
+      const functionalDraftRequest = isFunctionalDecompositionDraftRequest(userText);
+      const explicitProjectRequest = isWorkspaceMutationIntent(userText) || /^(?:(?:please\s+)?start\b|new\s+project\s*:)/i.test(userText.trim());
+      const requestedFunctionalProjectName = explicitProjectRequest ? getPendingFunctionalProjectCreateName(userText) : "";
+      if (requestedFunctionalProjectName && !options?.abstractionResolved) {
+        const rows = pendingFunctionalRows.length ? pendingFunctionalRows : findLatestFunctionalRowsInMessages(threadAtActionStart?.messages);
+        if (rows.length) {
+          await createProjectFromDraft(requestedFunctionalProjectName, rows);
+          return;
+        }
+        setPendingFunctionalProjectName(requestedFunctionalProjectName);
+        appendMessage(activeId, { role: "assistant", content: "I couldn’t find a completed functional-decomposition table in this conversation. Generate the table here, then ask me to add it to the new project." });
+        setThreads(loadThreads());
+        return;
+      }
       const pendingWorkspacePlanEntry = currentDecisionEntry(threadAtActionStart?.messages, message =>
         message.workspaceActionPlan && !message.workspaceActionPlan.completed);
       const designFocus = (appFocus || enrichedContext?.focus || {}).section === 'requirements';
@@ -6683,7 +6748,7 @@ useEffect(() => {
         completeWorkspacePlanCard(pendingWorkspacePlanEntry.messageIndex, 'cancelled', 'Cancelled by user');
         appendMessage(activeId, { role: 'assistant', content: 'Cancelled. No design content was changed.' }); setThreads(loadThreads()); return;
       }
-      if (designFocus) {
+      if (designFocus && !functionalDraftRequest) {
         const provider = await waitForActionProvider('design-management', 1800);
         if (!provider) throw Error('Design Management is still opening. Please retry when its content is ready.');
         const result = await runDesignConversation({ userText, userContent: options?.modelUserContent, history: threadAtActionStart?.messages || [],
@@ -7068,7 +7133,8 @@ useEffect(() => {
         }
       }
       const unresolvedFunctionalAbstractionRequest = pendingFunctionalAbstractionRequestRef.current || pendingFunctionalAbstractionRequest;
-      if (unresolvedFunctionalAbstractionRequest && !options?.abstractionResolved) {
+      if (unresolvedFunctionalAbstractionRequest && !options?.abstractionResolved &&
+          !(explicitProjectRequest && namedFunctionalProjectRequest(userText))) {
         if (isFunctionalDecompositionRevisionFeedbackRequest(userText, appFocus || enrichedContext?.focus || {})) {
           rememberPendingFunctionalAbstractionRequest(null);
           const currentThread = loadThreads().find((entry) => entry.id === activeId);
@@ -7138,10 +7204,6 @@ useEffect(() => {
         setPendingFunctionLabelReference({ label: mentionedFunctionLabel, updatedAt: Date.now() });
       }
 	      const scope = parseScopeFromPrompt(userText);
-	      const requestedFunctionalProjectName = getPendingFunctionalProjectCreateName(userText);
-	      if (requestedFunctionalProjectName) {
-	        setPendingFunctionalProjectName(requestedFunctionalProjectName);
-	      }
       const workspaceWideRequest = /\b(?:across\s+(?:the\s+)?(?:entire\s+)?workspace|across\s+all\s+projects|all\s+projects|workspace[- ]wide|any\s+project)\b/i.test(String(userText || ""));
       const focusContext = appFocus || enrichedContext?.focus || {};
       const activeProjectId = resolveCollaboratorProjectBoundary({
@@ -7321,43 +7383,7 @@ useEffect(() => {
         }
       }
       const pendingCellUpdate = pendingFunctionalRows.length ? parsePendingFunctionalRowsCellUpdate(userText) : null;
-      const pendingProjectCreateName = requestedFunctionalProjectName || pendingFunctionalProjectName;
       const recoverableFunctionalRows = pendingFunctionalRows.length ? pendingFunctionalRows : latestThreadFunctionalRows;
-      if (!options?.abstractionResolved && pendingProjectCreateName && recoverableFunctionalRows.length && (requestedFunctionalProjectName || shouldHandlePendingRowsApply(userText, options))) {
-        const provider = await waitForActionProvider("project-functional-diagram", 1800);
-        if (provider?.createProjectFromFunctionalDecompositionRows) {
-          appendMessage(activeId, {
-            role: "assistant",
-            content: `I’ll create a new project called “${pendingProjectCreateName}” and use the pending functional decomposition rows.`,
-          });
-          setThreads(loadThreads());
-          try {
-            const result = await provider.createProjectFromFunctionalDecompositionRows({
-              projectName: pendingProjectCreateName,
-              rows: recoverableFunctionalRows,
-              source: "collaborator-chat-new-project",
-            });
-            const skippedAdds = result?.skippedAddCount
-              ? ` ${result.skippedAddCount} candidate row${result.skippedAddCount === 1 ? " was" : "s were"} skipped because ${result.skippedAddCount === 1 ? "it" : "they"} duplicated an existing interface or conflicted with function/subsystem labels.`
-              : "";
-            appendMessage(activeId, {
-              role: "assistant",
-              content: `Done. Created project “${result?.projectName || pendingProjectCreateName}” and added ${result?.addedCount ?? 0} functional decomposition row${result?.addedCount === 1 ? "" : "s"}.${skippedAdds}`,
-            });
-            if ((result?.addedCount ?? 0) > 0) {
-              setPendingFunctionalRows([]);
-              setPendingFunctionalProjectName("");
-            }
-          } catch (error) {
-            appendMessage(activeId, {
-              role: "assistant",
-              content: `I couldn’t create the project from the pending functional decomposition: ${error?.message || "unknown error"}`,
-            });
-          }
-          setThreads(loadThreads());
-          return;
-        }
-      }
       if (pendingCellUpdate) {
         setPendingFunctionalRows((rows) => rows.map((row) => ({ ...row, ...pendingCellUpdate })));
         appendMessage(activeId, {
@@ -7367,89 +7393,48 @@ useEffect(() => {
         setThreads(loadThreads());
         return;
       }
-	      if (shouldHandlePendingRowsApply(userText, options)) {
-	        const extractedPreviousRows = pendingFunctionalRows.length
-	          ? []
-	          : latestThreadFunctionalRows;
-	        const rowsToApply = pendingFunctionalRows.length ? pendingFunctionalRows : extractedPreviousRows;
-	        if (!rowsToApply.length && isExplicitApplyPendingRowsRequest(userText)) {
-	          appendMessage(activeId, {
-	            role: "assistant",
-	            content: "I couldn’t find proposed functional decomposition rows in the previous message to apply. Please ask me to propose the rows again, then say “add them.”",
-	          });
-	          setThreads(loadThreads());
-	          return;
-	        }
-	        if (!rowsToApply.length) {
-	          // Let short confirmations like "yes" continue to other pending flows or normal chat
-	        } else {
-	          const projectNameForApply = requestedFunctionalProjectName || pendingFunctionalProjectName;
-	          if (projectNameForApply) {
-	            const provider = await waitForActionProvider("project-functional-diagram", 1800);
-	            if (provider?.createProjectFromFunctionalDecompositionRows) {
-	              appendMessage(activeId, {
-	                role: "assistant",
-	                content: `I’ll create a new project called “${projectNameForApply}” and use the pending functional decomposition rows.`,
-	              });
-	              setThreads(loadThreads());
-	              try {
-	                const result = await provider.createProjectFromFunctionalDecompositionRows({
-	                  projectName: projectNameForApply,
-	                  rows: rowsToApply,
-	                  source: "collaborator-chat-new-project",
-	                });
-	                const skippedAdds = result?.skippedAddCount
-	                  ? ` ${result.skippedAddCount} candidate row${result.skippedAddCount === 1 ? " was" : "s were"} skipped because ${result.skippedAddCount === 1 ? "it" : "they"} duplicated an existing interface or conflicted with function/subsystem labels.`
-	                  : "";
-	                appendMessage(activeId, {
-	                  role: "assistant",
-	                  content: `Done. Created project “${result?.projectName || projectNameForApply}” and added ${result?.addedCount ?? 0} functional decomposition row${result?.addedCount === 1 ? "" : "s"}.${skippedAdds}`,
-	                });
-	                if ((result?.addedCount ?? 0) > 0) {
-	                  setPendingFunctionalRows([]);
-	                  setPendingFunctionalProjectName("");
-	                }
-	              } catch (error) {
-	                appendMessage(activeId, {
-	                  role: "assistant",
-	                  content: `I couldn’t create the project from the pending functional decomposition: ${error?.message || "unknown error"}`,
-	                });
-	              }
-	              setThreads(loadThreads());
-	              return;
-	            }
-	          }
-	        const provider = await waitForActionProvider("project-functional-diagram", 1800);
-	        if (provider?.addFunctionalDecompositionRowsFromCollaborator) {
-	          appendMessage(activeId, {
-	            role: "assistant",
-	            content: "I’ll add the pending functional decomposition rows now.",
+      if (shouldHandlePendingRowsApply(userText, options)) {
+        if (!recoverableFunctionalRows.length && isExplicitApplyPendingRowsRequest(userText)) {
+          appendMessage(activeId, {
+            role: "assistant",
+            content: "I couldn’t find proposed functional decomposition rows in the previous message to apply. Please ask me to propose the rows again, then say “add them.”",
           });
           setThreads(loadThreads());
-	          try {
-	            const result = await provider.addFunctionalDecompositionRowsFromCollaborator({
-	              rows: rowsToApply,
-	              source: "collaborator-chat-proposal",
-	            });
-            const skippedAdds = result?.skippedAddCount
-              ? ` ${result.skippedAddCount} candidate row${result.skippedAddCount === 1 ? " was" : "s were"} skipped because ${result.skippedAddCount === 1 ? "it" : "they"} duplicated an existing interface or conflicted with existing function/subsystem labels.`
-              : "";
-	            appendMessage(activeId, {
-	              role: "assistant",
-	              content: `Done. Added ${result?.addedCount ?? 0} functional decomposition row${result?.addedCount === 1 ? "" : "s"}.${skippedAdds}`,
-	            });
-	            if ((result?.addedCount ?? 0) > 0) setPendingFunctionalRows([]);
-          } catch (error) {
-            appendMessage(activeId, {
-              role: "assistant",
-              content: `I couldn’t add the pending functional decomposition rows: ${error?.message || "unknown error"}`,
-            });
+          return;
+        }
+        if (recoverableFunctionalRows.length) {
+          if (pendingFunctionalProjectName) {
+            await createProjectFromDraft(pendingFunctionalProjectName, recoverableFunctionalRows);
+            return;
           }
-	          setThreads(loadThreads());
-	          return;
-	        }
-	        }
-	      }
+          const provider = await waitForActionProvider("project-functional-diagram", 1800);
+          if (provider?.addFunctionalDecompositionRowsFromCollaborator) {
+            appendMessage(activeId, { role: "assistant", content: "I’ll add the pending functional decomposition rows now." });
+            setThreads(loadThreads());
+            try {
+              const result = await provider.addFunctionalDecompositionRowsFromCollaborator({
+                rows: recoverableFunctionalRows,
+                source: "collaborator-chat-proposal",
+              });
+              const skippedAdds = result?.skippedAddCount
+                ? ` ${result.skippedAddCount} candidate row${result.skippedAddCount === 1 ? " was" : "s were"} skipped because ${result.skippedAddCount === 1 ? "it" : "they"} duplicated an existing interface or conflicted with existing function/subsystem labels.`
+                : "";
+              appendMessage(activeId, {
+                role: "assistant",
+                content: `Done. Added ${result?.addedCount ?? 0} functional decomposition row${result?.addedCount === 1 ? "" : "s"}.${skippedAdds}`,
+              });
+              if ((result?.addedCount ?? 0) > 0) setPendingFunctionalRows([]);
+            } catch (error) {
+              appendMessage(activeId, {
+                role: "assistant",
+                content: `I couldn’t add the pending functional decomposition rows: ${error?.message || "unknown error"}`,
+              });
+            }
+            setThreads(loadThreads());
+            return;
+          }
+        }
+      }
       if (isFunctionalSubsystemAllocationReviewRequest(userText)) {
         const provider = await waitForActionProvider("project-functional-diagram", 1800);
         if (provider?.reevaluateFunctionalSubsystemAllocations) {
@@ -7623,7 +7608,7 @@ useEffect(() => {
           return;
         }
       }
-      if (!isFunctionalDecompositionDraftRequest(userText) && isWorkspaceMutationIntent(userText)) {
+      if (!functionalDraftRequest && isWorkspaceMutationIntent(userText)) {
         reportProgress("Resolving the requested edit to authoritative workspace sources.");
         const currentThread = loadThreads().find((thread) => thread.id === activeId);
         const plan = await prepareWorkspaceActionPlan(userText, activeProjectId, currentThread?.messages || [], promptSignal);
@@ -7690,16 +7675,17 @@ useEffect(() => {
           onRepair: () => { setStreamingAssistant(null); reportProgress("Resolving the model’s response format."); },
           requestRepair: (messages, signal) => callChat(messages, signal, {maxTokens: 3200, trace: performanceTrace, workflow: "collaborator.context-repair"}),
         });
-        if (["answer", "clarify"].includes(decision.kind)) {
+        const draftedRows = decision.kind === "answer" ? extractFunctionalRowsFromAssistantText(decision.text) : [];
+        const needsTableDraft = decision.kind === "answer" && functionalDraftRequest && !draftedRows.length;
+        if (!needsTableDraft && ["answer", "clarify"].includes(decision.kind)) {
           performanceTrace.mark("firstVisibleAnswer");
           performanceStatus = decision.kind === "clarify" ? "clarified" : "completed";
           appendMessage(activeId, attachFollowUpChoices({role: "assistant", content: decision.text}, decision.choices));
-          const draftedRows = extractFunctionalRowsFromAssistantText(decision.text);
           if (draftedRows.length) setPendingFunctionalRows(draftedRows);
           setThreads(loadThreads());
           return;
         }
-        draftOnly = decision.kind === "draft";
+        draftOnly = decision.kind === "draft" || needsTableDraft;
         readAreas = decision.areas;
         if (decision.reference) evidenceQuery = `${evidenceQuery}\nConversation reference: ${decision.reference}`;
       }

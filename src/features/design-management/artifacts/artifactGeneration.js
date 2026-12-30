@@ -281,7 +281,8 @@ async function generateLoadedArtifactWork(id, { meta, revision, job: initial }, 
     const checkpointSynthesis = async (sectionId, saved) => {
       job = await checkpointJob(id, job, { sectionSynthesis: { ...job.sectionSynthesis, [sectionId]: saved } });
     };
-    const importedSections = codeImport ? codeRequirementSections(meta, sections, job.sources) : null;
+    const importedSections = codeImport && sections.some(section => !job.sections[section.id])
+      ? codeRequirementSections(meta, sections, job.sources) : null;
     for (const section of sections) {
       if (signal?.aborted) throw new DOMException('Generation paused.', 'AbortError');
       if (job.sections[section.id]) continue;

@@ -2,6 +2,7 @@ import {
   fetchLLMResponse,
   getHazardAnalysisRequestTimeoutMs,
 } from "./aiAnalysisSTPA";
+import {createHazardAutomaticRecovery} from '../features/code-architecture-hazard-analysis/hazardAutomaticRecovery';
 
 function pendingFetchThatRejectsOnAbort() {
   return jest.fn((_url, options = {}) => new Promise((_resolve, reject) => {
@@ -150,5 +151,25 @@ describe('scenario STPA streaming through the hazard client', () => {
   ])('propagates failed streams %#',async (data,message) => {
     stream(data);
     await expect(fetchLLMResponse('test',{},[],'',opts)).rejects.toThrow(message);
+  });
+  it('retries a provider connection failure after the stream opens', async () => {
+    const reader = stream('data: "partial"\n\nevent: error\ndata: {"error":"Unable to connect to the AI provider. Check the internet connection and try again.","status":503,"code":"AI_PROVIDER_UNAVAILABLE"}\n\n');
+    reader.cancel.mockRejectedValueOnce(new Error('Stream already disconnected'));
+    const wait = jest.fn(async () => {});
+    const recover = createHazardAutomaticRecovery({wait, reserveRetry:jest.fn().mockReturnValueOnce(true).mockReturnValue(false)});
+    const response = await recover(async () => {
+      if (wait.mock.calls.length) stream('data: "completed"\n\ndata: {"finish_reason":"stop"}\n\ndata: [DONE]\n\n');
+      return fetchLLMResponse('test',{},[],'',opts);
+    });
+    expect(response).toBe('completed');
+    expect(wait).toHaveBeenCalledWith(2000, undefined);
+    expect(reader.releaseLock).toHaveBeenCalled();
+  });
+  it('preserves a permanent provider status even after the SSE headers have been sent', async () => {
+    stream('event: error\ndata: {"error":"Authorization rejected","status":401}\n\n');
+    const wait = jest.fn();
+    await expect(createHazardAutomaticRecovery({wait})(() => fetchLLMResponse('test',{},[],'',opts)))
+      .rejects.toMatchObject({status:401, message:'STPA provider error: Authorization rejected'});
+    expect(wait).not.toHaveBeenCalled();
   });
 });

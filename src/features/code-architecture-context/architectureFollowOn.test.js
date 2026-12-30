@@ -299,7 +299,7 @@ test('regenerating software preserves an unchanged parent and does not rebind a 
  }
  const matrix = buildTraceabilityRows({cbaRows,softwareRows:stored.get(SOFTWARE),systemRows:systems});
  expect(matrix.find(row=>row.systemRequirement==='SYS-1')).toMatchObject({
-  softwareRequirement:'SWR-1',traceCompleteness:'Broken Parent Link',
+  softwareRequirement:'SWR-1',traceCompleteness:'Broken Child Software Requirement Link',
  });
  expect(matrix.find(row=>row.systemRequirement==='SYS-2')).toMatchObject({
   softwareRequirement:'SWR-2',sourceFunction:'Logger',traceCompleteness:'Complete',

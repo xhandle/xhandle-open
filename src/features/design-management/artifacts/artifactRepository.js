@@ -228,11 +228,13 @@ export async function checkpointJob(id, job, patch, { repositoryExcerpts } = {})
 }
 export function validateArtifactObjects(meta, objects) {
   if (!Array.isArray(objects)) throw new Error('The document content is invalid. Saved draft work is retained.');
-  // HTL is a projection of saved assessment records, not an AI context. Its
-  // selected fields and full row set are bounded by actual persistent storage.
-  const size = meta.templateId === 'hazard-tracking-list' ? { content: 0, evidence: 0 } : artifactDocumentSize(objects, { measureEvidence: meta.templateId !== 'architecture' });
-  if (size.content > DOCUMENT_CONTENT_LIMIT) throw new Error(`${meta.title || 'This document'} contains ${sizeDescription(size.content)} of document content, above the saved-document limit of ${sizeDescription(DOCUMENT_CONTENT_LIMIT)}. Saved sections are retained.`);
-  if (size.evidence > DOCUMENT_EVIDENCE_LIMIT) throw new Error(`${meta.title || 'This document'} contains ${sizeDescription(size.evidence)} of distinct supporting evidence, above the evidence limit of ${sizeDescription(DOCUMENT_EVIDENCE_LIMIT)}. Saved sections are retained.`);
+  // Keep the full set of saved records in tracking lists and imported
+  // specifications. The paged store handles their document and evidence size.
+  if (meta.templateId !== 'hazard-tracking-list' && !importsCodeRequirements(meta.config)) {
+    const size = artifactDocumentSize(objects, { measureEvidence: meta.templateId !== 'architecture' });
+    if (size.content > DOCUMENT_CONTENT_LIMIT) throw new Error(`${meta.title || 'This document'} contains ${sizeDescription(size.content)} of document content, above the saved-document limit of ${sizeDescription(DOCUMENT_CONTENT_LIMIT)}. Saved sections are retained.`);
+    if (size.evidence > DOCUMENT_EVIDENCE_LIMIT) throw new Error(`${meta.title || 'This document'} contains ${sizeDescription(size.evidence)} of distinct supporting evidence, above the evidence limit of ${sizeDescription(DOCUMENT_EVIDENCE_LIMIT)}. Saved sections are retained.`);
+  }
   const ids = new Set(objects.map(o => o?.id));
   if (objects.some(o => !o || typeof o.id !== 'string' || !o.id.startsWith(`${meta.id}:`) || typeof o.title !== 'string' || !o.title.trim() || o.title.length > 300 || typeof o.text !== 'string' || o.text.length > 16000)) throw new Error('Invalid artifact object or section ownership.');
   if (ids.size !== objects.length || objects.some(o => o.parentId && !ids.has(o.parentId))) throw new Error('Invalid object hierarchy.');

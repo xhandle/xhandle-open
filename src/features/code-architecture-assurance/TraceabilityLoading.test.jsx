@@ -44,11 +44,16 @@ it('ends complete chains at system requirements and reports current trace gaps',
   expect.objectContaining({softwareRequirement:'SWR-1', systemRequirement:'SYS-1', traceCompleteness:'Complete', openIssues:''}),
   expect.objectContaining({softwareRequirement:'SWR-2', traceCompleteness:'Missing System Requirement'}),
   expect.objectContaining({softwareRequirement:'SWR-3', systemRequirement:'SYS-2', traceCompleteness:'Missing Functional Source Trace'}),
-  expect.objectContaining({softwareRequirement:'SWR-4', systemRequirement:'SYS-3', traceCompleteness:'Broken Parent Link'}),
+ expect.objectContaining({softwareRequirement:'SWR-4', systemRequirement:'SYS-3', traceCompleteness:'Broken Child Software Requirement Link'}),
  ]);
  expect(buildTraceabilityRows({
   ...inputs, subsystemRows:[{id:'SUB-1', parentSystemRequirement:'SYS-1'}], designRows:[{id:'DES-1', parentRequirement:'SUB-1'}],
  })).toEqual(rows);
+});
+it('identifies a system requirement with no child software requirement', () => {
+ const [row] = buildTraceabilityRows({ cbaRows: [], systemRows: [{ id: 'SYS-1' }] });
+ expect(row).toMatchObject({systemRequirement: 'SYS-1', traceCompleteness: 'Missing Child Software Requirement',
+  openIssues: 'System Requirement SYS-1 has no linked child software requirement.'});
 });
 it('ends loading on a failed read and offers a retry',async()=>{
  loadArtifactRowsAsync.mockRejectedValue(new Error('Read failed'));

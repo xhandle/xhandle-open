@@ -165,16 +165,59 @@ export function supportingHazardEvidence(row) {
   return [{ ...record, sourceId: constraintId, type: 'hazard', role: 'supports' }];
 }
 
+// A condition can interrupt the modal and its predicate without changing the obligation.
+const systemShallStatement = /^(\S.*?)\s+shall(?:\s+(?!,)\S|[^\S\r\n]*,\s*\p{L}[^,\r\n]*,\s+\p{L})/iu;
+
+function normalizeSystemDrafts(drafts) {
+  if (!Array.isArray(drafts)) return drafts;
+  return drafts.map(draft => {
+    if (!draft || typeof draft !== 'object') return draft;
+    let { actor, text } = draft;
+    if (!meaningful(text)) text = [draft.requirementText, draft.statement].find(meaningful);
+    if (meaningful(actor) && meaningful(text) && /^shall(?:\s+\S|,)/i.test(text.trim())) {
+      text = `${actor.trim()} ${text.trim()}`;
+    } else if (meaningful(text) && !meaningful(actor)) {
+      const clause = text.trim().replace(/^(?:when|if|while|unless|upon|after|before|during|for)\b[^,\r\n]+,\s*/i, '');
+      const subject = systemShallStatement.exec(clause)?.[1];
+      if (subject && !/[,;:!?]/.test(subject) && !/^(?:when|if|while|unless|upon|after|before|during|for)\b/i.test(subject)) actor = subject;
+    }
+    return actor === draft.actor && text === draft.text ? draft : { ...draft, actor, text };
+  });
+}
+
+function repairSystemDraft(payload, issue) {
+  return {
+    task: 'repair_system_requirement_from_source_v1',
+    artifact: payload.artifact,
+    separateSources: payload.separateSources,
+    correction: { issue },
+    sources: payload.sources,
+    instructions: [
+      'This is one saved software requirement. Write the corresponding system obligation using only this source and its cited safety constraints.',
+      'Return an obligation for every distinct behavior stated by this source. Use the exact supplied ID in sourceIds.',
+      'Start each text with the responsible actor followed by shall. Include the actor in its own field. Keep source conditions, limits, allocations, and the observable verification intent.',
+      'Use the saved shall statement when abstraction would lose an obligation. Preserve any proposed or conditional applicability. Add no behavior, limits, or verification results.',
+      'Return only the requested JSON. Use empty strings or arrays for optional evidence fields when the source has none.',
+    ],
+    schema: payload.schema,
+  };
+}
+
 function draftResponseIssue(payload, drafts, { requireCoverage = true } = {}) {
   if (!Array.isArray(drafts) || !drafts.length) return 'The response contained no obligation drafts.';
   const system = payload.artifact === 'system requirements';
+  const shallStatement = system ? systemShallStatement : /^\S.*\s+shall\s+\S/i;
   const sources = new Map(payload.sources.map(source => [source.id, source.sourceType]));
   const covered = new Set();
+  const invalidStatement = 'A draft was missing its actor or obligation statement.';
   for (const draft of drafts) {
-    if (!draft || draft.derivationStatus !== undefined || !meaningful(draft.actor) || !meaningful(draft.text) ||
-        (payload.artifact !== 'design' && !/^\S.*\s+shall\s+\S/i.test(draft.text.trim()))) {
-      return 'A draft was missing its actor or obligation statement.';
+    if (!draft || draft.derivationStatus !== undefined) {
+      return system ? 'The response included an invalid system obligation record.' : invalidStatement;
     }
+    if (!meaningful(draft.text) || (payload.artifact !== 'design' && !shallStatement.test(draft.text.trim()))) {
+      return system ? 'A system obligation draft did not contain a valid shall statement.' : invalidStatement;
+    }
+    if (!meaningful(draft.actor)) return system ? 'A system obligation draft did not identify a responsible actor.' : invalidStatement;
     if (!texts(draft.verificationObjectives) || !draft.verificationObjectives.length) {
       return 'A draft was missing an observable verification objective.';
     }
@@ -286,6 +329,8 @@ export async function draftEvidenceObligations({
     keepTogether: entry => entry.input.architectureId || entry.input.id,
     systemPrompt: 'You are a systems engineer writing source-grounded engineering obligations.',
     errorLabel: 'Drafting evidence-based obligations', consolidation: true, timeoutMs: 120000,
+    normalizeResponse: system ? normalizeSystemDrafts : undefined,
+    singleSourceRepair: system ? repairSystemDraft : undefined,
     responseIssue: draftResponseIssue, recoverMissingSources: system, onProgress,
   });
   const drafted = await generate(plan.entries);

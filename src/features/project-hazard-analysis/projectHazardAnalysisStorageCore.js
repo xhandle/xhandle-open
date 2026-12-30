@@ -132,6 +132,9 @@ export const HAZARD_WRITE_OUTCOME = Object.freeze({
   WRITE_ERROR: "write-error",
 });
 
+const lastClearRevisionOf = record => record?.lastClearRevision ??
+  (record?.lastWriteReason === 'explicit-user-clear' ? Number(record.revision) : 0);
+
 const isQuotaError = (error) => (
   error?.name === "QuotaExceededError"
   || /quota/i.test(String(error?.message || ""))
@@ -274,9 +277,11 @@ export async function restoreHazardAnalysisRevision(projectId, revision) {
           await revisions.put({ ...head, key: `${id}::method:${normalizeProjectHazardMethod(head.method)}`, recordType: 'method-snapshot', pinned: true });
         }
         const nextRevision = Number(head?.revision || 0) + 1;
+        const lastClearRevision = lastClearRevisionOf(head);
         const record = {
           projectId: id,
           method: normalizeProjectHazardMethod(stored.method),
+          ...(lastClearRevision ? { lastClearRevision } : {}),
           analysisResult: stored.analysisResult ?? null,
           draftHazardRowsByIndex: stored.draftHazardRowsByIndex || {},
           riskRegister: Array.isArray(stored.riskRegister) ? stored.riskRegister : [],
@@ -441,8 +446,10 @@ export async function saveHazardAnalysis(projectId, data = {}, {
         }
 
         const actualRevision = Number(existing?.revision || 0);
+        const lastClearRevision = lastClearRevisionOf(existing);
+        // Local edits may share a revision, but none can revive a cleared analysis.
         if (expectedRevision !== null && actualRevision !== Number(expectedRevision)
-          && !wasWrittenLocally(id, actualRevision)) {
+          && (Number(expectedRevision) < lastClearRevision || !wasWrittenLocally(id, actualRevision))) {
           const result = {
             outcome: HAZARD_WRITE_OUTCOME.STALE, projectId: id, reason,
             expectedRevision: Number(expectedRevision),
@@ -494,6 +501,7 @@ export async function saveHazardAnalysis(projectId, data = {}, {
         const record = {
           projectId: id,
           method: normalizeProjectHazardMethod(data.method || existing?.method),
+          ...(lastClearRevision ? { lastClearRevision } : {}),
           ...(existing?.generationEpochs ? {generationEpochs:existing.generationEpochs} : {}),
           ...(existing && 'riskAssessmentReportMarkdown' in existing ? {riskAssessmentReportMarkdown:existing.riskAssessmentReportMarkdown,agentReportResult:existing.agentReportResult||null} : {}),
           analysisResult: nextAnalysisResult,
@@ -568,7 +576,8 @@ export async function switchProjectHazardMethod(projectId, fromMethod, toMethod,
         await revisions.put({ ...outgoing, key: `${id}::method:${from}`, recordType: 'method-snapshot', pinned: true });
         const target = from === to ? outgoing : await revisions.get(`${id}::method:${to}`);
         const content = { analysisResult: target?.analysisResult || null, draftHazardRowsByIndex: target?.draftHazardRowsByIndex || {}, riskRegister: target?.riskRegister || [] };
-        const record = { ...content, riskAssessmentReportMarkdown:target?.riskAssessmentReportMarkdown||'',agentReportResult:target?.agentReportResult||null, ...(head?.generationEpochs ? {generationEpochs:head.generationEpochs} : {}), projectId: id, method: to, revision: Number(head?.revision || 0) + 1, contentSignature: byteSignature(content), updatedAt: new Date().toISOString(), lastWriteReason: 'method-switch' };
+        const lastClearRevision = lastClearRevisionOf(head);
+        const record = { ...content, riskAssessmentReportMarkdown:target?.riskAssessmentReportMarkdown||'',agentReportResult:target?.agentReportResult||null, ...(head?.generationEpochs ? {generationEpochs:head.generationEpochs} : {}), ...(lastClearRevision ? {lastClearRevision} : {}), projectId: id, method: to, revision: Number(head?.revision || 0) + 1, contentSignature: byteSignature(content), updatedAt: new Date().toISOString(), lastWriteReason: 'method-switch' };
         if (hasAnalysisSummary(content.analysisResult)) await revisions.put({ ...record, key: revisionKey(id, record.revision) });
         await heads.put(record);
         rememberLocalRevision(id, record.revision);
@@ -688,7 +697,8 @@ export async function clearProjectHazardMethodResults(projectId, { clearStpa = f
       const epochs={...head?.generationEpochs,[method]:Number(head?.generationEpochs?.[method]||0)+1};
       if(clearStpa)epochs['STPA-Textbook']=Number(epochs['STPA-Textbook']||0)+1;
       const content={analysisResult:null,draftHazardRowsByIndex:{},riskRegister:[]};
-      const record={...head,...content,riskAssessmentReportMarkdown:'',agentReportResult:null,projectId:id,method,revision:actual+1,generationEpochs:epochs,contentSignature:byteSignature(content),updatedAt:new Date().toISOString(),lastWriteReason:'explicit-user-clear'};
+      const clearedRevision=actual+1;
+      const record={...head,...content,riskAssessmentReportMarkdown:'',agentReportResult:null,projectId:id,method,revision:clearedRevision,lastClearRevision:clearedRevision,generationEpochs:epochs,contentSignature:byteSignature(content),updatedAt:new Date().toISOString(),lastWriteReason:'explicit-user-clear'};
       await revisions.delete(`${id}::method:${method}`);
       if(clearStpa)await revisions.delete(`${id}::method:STPA-Textbook`);
       await heads.put(record);rememberLocalRevision(id,record.revision);

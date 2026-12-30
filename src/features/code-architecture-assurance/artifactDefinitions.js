@@ -7,6 +7,8 @@ export const ARTIFACT_KINDS = {
   DESIGN: "design-elements",
 };
 
+export const CHILD_SOFTWARE_REQUIREMENT_IDS_LABEL = "Child Software Requirement IDs";
+
 export const REVIEW_STATUS_LABELS_ORDER = [
   "Pending Review",
   "Approved",
@@ -103,7 +105,7 @@ export const ARTIFACT_DEFINITIONS = {
       { key: "id", label: "System Requirement ID", width: 190 },
       { key: "requirementText", label: "Requirement Text", width: 540, longText: true },
       { key: "derivedFrom", label: "Derived From", width: 220 },
-      { key: "parentSwRequirement", label: "Parent SW Requirement", width: 240, linkType: "software-requirement" },
+      { key: "parentSwRequirement", label: CHILD_SOFTWARE_REQUIREMENT_IDS_LABEL, width: 240, linkType: "software-requirement" },
       { key: "architectureSource", label: "Architecture Source", width: 240, readOnly: true, linkType: "architecture-source" },
       { key: "rationale", label: "Rationale", width: 360, longText: true },
       { key: "verificationMethod", label: "Verification Method", width: 220 },

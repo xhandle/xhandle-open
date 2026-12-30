@@ -2543,7 +2543,12 @@ app.post(["/api/chat", "/api/chatgpt", "/chat"], architectureChatLimiter, async 
       return;
     }
     if (!res.destroyed && !res.writableEnded) {
-      res.write(`event: error\ndata: ${JSON.stringify({ error: extracted.message || "LLM request failed" })}\n\n`);
+      const streamError = {
+        error: extracted.message || "LLM request failed",
+        status: extracted.status || 500,
+        ...(extracted.code ? { code: extracted.code } : {}),
+      };
+      res.write(`event: error\ndata: ${JSON.stringify(streamError)}\n\n`);
       res.write("event: done\ndata: [DONE]\n\n");
       res.end();
     }

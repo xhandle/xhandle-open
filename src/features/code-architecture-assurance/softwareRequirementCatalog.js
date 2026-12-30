@@ -146,10 +146,11 @@ export function softwareCatalogResponseIssue(payload, drafts) {
   const functions = new Map(payload.functions.map(fn => [fn.id, fn]));
   const exchanges = new Map(payload.sources.map(exchange => [exchange.id, exchange]));
   const targets = new Set(payload.targets);
-  for (const draft of drafts) {
+  for (const [index, draft] of drafts.entries()) {
     const owner = functions.get(draft?.owner);
-    if (!owner?.owner || typeof draft.text !== 'string' || (draft.text.match(/\bshall\b/gi) || []).length !== 1) {
-      return 'A requirement lacked one shall statement or an eligible owner.';
+    if (!owner?.owner) return `Requirement ${index + 1} did not use an eligible software owner.`;
+    if (typeof draft.text !== 'string' || (draft.text.match(/\bshall\b/gi) || []).length !== 1) {
+      return `Requirement ${index + 1} must contain exactly one shall statement.`;
     }
     if (!['Functional', 'Interface', 'Proposed constraint'].includes(draft.type) ||
         !Array.isArray(draft.sourceIds) || new Set(draft.sourceIds).size !== draft.sourceIds.length ||

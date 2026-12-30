@@ -375,7 +375,7 @@ export function OutlinePanel({
     );
   }
 
-export function TablePanel({ rows, numbering, moduleName, attrColumns = [],
+export function TablePanel({ rows, numbering, moduleName, attrColumns = [], attributeLabels,
   onEdit, onDelete, onCreate, canCreate,
   onInlineUpdate, onShowHistory,
   onSelect, selectedId, selectedIds, onClearSelection, filterScope, disabled = false, hideRequirementTitles = false }) {
@@ -386,7 +386,7 @@ export function TablePanel({ rows, numbering, moduleName, attrColumns = [],
       { key: "id",       label: "ID" },
       { key: "title",    label: "Title" },
     ];
-    const attrs = (attrColumns || []).map((k) => ({ key: `attr:${k}`, label: k }));
+    const attrs = (attrColumns || []).map((k) => ({ key: `attr:${k}`, label: attributeLabels && Object.hasOwn(attributeLabels, k) ? attributeLabels[k] : k }));
     const fixedAfter = [
       { key: "status",   label: "Status" },
       { key: "version",  label: "Version" },
@@ -394,7 +394,7 @@ export function TablePanel({ rows, numbering, moduleName, attrColumns = [],
       { key: "links",    label: "Links" },
     ];
     return [...fixedBefore, ...attrs, ...fixedAfter];
-  }, [attrColumns]);
+  }, [attrColumns, attributeLabels]);
 
   const scope = filterScope || moduleName || 'default';
   const [filterState, setFilterState] = React.useState(() => ({ scope, values: {} }));

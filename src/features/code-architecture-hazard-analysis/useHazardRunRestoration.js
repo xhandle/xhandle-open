@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { HAZARD_SOURCE_INCOMPLETE } from './hazardSourceIntegrity';
 
+export function hazardReadModeForWorkspace(workspaceTab, safetyTab) {
+  if (workspaceTab === 'architecture') return 'paged';
+  if (workspaceTab === 'safety') return safetyTab === 'hazard-analysis' ? 'paged' : 'complete';
+  return 'idle';
+}
+
 // Storage restoration has its own lifecycle; it never starts generation.
 export default function useHazardRunRestoration(options) {
   const { projectId, connectionId, repoId, enabled = true } = options;

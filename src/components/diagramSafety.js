@@ -60,48 +60,85 @@ export function diagramTargets(rows,sourceId,groupId){
   });
 }
 
-export function safetyCollector(targets){
-  const traces=new Map(),refs=new Map(),names=new Map(),elements=new Map(),matched=new Map();
-  const add=(map,key,id)=>{
-    if(!key)return;
-    if(!map.has(key))map.set(key,new Set());
-    map.get(key).add(id);
-  };
-  for(const target of targets)for(const end of target.ends){
-    // Resolve citations against the original function, then return its
-    // containing CSCI when the caller is displaying the interface overview.
-    const result=end.groupId || end.id;
-    for(const trace of target.traces)add(traces,trace,result);
-    add(refs,target.ref,result);
-    add(elements,'cba-row-'+target.ref,result);
-    add(elements,end.id,result);
-    add(names,end.label,result);
+function eachTargetLink(targets, accept) {
+  for (const target of targets) for (const end of target.ends) {
+    const id = end.groupId || end.id;
+    for (const trace of target.traces) accept('trace', trace, id);
+    accept('row', target.ref, id);
+    accept('element', 'cba-row-' + target.ref, id);
+    accept('element', end.id, id);
+    accept('name', end.label, id);
   }
+}
 
-  function consume(headers){
-    const fields=headers.map(normalized);
-    const getter=name=>fields.indexOf(name);
-    const trace=getter('trace id'),sources=getter('source trace ids'),scenario=getter('uca / sd id');
-    const ref=getter('architecture row ref'),element=getter('architecture element id'),symbols=getter('source symbols');
-    const endpoints=fields.map((h,i)=>functionColumn(h)?i:-1).filter(i=>i>=0);
-    return cells=>{
-      if(!Array.isArray(cells))return;
-      const level=diagramClassification(fields,cells);
-      if(!priority.includes(level))return;
-      const mark=(map,key)=>map.get(key)?.forEach(id=>record(matched,id,level));
-      const direct=String(cells[trace]||'').trim(),cited=String(cells[sources]||'').trim();
-      if(direct)mark(traces,direct);
-      if(cited)for(const id of cited.split(/;\s*/))mark(traces,id.trim());
-      // Never fall back to a shared name when a source-specific citation exists.
-      if(direct || cited || cells[scenario])return;
-      if(cells[ref] || cells[element]){
-        for(const key of String(cells[ref]||'').split(/[,;|\n]/))mark(refs,key.trim());
-        for(const key of String(cells[element]||'').split(/[,;|\n]/))mark(elements,key.trim());
-        return;
-      }
-      for(const column of endpoints)mark(names,normalized(cells[column]));
-      for(const name of String(cells[symbols]||'').split(/[,;|\n]/))mark(names,normalized(name));
-    };
+const safetyLinkKey = (type, value) => `${type}:${value}`;
+
+export function createSafetyLinkReader(headers) {
+  const fields = headers.map(normalized);
+  const trace = fields.indexOf('trace id');
+  const sources = fields.indexOf('source trace ids');
+  const scenario = fields.indexOf('uca / sd id');
+  const ref = fields.indexOf('architecture row ref');
+  const element = fields.indexOf('architecture element id');
+  const symbols = fields.indexOf('source symbols');
+  const endpoints = fields.flatMap((field, index) => functionColumn(field) ? [index] : []);
+  return (cells, accept) => {
+    if (!Array.isArray(cells)) return;
+    const level = diagramClassification(fields, cells);
+    if (!priority.includes(level)) return;
+    const direct = String(cells[trace] || '').trim();
+    const cited = String(cells[sources] || '').trim();
+    const add = (type, value) => { if (value) accept(safetyLinkKey(type, value), level); };
+    add('trace', direct);
+    if (cited) for (const id of cited.split(/;\s*/)) add('trace', id.trim());
+    // A source-specific citation takes precedence over shared function names.
+    if (direct || cited || cells[scenario]) return;
+    if (cells[ref] || cells[element]) {
+      for (const value of String(cells[ref] || '').split(/[,;|\n]/)) add('row', value.trim());
+      for (const value of String(cells[element] || '').split(/[,;|\n]/)) add('element', value.trim());
+      return;
+    }
+    for (const column of endpoints) add('name', normalized(cells[column]));
+    for (const name of String(cells[symbols] || '').split(/[,;|\n]/)) add('name', normalized(name));
+  };
+}
+
+export function createDiagramSafetyIndex(headers) {
+  const links = new Map();
+  const read = createSafetyLinkReader(headers);
+  let bytes = 0, full = false;
+  const accept = (key, level) => {
+    if (full) return;
+    if (!links.has(key)) bytes += 128 + key.length * 2;
+    if (bytes > 4 * 1024 * 1024) {
+      full = true;
+      links.clear();
+    } else record(links, key, level);
+  };
+  return {add: cells => { if (!full) read(cells, accept); }, finish: () => full ? null : links};
+}
+
+export function levelsForDiagramTargets(index, targets) {
+  const matched = new Map();
+  eachTargetLink(targets, (type, value, id) => {
+    const level = index.get(safetyLinkKey(type, value));
+    if (level) record(matched, id, level);
+  });
+  return matched;
+}
+
+export function safetyCollector(targets) {
+  const links = new Map(), matched = new Map();
+  eachTargetLink(targets, (type, value, id) => {
+    if (!value) return;
+    const key = safetyLinkKey(type, value);
+    if (!links.has(key)) links.set(key, new Set());
+    links.get(key).add(id);
+  });
+  function consume(headers) {
+    const read = createSafetyLinkReader(headers);
+    const mark = (key, level) => links.get(key)?.forEach(id => record(matched, id, level));
+    return cells => read(cells, mark);
   }
   return {consume,matched};
 }

@@ -1,30 +1,9 @@
 import { FUNCTIONAL_REQUEST_TIMEOUT_MS, FUNCTIONAL_OUTPUT_TOKENS, FUNCTIONAL_MAX_OUTPUT_TOKENS } from './functionalAnalysisPolicy';
+import { splitMarkdownTableRow as cells } from '../../lib/tableMarkdown';
 // Model responses are data. Parse the table without mistaking pipes in code or
 // escaped Markdown for column separators, and never silently discard bad rows.
 export function incompleteResponse(message, code = 'FUNCTIONAL_RESPONSE_FORMAT') {
   return Object.assign(new Error(message), { code });
-}
-function cells(line) {
-  const output = [];
-  let cell = '', ticks = 0;
-  for (let i = 0; i < line.length; i++) {
-    const char = line[i];
-    if (char === '\\' && line[i + 1] === '|') { cell += '|'; i++; continue; }
-    if (char === '`') {
-      let end = i;
-      while (line[end] === '`') end++;
-      const count = end - i;
-      if (!ticks) ticks = count;
-      else if (ticks === count) ticks = 0;
-      cell += line.slice(i, end); i = end - 1; continue;
-    }
-    if (char === '|' && !ticks) { output.push(cell.trim()); cell = ''; }
-    else cell += char;
-  }
-  output.push(cell.trim());
-  if (line.trimStart().startsWith('|')) output.shift();
-  if (line.trimEnd().endsWith('|') && !ticks && output[output.length - 1] === '') output.pop();
-  return output;
 }
 const headers = ['Function (From)', 'Function (From) Related File(s)', 'Function (From) Details', 'Control Action', 'Control Action Details', 'Function (To)', 'Function (To) Related File(s)', 'Function (To) Details'];
 const normalize = value => value.replace(/[*`]/g, '').trim().toLowerCase();

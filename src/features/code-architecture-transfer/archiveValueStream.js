@@ -75,7 +75,7 @@ export function streamValue(value) {
   };
 }
 
-export function createValueAssembler({ omitField, onOmit, mapArrayItem } = {}) {
+export function createValueAssembler({ omitField, onOmit, mapArrayItem, omitRootArrayItem } = {}) {
   let skippedDepth = 0;
   const stack = []; let result, completed = false;
   const bad = () => { throw new Error('Invalid streamed project record.'); };
@@ -106,6 +106,11 @@ export function createValueAssembler({ omitField, onOmit, mapArrayItem } = {}) {
       if (omitField && top?.type === 'object' && top.hasKey && type !== 'end' && omitField(top.path || [], top.key, token)) {
         onOmit?.([...(top.path || []), top.key]);
         top.key = undefined; top.hasKey = false;
+        if (container) skippedDepth = 1;
+        return;
+      }
+      if (omitRootArrayItem && stack.length === 1 && top.type === 'array' && type !== 'end' && omitRootArrayItem(top.value.length)) {
+        push(undefined);
         if (container) skippedDepth = 1;
         return;
       }

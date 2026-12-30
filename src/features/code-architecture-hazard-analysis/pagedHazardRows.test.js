@@ -6,6 +6,7 @@ import {sha256} from 'hash.js';
 import {saveCodeArchitectureHazardRun,getLatestCodeArchitectureHazardRun,getCodeArchitectureHazardRunById,openCodeArchitectureHazardDB,resolveCodeArchitectureHazardRun,deletePagedHazardRow} from './codeArchitectureHazardStore';
 import {filterPreparedHazardLayout} from './hazardFilterOptions';
 import {queryHazardRows} from './pagedHazardRows';
+import {diagramHazardIndices} from './diagramHazardIndex';
 import {PAGED_HAZARD} from './hazardRowIndex';
 import {prepareHazardTableIndex} from './prepareHazardTableIndex';
 import {buildCodeArchitectureHazardGroups} from './codeArchitectureHazardGrouping';
@@ -198,6 +199,8 @@ test('diagram query keeps every cited scenario and the original table indices ac
  const target={type:'node',traceIds:[trace],hazardSourceId:'repo-a',label:'Send'};
  const {indices}=await queryHazardRows(descriptor,{operation:'query',target});
  expect(Array.from(indices)).toEqual([1,2]);
+ expect(await queryHazardRows(descriptor,{operation:'query',target,analysisGroup:'hazards'})).toEqual({indices:[2],total:1});
+ expect(await queryHazardRows(descriptor,{operation:'query',target,analysisGroup:'mission-reliability'})).toEqual({indices:[1],total:1});
  const page=await queryHazardRows(descriptor,{indices});
  expect(page.rows.map(row=>row[5])).toEqual(['Mission/Reliability','Safety — Direct']);
  expect(Array.from(page.rowIndices)).toEqual([1,2]);
@@ -246,7 +249,16 @@ test('diagram trace scan returns just the matching endpoints across saved pages'
  sheet.slice(1).forEach((row,i)=>row.push(i===999?'linked':'other',i===999?'Safety — Direct':'Mission/Reliability'));
  await saveCodeArchitectureHazardRun(run);
  const targets=['linked','other'].map(id=>({traces:[id],ref:id,ends:[{id,label:id}]}));
- expect(await queryHazardRows(await read(),{operation:'diagramSafety',targets})).toEqual([['other','Mission/Reliability'],['linked','Safety Critical']]);
+ const descriptor=await read();
+ const levels=[['other','Mission/Reliability'],['linked','Safety Critical']];
+ expect(await queryHazardRows(descriptor,{operation:'diagramSafety',targets})).toEqual(levels);
+ const result=await queryHazardRows(descriptor,{operation:'diagramSafety',targets,includeAssociations:true});
+ expect(result.levels).toEqual(levels);
+ expect(diagramHazardIndices(result.index,{type:'node',traceIds:['linked']})).toEqual({hazards:[999],'mission-reliability':[]});
+ const mission=diagramHazardIndices(result.index,{type:'node',traceIds:['other']})['mission-reliability'];
+ expect(mission).toHaveLength(999);
+ expect(result.index.previews.size).toBe(21);
+ expect(result.index.previews.get(999)[0]).toBe('HA-999');
 });
 
 test('hazard grouping keeps original finding ordinals across pages and excludes source evidence',async()=>{

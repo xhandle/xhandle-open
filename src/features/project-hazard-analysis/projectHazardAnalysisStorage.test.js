@@ -94,6 +94,20 @@ describe('independent method analyses', () => {
 });
 
 describe("persisting the analysis", () => {
+  it("rejects a pre-clear autosave even after new local draft edits are stored", async () => {
+    const previous = await saveHazardAnalysis('project-1', { method: 'HARA', analysisResult: analysis('previous result') });
+    const cleared = await clearProjectHazardMethodResults('project-1', { expectedRevision: previous.revision, expectedMethod: 'HARA' });
+    const draft = { fresh: { row: ['New draft'] } };
+    const edited = await saveHazardAnalysis('project-1', { method: 'HARA', draftHazardRowsByIndex: draft }, { expectedRevision: cleared.revision });
+
+    const stale = await saveHazardAnalysis('project-1', { method: 'HARA', analysisResult: analysis('previous result') },
+      { expectedRevision: previous.revision, reason: 'workspace-autosave' });
+
+    expect(edited.outcome).toBe(HAZARD_WRITE_OUTCOME.OK);
+    expect(stale.outcome).toBe(HAZARD_WRITE_OUTCOME.STALE);
+    expect(headOf()).toMatchObject({ analysisResult: null, draftHazardRowsByIndex: draft, revision: edited.revision });
+  });
+
   it("stores the analysis, draft rows, and risks together", async () => {
     const result = await saveHazardAnalysis("project-1", {
       analysisResult: analysis("hazard"),

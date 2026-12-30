@@ -1,11 +1,26 @@
-import { ARTIFACT_KINDS } from '../../code-architecture-assurance/artifactDefinitions';
+import { ARTIFACT_KINDS, CHILD_SOFTWARE_REQUIREMENT_IDS_LABEL } from '../../code-architecture-assurance/artifactDefinitions';
 import { parentIdsFromRow, readSavedArtifactRows, storageKeyFor } from '../../code-architecture-assurance/artifactUtils';
 import { csciMappingLabel, requirementCsciKeys } from '../../code-architecture-assurance/requirementCsciMapping';
 import { architectureScopeKey } from '../../../components/architectureSceneScope';
+import { importsCodeRequirements } from './requirementDerivation';
 
 const kindFor = config => config.templateId === 'system-spec' ? ARTIFACT_KINDS.SYSTEM : ARTIFACT_KINDS.SOFTWARE;
 const sourceType = 'code-architecture-requirement';
 const scopeSourceType = 'code-architecture-specification-scope';
+// Preserve the attribute key in saved revisions and evidence hashes.
+const storedChildSoftwareIds = 'Parent Software Requirements';
+const childSoftwareAttributeLabels = { [storedChildSoftwareIds]: CHILD_SOFTWARE_REQUIREMENT_IDS_LABEL };
+
+export function importedSystemRequirementAttributeLabels(meta) {
+  if (meta.templateId === 'system-spec' && importsCodeRequirements(meta.config)) return childSoftwareAttributeLabels;
+}
+
+export function codeRequirementEvidenceAttributeLabel(source, key) {
+  if (key === storedChildSoftwareIds && (source.sourceType === sourceType || source.templateId === 'system-spec')) {
+    return CHILD_SOFTWARE_REQUIREMENT_IDS_LABEL;
+  }
+  return key;
+}
 
 function specificationScope(config) {
   const keys = config.csciScope?.csciKeys || config.codeScopeKeys || [];
@@ -64,8 +79,8 @@ export async function captureCodeRequirementEntries(config, storage, { signal } 
       if (typeof row[field] === 'string' && row[field]) attributes[label] = row[field];
     }
     if (kind === ARTIFACT_KINDS.SYSTEM) {
-      const parents = parentIdsFromRow(row, 'parentSwRequirement', 'software-requirement');
-      if (parents.length) attributes['Parent Software Requirements'] = parents.join(', ');
+      const childIds = parentIdsFromRow(row, 'parentSwRequirement', 'software-requirement');
+      if (childIds.length) attributes[storedChildSoftwareIds] = childIds.join(', ');
     }
     if (csciKeys.length) attributes['CSCI Mapping'] = csciKeys.map(csciMappingLabel).join('; ');
     const refs = Array.isArray(row.sourceArchitectureRefs) ? row.sourceArchitectureRefs : [];

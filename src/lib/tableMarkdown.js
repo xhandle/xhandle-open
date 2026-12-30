@@ -12,6 +12,37 @@ export function tableToMarkdown(columns, rows) {
   ].join('\n');
 }
 
+export function splitMarkdownTableRow(line) {
+  const cells = [];
+  let cell = '', ticks = 0;
+  for (let i = 0; i < line.length; i++) {
+    const char = line[i];
+    if (char === '\\' && line[i + 1] === '|') {
+      cell += '|';
+      i++;
+      continue;
+    }
+    if (char === '`') {
+      let end = i;
+      while (line[end] === '`') end++;
+      const count = end - i;
+      if (!ticks) ticks = count;
+      else if (ticks === count) ticks = 0;
+      cell += line.slice(i, end);
+      i = end - 1;
+      continue;
+    }
+    if (char === '|' && !ticks) {
+      cells.push(cell.trim());
+      cell = '';
+    } else cell += char;
+  }
+  cells.push(cell.trim());
+  if (line.trimStart().startsWith('|')) cells.shift();
+  if (line.trimEnd().endsWith('|') && !ticks && cells.at(-1) === '') cells.pop();
+  return cells;
+}
+
 // Bound preview rendering for large pasted analyses; the prompt retains every row.
 export function markdownTablePreview(text, limit = 10) {
   const lines = String(text || '').split(/\r?\n/);

@@ -36,7 +36,7 @@ import { createCompressedDiskArchiveSink } from './features/code-architecture-tr
 import { exportProjectArchive, importProjectArchive } from './features/code-architecture-transfer/projectArchive';
 import { readProjectWithRecovery } from './features/code-architecture-assurance/projectReadRecovery';
 import { architectureDashboardColumns, groupArchitectureDashboard } from './features/code-architecture-assurance/architectureDashboardGroups';
-import useHazardRunRestoration from './features/code-architecture-hazard-analysis/useHazardRunRestoration';
+import useHazardRunRestoration, { hazardReadModeForWorkspace } from './features/code-architecture-hazard-analysis/useHazardRunRestoration';
 import {codeHazardActivityDetail} from './features/code-architecture-hazard-analysis/stpaReviewProgress';
 import useAutomaticStpaReview, {pauseAutomaticStpaReview, resumeAutomaticStpaReview} from './features/code-architecture-hazard-analysis/useAutomaticStpaReview';
 import { createHazardReviewRowIndex } from './features/code-architecture-hazard-analysis/hazardReviewRowIndex';
@@ -4147,6 +4147,7 @@ const [codeArchitectureRunFailure, setCodeArchitectureRunFailure] = useState(nul
 const [codeArchitectureFunctionalTableOpenKey, setCodeArchitectureFunctionalTableOpenKey] = useState(null);
 const [highlightedCodeArchitectureFunctionalRowIndex, setHighlightedCodeArchitectureFunctionalRowIndex] = useState(null);
 const [codeArchitectureHazardSummaryOpenKey, setCodeArchitectureHazardSummaryOpenKey] = useState(null);
+const hazardRowFocusRun = useRef(null);
 const [highlightedCodeArchitectureHazardRowIndex, setHighlightedCodeArchitectureHazardRowIndex] = useState(null);
 const [pendingCodeArchitectureDiagramTarget, setPendingCodeArchitectureDiagramTarget] = useState(null);
 const codeArchitectureNavigationRef = useRef({});
@@ -7963,6 +7964,7 @@ function handleCreateProjectFromSelection({ name, selectedNodes, filteredRows })
   const [hazardRestoringRevision, setHazardRestoringRevision] = useState(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [isReviewingHara, setIsReviewingHara] = useState(false);
+  const [haraReviewNotice, setHaraReviewNotice] = useState(null);
   const [isRegeneratingRiskProfile, setIsRegeneratingRiskProfile] = useState(false);
   const [showDiagram, setShowDiagram] = useState(false);
   const [selectedLabel, setSelectedLabel] = useState(null);
@@ -8311,12 +8313,14 @@ useEffect(() => {
   hazardContextScope.current = `${activeCodeArchitectureProjectId}:${hazardConnectionId || ""}`;
   const diagramAssuranceArtifacts = useDiagramAssuranceArtifacts(activeCodeArchitectureProjectId, activeCodeArchitectureRepo?.id);
   const hazardLoadRepoId = hazardAnalysisRepoMeta.repoId || hazardAnalysisRepoMeta.repoName || "";
-  const hazardPagedView = codeArchitectureWorkspaceTab === 'architecture' || (codeArchitectureWorkspaceTab === 'safety' && hazardRemediationTab === 'hazard-analysis');
+  const hazardReadMode = hazardReadModeForWorkspace(codeArchitectureWorkspaceTab, hazardRemediationTab);
+  const hazardPagedView = hazardReadMode === 'paged';
   const hazardRestoration = useHazardRunRestoration({
-    readMode: hazardPagedView ? 'paged' : 'complete',
-    // Architecture-only navigation must not hydrate large saved hazard runs.
-    // Safety, requirements, design and traceability views may consume those results.
-    enabled: section === 'code-architecture' && (codeArchitectureWorkspaceTab !== 'architecture' || diagramHazardRequestedScope === activeCodeArchitectureRowsKey),
+    readMode: hazardReadMode,
+    // Software derivation resolves its own summary source. Only hazard views
+    // restore results here, and the diagram reads them on demand.
+    enabled: section === 'code-architecture' && hazardReadMode !== 'idle' &&
+      (codeArchitectureWorkspaceTab === 'safety' || diagramHazardRequestedScope === activeCodeArchitectureRowsKey),
     projectId: activeCodeArchitectureProjectId,
     connectionId: hazardConnectionId,
     repoId: hazardLoadRepoId,
@@ -8446,6 +8450,7 @@ useEffect(() => {
     setLoadedProjectId(null);
     setLoadingProjectId(activeProjectId || null);
     setHazardReviewRunId(null);
+    analysisRevisionRef.current = null;
     if (!activeProjectId) {
       setResponseRows([]);
       setCommittedFunctionalDiagramRows([]);
@@ -8791,20 +8796,23 @@ useEffect(() => {
 // IndexedDB rather than duplicating them in the browser's small project cache.
 useEffect(() => {
   if (!activeProjectId || loadingProjectId || !projectLoaded || loadedProjectId !== activeProjectId) return;
-  if (hazardAnalysisArtifactHydrationRef.current === activeProjectId || hazardMethodSwitchingRef.current) return;
+  if (hazardAnalysisArtifactHydrationRef.current === activeProjectId || hazardMethodSwitchingRef.current || isResettingHazardAnalysis) return;
   const projectIdAtSave = activeProjectId;
+  const expectedRevision = analysisRevisionRef.current ?? 0;
   const timer = setTimeout(() => {
-    saveProjectHazardAnalysisRecord(projectIdAtSave, {
+    saveHazardAnalysis(projectIdAtSave, {
       method: riskMethod,
       analysisResult,
       draftHazardRowsByIndex,
       riskRegister,
-    }).then((saved) => {
-      if (!saved) console.error("[project-hazard-storage] Hazard analysis changes could not be persisted.");
+    }, { reason: 'workspace-autosave', expectedRevision }).then(({ outcome }) => {
+      if (![HAZARD_WRITE_OUTCOME.OK, HAZARD_WRITE_OUTCOME.UNCHANGED, HAZARD_WRITE_OUTCOME.STALE].includes(outcome)) {
+        console.error("[project-hazard-storage] Hazard analysis changes could not be persisted.");
+      }
     });
   }, 300);
   return () => clearTimeout(timer);
-}, [activeProjectId, analysisResult, draftHazardRowsByIndex, loadedProjectId, loadingProjectId, projectLoaded, riskRegister, riskMethod, hazardMethodSwitching]);
+}, [activeProjectId, analysisResult, draftHazardRowsByIndex, loadedProjectId, loadingProjectId, projectLoaded, riskRegister, riskMethod, hazardMethodSwitching, isResettingHazardAnalysis]);
 
 // Large generated reports live outside the monolithic localStorage project
 // record so they continue to persist for projects with substantial analyses.
@@ -10098,14 +10106,16 @@ const handleGenerateAgentReport = async (customPromptOverride = null) => {
     }, 2600);
   }, []);
 
-  const handleOpenCodeArchitectureHazardSummaryRow = useCallback((sourceIndex) => {
+  const handleOpenCodeArchitectureHazardSummaryRow = useCallback((sourceIndex, runId) => {
     const targetIndex = Number(sourceIndex);
     if (!Number.isFinite(targetIndex)) return;
 
     setSection("code-architecture");
     setCodeArchitectureWorkspaceTab("safety");
     setHazardRemediationTab("hazard-analysis");
-    setCodeArchitectureHazardSummaryOpenKey(`open-${Date.now()}-${Math.random()}`);
+    const key = `open-${Date.now()}-${Math.random()}`;
+    hazardRowFocusRun.current = typeof runId === 'string' ? {key, runId} : null;
+    setCodeArchitectureHazardSummaryOpenKey(key);
     codeArchitectureRowFocusScopeRef.current.hazard = codeArchitectureScopeRef.current;
     setHighlightedCodeArchitectureHazardRowIndex(targetIndex);
   }, []);
@@ -10223,7 +10233,7 @@ const handleGenerateAgentReport = async (customPromptOverride = null) => {
         if(!target || scope!==codeArchitectureScopeRef.current)return;
         codeArchitectureHazardRunRef.current=target.run;
         setCodeArchitectureHazardRun(target.run);
-        handleOpenCodeArchitectureHazardSummaryRow(target.ordinal);
+        handleOpenCodeArchitectureHazardSummaryRow(target.ordinal, target.run.id);
       } catch(error) { if(scope===codeArchitectureScopeRef.current)window.alert(error.message); }
       return;
     }
@@ -12963,6 +12973,7 @@ const handleGenerateAgentReport = async (customPromptOverride = null) => {
 
     const abortController = new AbortController();
     hazardAnalysisAbortControllerRef.current = abortController;
+    if (selectedMethod === 'HARA') setHaraReviewNotice(null);
     setIsAnalyzing(true);
     setIsRegeneratingRiskProfile(shouldRegenerate);
     setProgress({ step: 0, total: stepDescriptionsMap[selectedMethod]?.total || 9, message: workloadMessage });
@@ -13126,7 +13137,10 @@ const handleGenerateAgentReport = async (customPromptOverride = null) => {
         reviewOperationError = error;
         finalSheets = beforeReview; mergedDraftRows = beforeReviewDrafts;
         console.warn('[hara-final-review] Additional review was not applied; saved final results retained',error);
-        if (runIsVisible()) window.alert(`The analysis results are final and saved. Additional HARA review was not applied: ${error.message}`);
+        if (runIsVisible()) setHaraReviewNotice({
+          projectId: projectIdAtRun,
+          message: `The analysis results are final and saved. Additional HARA review was not applied: ${error.message}`,
+        });
       }
     }
     let nextRiskRegister = riskRegister;
@@ -13242,6 +13256,7 @@ const handleGenerateAgentReport = async (customPromptOverride = null) => {
     const visible = createProjectRunGuard(projectId, activeProjectIdRef, navigationEpochRef);
     const controller = new AbortController(), activityId = `hara-final-review-${projectId}`;
     hazardAnalysisAbortControllerRef.current = controller;
+    setHaraReviewNotice(null);
     setIsAnalyzing(true); setIsReviewingHara(true); setAnalysisActivityId(activityId);
     const message = 'Reviewing completed HARA results…';
     setProgress({step:0,total:1,message});
@@ -13274,7 +13289,10 @@ const handleGenerateAgentReport = async (customPromptOverride = null) => {
     } catch (error) {
       const canceled = controller.signal.aborted || error?.name === 'AbortError';
       finishActivity(activityId,canceled?'canceled':'error',canceled?'Final HARA review canceled; saved results retained.':error.message);
-      if (!canceled) window.alert(`Final HARA review could not be saved. Existing final results were retained. ${error.message}`);
+      if (!canceled && visible()) setHaraReviewNotice({
+        projectId,
+        message: `Final HARA review did not complete. Existing final results were retained. ${error.message}`,
+      });
     } finally {
       if (hazardAnalysisAbortControllerRef.current === controller) hazardAnalysisAbortControllerRef.current = null;
       setIsAnalyzing(false); setIsReviewingHara(false); setAnalysisActivityId(null);
@@ -15813,6 +15831,7 @@ const handleClearHazardAnalysis = async (scope = "results", { clearContexts = fa
       throw new Error("The cleared project state could not be persisted, so no data was cleared.");
     }
     if (!(riskMethod === 'HARA' && scope !== 'stpa-and-hara')) await resultsReview.deleteReviewItemsByIds(projectHazardReviewItems.map((item) => item.id));
+    if (riskMethod === 'HARA') setHaraReviewNotice(notice => notice?.projectId === activeProjectId ? null : notice);
     setAnalysisResult(null);
     setDraftHazardRowsByIndex({});
     setRiskRegister([]);
@@ -18632,7 +18651,7 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
                   hazardRunDescriptor={codeArchitectureHazardRun?.[PAGED_HAZARD] ? codeArchitectureHazardRun : undefined}
                   assuranceArtifacts={diagramAssuranceArtifacts}
                   onOpenHazardRow={(rowIndex) => {
-                    handleOpenCodeArchitectureHazardSummaryRow(rowIndex);
+                    handleOpenCodeArchitectureHazardSummaryRow(rowIndex, codeArchitectureHazardRun?.id);
                     setHazardRemediationTab("hazard-analysis");
                   }}
                   onOpenFunctionalRow={handleOpenCodeArchitectureFunctionalRow}
@@ -18679,7 +18698,7 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
                   focusTarget={!codeArchitectureArtifactFocus?.__scope || codeArchitectureArtifactFocus.__scope === activeCodeArchitectureRowsKey ? codeArchitectureArtifactFocus : null}
                   onFocusResolved={handleCodeArchitectureArtifactFocusResolved}
                   onOpenTrace={handleOpenCodeArchitectureAssuranceTrace}
-                  hazardAnalysis={codeArchitectureHazardRun}
+                  hazardAnalysis={codeHazardRunsRef.current.get(`${activeCodeArchitectureProjectId}:${activeCodeArchitectureRepo.id}`)?.run}
                   onCollaboratorSelectionChange={setActiveCodeArchitectureSelection}
                   reviewMode={false}
                 />
@@ -18743,6 +18762,7 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
                   <div className="min-h-0 flex-1">
                     <CodeArchitectureHazardPanel
                       savedCatalog={savedScopeHazards} hazardScope={projectHazardScope} projectId={activeCodeArchitectureProjectId}
+                      sourceRepoId={activeCodeArchitectureRepoMeta.repoId}
                       preparationCache={hazardPreparedViewRef}
                   collaboratorSelection={activeCodeArchitectureSelection}
                       organizationContext={currentCbaOrganizationContext}
@@ -18824,6 +18844,7 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
                       reviewByRow={codeArchitectureHazardReviewByRow}
                       reviewDrawerOptions={codeArchitectureHazardReviewDrawerOptions}
                       forceSummaryOpenKey={codeArchitectureHazardSummaryOpenKey}
+                      focusRunId={hazardRowFocusRun.current?.key === codeArchitectureHazardSummaryOpenKey && codeArchitectureRowFocusScopeRef.current.hazard === activeCodeArchitectureRowsKey ? hazardRowFocusRun.current?.runId : undefined}
                       highlightedRowIndex={codeArchitectureRowFocusScopeRef.current.hazard == null || codeArchitectureRowFocusScopeRef.current.hazard === activeCodeArchitectureRowsKey ? highlightedCodeArchitectureHazardRowIndex : null}
                       onRowFocusResolved={handleCodeArchitectureHazardFocusResolved}
                       onDeleteSummaryRow={handleDeleteCodeArchitectureHazardSummaryRow}
@@ -19865,6 +19886,11 @@ const projectHint = useMemo(() => isLocalCodeSource(activeCodeArchitectureRepo) 
     <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
     {hazardAnalysisControls}
     <div className="flex min-h-0 min-w-0 flex-1 flex-col pl-4">
+    {riskMethod === 'HARA' && haraReviewNotice && haraReviewNotice.projectId === activeProjectId && (
+      <p role="alert" className="mb-3 shrink-0 break-words rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+        {haraReviewNotice.message} Select Review final results to try again.
+      </p>
+    )}
     {SHOW_TABLE_REVIEW_NOTICES && Object.values(draftHazardRowsByIndex).some(entry => entry?.userPreprocessing?.conflicts?.length) && (
       <details className="mb-3 rounded border border-amber-300 bg-amber-50 p-3 text-sm">
         <summary>User preprocessing needs review</summary>

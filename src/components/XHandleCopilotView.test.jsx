@@ -1087,6 +1087,53 @@ describe("subsystem generation prompting", () => {
       }),
     ]);
   });
+  it.each([
+    [
+      '| Function From | Control Action | Function To | Function To Details |',
+      '| --- | --- | --- | --- |',
+      '| Estimate pose | Pose update | Plan route |',
+    ],
+    [
+      'Function From\tControl Action\tFunction To\tFunction To Details',
+      'Estimate pose\tPose update\tPlan route',
+    ],
+  ])('recovers draft rows with an omitted trailing details cell', (...lines) => {
+    expect(extractFunctionalRowsFromAssistantText(lines.join('\n'))).toEqual([{
+      fromFunction: 'Estimate pose', controlAction: 'Pose update', toFunction: 'Plan route', toDetails: '',
+    }]);
+  });
+
+  it('does not import a second Markdown table as part of the functional draft', () => {
+    const response = [
+      '| Function From | Control Action | Function To |',
+      '| --- | --- | --- |',
+      '| Estimate pose | Pose update | Plan route |',
+      '',
+      '| Option | Cost | Note |',
+      '| --- | --- | --- |',
+      '| Cache | Low | Local |',
+    ].join('\n');
+    expect(extractFunctionalRowsFromAssistantText(response)).toEqual([{
+      fromFunction: 'Estimate pose', controlAction: 'Pose update', toFunction: 'Plan route',
+    }]);
+  });
+  it('keeps literal pipes in tab-separated draft cells', () => {
+    expect(extractFunctionalRowsFromAssistantText([
+      'Function From\tControl Action\tFunction To',
+      'Estimate pose\tGNSS | IMU update\tPlan route',
+    ].join('\n'))).toEqual([{
+      fromFunction: 'Estimate pose', controlAction: 'GNSS | IMU update', toFunction: 'Plan route',
+    }]);
+  });
+  it('recognizes a Markdown draft header with tab padding', () => {
+    expect(extractFunctionalRowsFromAssistantText([
+      '| Function From\t | Control Action | Function To |',
+      '| --- | --- | --- |',
+      '| Estimate pose | Pose update | Plan route |',
+    ].join('\n'))).toEqual([{
+      fromFunction: 'Estimate pose', controlAction: 'Pose update', toFunction: 'Plan route',
+    }]);
+  });
   it("requires a justified closed-loop interface audit and boundary discipline", () => {
     const instructions = FUNCTIONAL_DECOMPOSITION_GENERATION_INSTRUCTIONS;
 
@@ -1271,6 +1318,13 @@ describe("subsystem generation prompting", () => {
   it("extracts a requested project name when 'a new' is typed as 'anew'", () => {
     expect(getPendingFunctionalProjectCreateName("create anew project called LLM and add this to it.")).toBe("LLM");
     expect(getPendingFunctionalProjectCreateName("create a new project called LLM and add this to it.")).toBe("LLM");
+    expect(getPendingFunctionalProjectCreateName('Create a new project called "Research and Development" using this draft')).toBe('Research and Development');
+    expect(getPendingFunctionalProjectCreateName('Create a new project called Design as Code and add this to it.')).toBe('Design as Code');
+    expect(getPendingFunctionalProjectCreateName('Create a new project called AV and add it to the workspace.')).toBe('');
+    expect(getPendingFunctionalProjectCreateName('Create a new project called "IT".')).toBe('');
+    expect(getPendingFunctionalProjectCreateName('Create a new project called Review and share it.')).toBe('');
+    expect(shouldHandlePendingRowsApply('Create a new project called AV and add it to the workspace.')).toBe(false);
+    expect(shouldHandlePendingRowsApply('Create a new project called "IT" and update it.')).toBe(false);
   });
 
   it("recovers the latest parseable draft when project creation follows intervening messages", () => {
@@ -2220,6 +2274,93 @@ it.each([false, true])('continues a follow-up once using the selected answer (cu
   } finally {
     act(() => root.unmount()); host.remove(); threads.saveThreads(previous); global.crypto = previousCrypto; models.mockRestore(); transport.mockRestore();
   }
+});
+
+describe('saving a Collaborator draft into a new project', () => {
+  it.each([
+    ['in Collaborator', {section: 'copilot'}, '| Navigation | Estimate pose | Fuse sensor observations | Pose update | Carry the latest estimate | Plan route | Calculate a route |', 'Fuse sensor observations', {holdDraft: true}],
+    ['with Design Management open', {section: 'requirements'}, '| Navigation | Estimate pose | Fuse sensor observations | Pose update | Carry the latest estimate | Plan route | Calculate a route |', 'Fuse sensor observations'],
+    ['with a blank details cell', {section: 'copilot'}, '| Navigation | Estimate pose | | Pose update | Carry the latest estimate | Plan route | Calculate a route |', ''],
+    ['with an escaped pipe after reopening the thread', {section: 'copilot'}, '| Navigation | Estimate pose | Fuse odometry \\| map observations | Pose update | Carry the latest estimate | Plan route | Calculate a route |', 'Fuse odometry | map observations', {reopen: true}],
+    ['when the initial answer is only an outline', {section: 'copilot'}, '| Navigation | Estimate pose | Fuse sensor observations | Pose update | Carry the latest estimate | Plan route | Calculate a route |', 'Fuse sensor observations', {outline: true}],
+    ['when both requests start in Design Management', {section: 'requirements'}, '| Navigation | Estimate pose | Fuse sensor observations | Pose update | Carry the latest estimate | Plan route | Calculate a route |', 'Fuse sensor observations', {startInDesign: true}],
+  ])('saves the draft %s', async (_label, destinationView, draftRow, fromDetails, {reopen, outline, startInDesign, holdDraft} = {}) => {
+    const threads = require('./copilotThreads');
+    const previous = threads.loadThreads();
+    const Copilot = require('./XHandleCopilotView').default;
+    const models = jest.spyOn(require('../lib/aiProviderConfig'), 'fetchProviderModelRecords').mockResolvedValue([]);
+    const transport = jest.spyOn(require('../features/collaborator-performance/chatTransport'), 'requestCollaboratorChat');
+    const draft = [
+      '| Subsystem | Function From | Function From Details | Control Action | Control Action Details | Function To | Function To Details |',
+      '| --- | --- | --- | --- | --- | --- | --- |',
+      draftRow,
+    ].join('\n');
+    const draftResult = {text: JSON.stringify({kind: 'answer', text: draft}), finishReason: 'stop'};
+    transport.mockResolvedValue(draftResult);
+    let releaseDraft;
+    if (holdDraft) transport.mockImplementationOnce(() => new Promise(resolve => {
+      releaseDraft = () => resolve(draftResult);
+    }));
+    if (outline) transport.mockResolvedValueOnce({text: JSON.stringify({kind: 'answer', text: 'Observe, plan, and command.'}), finishReason: 'stop'})
+      .mockResolvedValueOnce({text: draft, finishReason: 'stop'});
+    const saveProject = jest.fn().mockResolvedValue({projectName: 'AV', addedCount: 1});
+    const unregisterFunctional = registerActionProvider('project-functional-diagram', {createProjectFromFunctionalDecompositionRows: saveProject});
+    const unregisterDesign = registerActionProvider('design-management', {getState: () => ({})});
+    require('./utils/copilotContextBus').popAllRegionContext.mockReturnValue([]);
+    threads.saveThreads([{id: 'draft-project-test', title: 'Functional test', updatedAt: Date.now(), messages: []}]);
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    let root = createRoot(host);
+    const render = appFocus => act(async () => root.render(<Copilot docked appFocus={appFocus} />));
+    const send = async input => {
+      const textarea = host.querySelector('textarea[placeholder="Ask Collaborator"]');
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(textarea, input);
+        textarea.dispatchEvent(new Event('input', {bubbles: true}));
+      });
+      await act(async () => host.querySelector('[aria-label="Send message"]').click());
+    };
+    try {
+      await render(startInDesign ? destinationView : {section: 'copilot'});
+      await send('Create a functional decomposition for an autonomy stack.');
+      const picker = host.querySelector('fieldset');
+      expect(picker).toBeTruthy();
+      act(() => picker.querySelector('input[value="subsystem"]').click());
+      await act(async () => picker.querySelector('button').click());
+      if (holdDraft) {
+        expect(releaseDraft).toBeDefined();
+        expect(host.querySelector('[aria-label="Stop generating"]')).not.toBeNull();
+        expect(host.querySelector('fieldset')).toBeNull();
+        const savedChoice = threads.loadThreads().find(thread => thread.id === 'draft-project-test')
+          .messages.find(message => message.choicePrompt?.type === 'functional-abstraction');
+        expect(savedChoice.choicePrompt).toMatchObject({completed: true, selectedValue: 'subsystem'});
+        await act(async () => releaseDraft());
+      }
+      expect(host.querySelector('fieldset')).toBeNull();
+      expect(host.textContent).toContain('Pose update');
+      if (reopen) {
+        await act(async () => root.unmount());
+        root = createRoot(host);
+      }
+      await render(destinationView);
+      await send('Create a new project called AV and add this to it.');
+      expect(saveProject).toHaveBeenCalledTimes(1);
+      expect(saveProject).toHaveBeenCalledWith(expect.objectContaining({projectName: 'AV', rows: [expect.objectContaining({
+        subsystem: 'Navigation', fromFunction: 'Estimate pose', fromDetails, controlAction: 'Pose update', toFunction: 'Plan route',
+      })]}));
+      expect(host.textContent).toContain('Created project “AV”');
+      expect(transport).toHaveBeenCalledTimes(outline ? 2 : 1);
+    } finally {
+      releaseDraft?.();
+      await act(async () => root.unmount());
+      host.remove();
+      threads.saveThreads(previous);
+      unregisterFunctional();
+      unregisterDesign();
+      models.mockRestore();
+      transport.mockRestore();
+    }
+  });
 });
 
 describe('Collaborator composer Prompt Cookbook', () => {

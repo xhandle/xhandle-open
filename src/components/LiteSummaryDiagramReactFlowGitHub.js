@@ -1,10 +1,11 @@
 import {markSafetyNodes,safetyAncestors,safetyBorder} from './diagramSafety';
 import useDiagramSafety from './useDiagramSafety';
-import {createHazardAssociationMatcher} from '../features/code-architecture-hazard-analysis/hazardAssociationMatcher';
+import NodeDetailsHazards from './NodeDetailsHazards';
+import {NodeDetailCard, NodeDetailFields, NodeDetailList, NodeDetailSection} from './NodeDetailSections';
+import ArchitectureSourceLinks from './ArchitectureSourceLinks';
 import { compactArchBoxSize, stableColorForSystemElement } from './architectureNodeStyle';
 import { captureReportDiagramImages } from './utils/captureReportDiagramImages';
 import { diagramBackgroundColor } from './utils/diagramBackgroundColor';
-import requestHazardRows from '../features/code-architecture-hazard-analysis/requestHazardRows';
 import { diagnosticCheckpoint } from '../lib/diagnosticOperations';
 import { computeArchitectureByFunction, computeFunctionGroupsByFile, cleanArchLabel } from './diagramArchitectureIndexes';
 import { resolveDiagramDetailRows, diagramDetailLinkTarget } from './diagramDetailTrace';
@@ -12,6 +13,7 @@ import useCodeArchitectureQuickSearch from './useCodeArchitectureQuickSearch';
 import useDiagramResizeFit from './useDiagramResizeFit';
 import { functionalGridColumns } from './functionalLayout';
 import BoundedArchitectureDiagram from './BoundedArchitectureDiagram';
+import { CHILD_SOFTWARE_REQUIREMENT_IDS_LABEL } from '../features/code-architecture-assurance/artifactDefinitions';
 // LiteSummaryDiagramReactFlowGitHub.js — Main diagram component using layout manager
 import React, {
   useMemo,
@@ -786,11 +788,6 @@ export function buildArchitectureLayout(elkNodes, { colorSystemElements = false,
   return { groupedNodes, absoluteNodes };
 }
 
-function sourceFunctionKey(fn) {
-  if (!fn) return '';
-  return `${fn.filePath || ''}:${fn.functionName || ''}:${fn.startLine || ''}`;
-}
-
 function assuranceText(value) {
   if (value == null) return '';
   if (Array.isArray(value)) return value.map(assuranceText).filter(Boolean).join(', ');
@@ -934,12 +931,6 @@ function boxIdsForArchitectureData(data) {
   if (data?.cscKey) ids.push(`box:csc:${data.cscKey}`);
   if (data?.csuKey) ids.push(`box:csu:${data.csuKey}`);
   return ids;
-}
-
-function nodeMatchesSourceFunction(node, sourceFn) {
-  const key = sourceFunctionKey(sourceFn);
-  if (!key || isGroupBox(node)) return false;
-  return (node?.data?.codeEvidence?.sourceFunctions || []).some((fn) => sourceFunctionKey(fn) === key);
 }
 
 function nodeMatchesArchitectureFocus(node, focus) {
@@ -1936,6 +1927,7 @@ const DiagramBody = forwardRef(function DiagramBody(
     fitAfterClean = true,
     includeFiles = undefined,            // undefined/null => show all; [] => show none
     repoName = "",
+    repoMeta,
     architectureMode = false,
     architectureAbstraction = "detailed",
     onNavigateAbstraction,
@@ -2274,13 +2266,16 @@ const DiagramBody = forwardRef(function DiagramBody(
   // the complete graph and transform it without that scan. This also preserves
   // manual routes crossing the viewport with both endpoints offscreen.
   const hasFunctions=nodes.some(node=>node.type==='bidirectional' && nodeVisibility.get(node.id));
-  const safety=useDiagramSafety(rows,hazardSourceId,hasFunctions?hazardSummary:null,hasFunctions?hazardRunDescriptor:null);
+  const [editModal, setEditModal] = useState(null);
+  const prepareHazards=hasFunctions || Boolean(editModal);
+  const safety=useDiagramSafety(rows,hazardSourceId,prepareHazards?hazardSummary:null,
+    prepareHazards?hazardRunDescriptor:null,undefined,prepareHazards);
   const safetyGroups=useMemo(()=>safetyAncestors(nodes,nodeVisibility,safety.ids),[nodes,nodeVisibility,safety.ids]);
   const renderNodes = useMemo(() => markSafetyNodes(withCsuVisibleHandles(viewNodes, viewEdges, largeCsuCanvas),
     node=>safety.ids.get(node.id),safetyGroups), [viewNodes, viewEdges, largeCsuCanvas,safety.ids,safetyGroups]);
   useEffect(()=>{
-    if(hasFunctions && !hazardSummary && !hazardRunDescriptor)onRequestHazardDetails?.();
-  },[hasFunctions,hazardSummary,hazardRunDescriptor,onRequestHazardDetails]);
+    if(prepareHazards && !hazardSummary && !hazardRunDescriptor)onRequestHazardDetails?.();
+  },[prepareHazards,hazardSummary,hazardRunDescriptor,onRequestHazardDetails]);
   const viewportIdleTimer = useRef(null);
   const viewportGesture = useRef({ epoch: 0, startedAt: 0, active: false, pointerHeld: false });
   const armViewportIdleFallback = useCallback((event) => {
@@ -2374,71 +2369,9 @@ const DiagramBody = forwardRef(function DiagramBody(
     };
   }, [largeArchitectureCanvas, activeArchitectureAbstraction, storageKey, handleViewportPointerRelease]);
   const nodeIdCounter = useRef(0);
-  const [editModal, setEditModal] = useState(null);
   const editFunctionalTraceRows = useMemo(() => resolveDiagramDetailRows(rows, editModal), [rows, editModal]);
   const editLinkTarget = useMemo(() => diagramDetailLinkTarget(editModal, editFunctionalTraceRows, hazardSourceId), [editModal, editFunctionalTraceRows, hazardSourceId]);
-  const detailsOpen = Boolean(editModal);
-  useEffect(() => {
-    if (detailsOpen) onRequestHazardDetails?.();
-  }, [detailsOpen, onRequestHazardDetails]);
   const [editModalExpanded, setEditModalExpanded] = useState(false);
-  const [remoteHazards,setRemoteHazards]=useState(null);
-  const [remoteHazardOffset,setRemoteHazardOffset]=useState(0);
-  const [remoteHazardError,setRemoteHazardError]=useState('');
-  useEffect(()=>{setRemoteHazardOffset(0);},[editLinkTarget,hazardRunDescriptor]);
-  useEffect(()=>{
-    if(!hazardRunDescriptor || !editLinkTarget){setRemoteHazards(null);return;}
-    const controller=new AbortController();setRemoteHazards(null);setRemoteHazardError('');
-    (async()=>{
-      const matches=await requestHazardRows(hazardRunDescriptor,{operation:'query',target:editLinkTarget,signal:controller.signal});
-      const page=await requestHazardRows(hazardRunDescriptor,{indices:matches.indices,offset:remoteHazardOffset,signal:controller.signal});
-      if(!controller.signal.aborted)setRemoteHazards(page);
-    })().catch(error=>{if(!controller.signal.aborted)setRemoteHazardError(error.message);});
-    return ()=>controller.abort();
-  },[hazardRunDescriptor,editLinkTarget,remoteHazardOffset]);
-  const displayedHazardSummary=useMemo(()=>hazardRunDescriptor ? (remoteHazards?[remoteHazards.headers,...remoteHazards.rows]:null) : hazardSummary,[hazardRunDescriptor,remoteHazards,hazardSummary]);
-  const hazardHeaders = useMemo(() => (
-    Array.isArray(displayedHazardSummary?.[0]) ? displayedHazardSummary[0].map((header) => String(header || '')) : []
-  ), [displayedHazardSummary]);
-  const hazardDataRows = useMemo(() => (
-    Array.isArray(displayedHazardSummary) ? displayedHazardSummary.slice(1) : []
-  ), [displayedHazardSummary]);
-  const hazardHeaderIndexByName = useMemo(() => {
-    const map = new Map();
-    hazardHeaders.forEach((header, index) => {
-      const key = String(header || '').trim().toLowerCase();
-      if (key && !map.has(key)) map.set(key, index);
-    });
-    return map;
-  }, [hazardHeaders]);
-  const hazardTitleIndex = useMemo(() => {
-    const exactHazardIdx = hazardHeaders.findIndex((header) => /^hazards?$/i.test(header.trim()));
-    if (exactHazardIdx >= 0) return exactHazardIdx;
-    const preferredIdx = hazardHeaders.findIndex((header) =>
-      /\bfailure mode\b|\brisk\b|\bscenario\b|\bevent\b/i.test(header)
-    );
-    return preferredIdx >= 0 ? preferredIdx : 0;
-  }, [hazardHeaders]);
-  const getHazardCell = useCallback((cells, headerName) => {
-    const index = hazardHeaderIndexByName.get(String(headerName || '').trim().toLowerCase());
-    return index >= 0 ? String(cells?.[index] ?? '').trim() : '';
-  }, [hazardHeaderIndexByName]);
-  const getHazardCardTitle = useCallback((cells, sourceIndex) => {
-    const value = String(cells?.[hazardTitleIndex] ?? '').trim();
-    const id = getHazardCell(cells, 'UCA / SD ID');
-    return id ? [getHazardCell(cells, 'Scenario ID'), id, getHazardCell(cells, 'Safety Significance'), value].filter(Boolean).join(' · ')
-      : value || `Hazard ${sourceIndex + 1}`;
-  }, [hazardTitleIndex, getHazardCell]);
-  const editHazardRows = useMemo(() => {
-    if (hazardRunDescriptor) return (remoteHazards?.rows || []).map((cells,i)=>({cells,sourceIndex:remoteHazards.rowIndices[i]}));
-    if (!editLinkTarget) return [];
-    const matches = createHazardAssociationMatcher(hazardHeaders, editLinkTarget);
-    const associated = [];
-    hazardDataRows.forEach((cells, sourceIndex) => {
-      if (Array.isArray(cells) && matches(cells)) associated.push({cells, sourceIndex});
-    });
-    return associated;
-  }, [editLinkTarget, hazardHeaders, hazardDataRows, hazardRunDescriptor, remoteHazards]);
   const assuranceArtifactGroups = useMemo(() => ([
     {
       key: 'software-requirements',
@@ -2457,7 +2390,7 @@ const DiagramBody = forwardRef(function DiagramBody(
       label: 'System Requirements',
       rows: assuranceArtifacts?.systemRequirements || [],
       fields: [
-        ['Parent SW Requirement', 'parentSwRequirement'],
+        [CHILD_SOFTWARE_REQUIREMENT_IDS_LABEL, 'parentSwRequirement'],
         ['Verification Method', 'verificationMethod'],
         ['Derived From', 'derivedFrom'],
       ],
@@ -2487,19 +2420,6 @@ const DiagramBody = forwardRef(function DiagramBody(
       ],
     },
   ].filter(group => group.rows.length || group.key === 'software-requirements' || group.key === 'system-requirements')), [assuranceArtifacts]);
-  const editAnalysisGroups = useMemo(() => {
-    const mission = [], hazards = [];
-    editHazardRows.forEach(entry => {
-      const scenario = Boolean(getHazardCell(entry.cells, 'UCA / SD ID'));
-      const classification = (getHazardCell(entry.cells, 'Safety Significance') || getHazardCell(entry.cells, 'Safety Classification')).toLowerCase().replace(/\s+/g, '');
-      if (classification === 'mission/reliability') mission.push(entry);
-      else if (scenario || /^safety[—–-](direct|related)$/.test(classification)) hazards.push(entry);
-    });
-    return [
-      { key: 'hazards', label: 'Associated Hazard Analysis', rows: hazards },
-      { key: 'mission-reliability', label: 'Mission/Reliability', rows: mission },
-    ];
-  }, [editHazardRows, getHazardCell]);
   const resolveAssuranceRefs = useCallback((row = {}, groupKey = '', visiting = new Set()) => {
     const directRefs = Array.isArray(row.sourceArchitectureRefs) ? row.sourceArchitectureRefs.filter(Boolean) : [];
     if (directRefs.length) return dedupeAssuranceRefs(directRefs);
@@ -2759,48 +2679,6 @@ const DiagramBody = forwardRef(function DiagramBody(
     [architectureMode, fitView]
   );
 
-  const selectSourceTrace = useCallback(
-    (sourceFn, originNodeId) => {
-      const rfNodes = getNodes();
-      const matchingNodes = rfNodes.filter((node) => nodeMatchesSourceFunction(node, sourceFn));
-      const originNode = originNodeId ? rfNodes.find((node) => node.id === originNodeId) : null;
-      const targetNodes = matchingNodes.length ? matchingNodes : originNode ? [originNode] : [];
-      const nodeIds = Array.from(new Set(targetNodes.map((node) => node.id)));
-      const boxIds = Array.from(
-        new Set(targetNodes.flatMap((node) => boxIdsForArchitectureData(node.data || {})))
-      );
-      const primary = targetNodes[0] || originNode;
-      setSelectedTrace({
-        sourceFn,
-        nodeIds,
-        boxIds,
-        architecture: primary?.data
-          ? {
-              subsystem: primary.data.subsystem,
-              csci: primary.data.csci,
-              csc: primary.data.csc,
-              csu: primary.data.csu,
-            }
-          : null,
-        label: primary?.data?.label || sourceFn?.functionName || '',
-      });
-      if (nodeIds.length) {
-        setNodes((nds) =>
-          nds.map((node) => ({
-            ...node,
-            selected: nodeIds.includes(node.id),
-          }))
-        );
-        setTimeout(() => {
-          try {
-            fitView({ nodes: nodeIds.map((id) => ({ id })), padding: 0.35, duration: 500 });
-          } catch {}
-        }, 0);
-      }
-    },
-    [fitView, getNodes, setNodes]
-  );
-
   const performArchitectureTargetFocus = useCallback((target = {}) => {
     suppressAutoFitUntilRef.current = Date.now() + 1800;
     if (architectureFocus) { setArchitectureFocus(null); return false; }
@@ -2824,7 +2702,6 @@ const DiagramBody = forwardRef(function DiagramBody(
     if (!fitView({ nodes: [{ id: nodeId }], padding: 0.18, duration: 0, maxZoom: 1.9 })) return false;
     setHighlightedEdgeId(null);
     setSelectedTrace({
-      sourceFn: null,
       nodeIds: [nodeId],
       boxIds: boxIdsForArchitectureData(targetNode.data || {}),
       architecture: targetNode.data
@@ -4062,135 +3939,6 @@ useEffect(() => {
           </div>
   );
 
-  // Put linked safety findings in view even on short diagram canvases.
-  const analysisSections = editModal && (
-    <section aria-label="Linked hazard analyses">
-      {hazardRunDescriptor && <div role="status" style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 8, fontSize: 12 }}>
-        {remoteHazardError || (!remoteHazards ? 'Loading associated hazards…' : !remoteHazards.total ? '0 associated hazards' : `${remoteHazardOffset+1}–${remoteHazards.nextOffset} of ${remoteHazards.total} associated hazards`)}
-        {remoteHazards && (remoteHazardOffset > 0 || remoteHazards.nextOffset < remoteHazards.total) && <>
-          <button type="button" disabled={!remoteHazardOffset} onClick={()=>setRemoteHazardOffset(0)}>First hazards</button>
-          <button type="button" disabled={remoteHazards.nextOffset>=remoteHazards.total} onClick={()=>setRemoteHazardOffset(remoteHazards.nextOffset)}>Next hazards</button>
-        </>}
-      </div>}
-      {editAnalysisGroups.map(group => <details
-        key={group.key}
-        open={group.key === 'hazards' && group.rows.length > 0}
-        style={{
-          marginTop: 14,
-          borderTop: "1px solid rgb(var(--x-text) / 0.1)",
-          paddingTop: 12,
-        }}
-      >
-        <summary
-          style={{
-            cursor: 'pointer',
-            display: 'list-item',
-            marginBottom: 10,
-            listStylePosition: 'inside',
-          }}
-        >
-          <span style={{ fontSize: 14, fontWeight: 700, color: "var(--text)" }}>
-            {group.label}
-          </span>
-          {hazardHeaders.length > 0 && (
-            <span style={{ float: 'right', fontSize: 12, color: "var(--muted)" }}>
-              {group.rows.length} result{group.rows.length === 1 ? '' : 's'}
-            </span>
-          )}
-        </summary>
-        {!hazardHeaders.length ? (
-          <div style={{ fontSize: 13, color: "var(--muted)" }}>
-            {hazardRunDescriptor ? remoteHazardError || 'Loading associated hazards…' : 'No hazard analysis loaded for this selection.'}
-          </div>
-        ) : group.rows.length === 0 ? (
-          <div style={{ fontSize: 13, color: "var(--muted)" }}>
-            No {group.key === 'mission-reliability' ? 'mission/reliability' : 'hazard analysis'} rows are linked to this {editModal.type === 'architectureBox' ? 'architecture box' : editModal.type}.
-          </div>
-        ) : (
-          <div
-            style={{
-              display: 'grid',
-              gap: 10,
-              maxHeight: 'min(360px, 42vh)',
-              overflowY: 'auto',
-              paddingRight: 4,
-            }}
-          >
-            {group.rows.map(({ sourceIndex, cells }) => (
-              <div
-                key={`${sourceIndex}-${cells.join('|')}`}
-                style={{
-                  border: '1px solid rgba(45,125,254,0.18)',
-                  borderRadius: 8,
-                  background: "var(--panel)",
-                  overflow: 'hidden',
-                }}
-              >
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 10,
-                    padding: '8px 10px',
-                    background: "var(--info-bg)",
-                    color: "var(--info-text)",
-                    fontSize: 12,
-                    fontWeight: 700,
-                  }}
-                >
-                  <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {getHazardCardTitle(cells, sourceIndex)}
-                  </span>
-                  {typeof onOpenHazardRow === 'function' && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenHazardRow(sourceIndex)}
-                      style={{
-                        flex: '0 0 auto',
-                        border: 'none',
-                        background: 'transparent',
-                        color: "var(--link)",
-                        fontSize: 12,
-                        fontWeight: 700,
-                        textDecoration: 'underline',
-                        cursor: 'pointer',
-                        padding: 0,
-                      }}
-                    >
-                      Open in table
-                    </button>
-                  )}
-                </div>
-                <details style={{ borderTop: '1px solid rgba(45,125,254,0.12)' }}>
-                  <summary
-                    style={{
-                      cursor: 'pointer',
-                      padding: '7px 10px',
-                      fontSize: 12,
-                      fontWeight: 700,
-                      color: "var(--link)",
-                      listStylePosition: 'inside',
-                    }}
-                  >
-                    Details
-                  </summary>
-                  <div style={{ display: 'grid', gap: 4, padding: '0 10px 10px', fontSize: 12, color: "var(--muted)" }}>
-                    {hazardHeaders.slice(0, 6).map((header, colIndex) => (
-                      <div key={`${sourceIndex}-${header}-${colIndex}`} style={{ display: 'grid', gridTemplateColumns: '130px minmax(0, 1fr)', gap: 8 }}>
-                        <span style={{ fontWeight: 700, color: "var(--text)" }}>{header || `Column ${colIndex + 1}`}</span>
-                        <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{String(cells?.[colIndex] ?? '')}</span>
-                      </div>
-                    ))}
-                  </div>
-                </details>
-              </div>
-            ))}
-          </div>
-        )}
-      </details>)}
-    </section>
-  );
 
   return (
     <div ref={diagramHostRef} className={[largeCsuCanvas && 'x-csu-large', largeArchitectureCanvas && 'x-architecture-motion'].filter(Boolean).join(' ') || undefined} style={{ width: '100%', height, minHeight: height === '100%' ? 0 : undefined, position: 'relative' }}>
@@ -4275,13 +4023,8 @@ useEffect(() => {
             <div><b>CSC:</b> {selectedTrace.architecture?.csc || 'n/a'}</div>
             <div><b>CSU:</b> {selectedTrace.architecture?.csu || 'n/a'}</div>
             <div style={{ marginTop: 4 }}>
-              <b>Function:</b> {selectedTrace.sourceFn?.functionName || selectedTrace.label || 'n/a'}
+              <b>Function:</b> {selectedTrace.label || 'n/a'}
             </div>
-            {selectedTrace.sourceFn?.filePath && (
-              <div title={selectedTrace.sourceFn.filePath} style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                <b>File:</b> {selectedTrace.sourceFn.filePath}
-              </div>
-            )}
           </div>
         </div>
       )}
@@ -4859,321 +4602,87 @@ useEffect(() => {
             </div>
           </div>
           <div style={{ flex: '1 1 auto', minHeight: 0, overflowY: 'auto', padding: '0 20px 18px' }}>
-            {analysisSections}
-	          {(editModal.type === 'node' || editModal.type === 'edge' || editModal.type === 'architectureBox') && (editModal.architecture?.csci || editModal.architecture?.subsystem || editModal.codeEvidence || editModal.rowRefs?.length || editModal.rowRef) && (
-	            <details
-	              style={{
-                marginTop: 14,
-                borderTop: "1px solid rgb(var(--x-text) / 0.1)",
-                paddingTop: 12,
-              }}
-            >
-              <summary
-                style={{
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 12,
-                  marginBottom: 10,
-                  listStylePosition: 'inside',
-                }}
-              >
-                <span style={{ fontSize: 14, fontWeight: 700, color: "var(--text)" }}>
-                  Architecture Trace
-                </span>
-                <span style={{ fontSize: 12, color: "var(--muted)" }}>
-                  {editFunctionalTraceRows.length} row{editFunctionalTraceRows.length === 1 ? '' : 's'}
-                </span>
-              </summary>
-              {editFunctionalTraceRows.length === 0 ? (
-                <div style={{ fontSize: 13, color: "var(--muted)" }}>
-                  No functional decomposition rows are linked to this {editModal.type === 'architectureBox' ? 'architecture box' : editModal.type}.
-                </div>
-              ) : (
-                <div
-                  style={{
-                    display: 'grid',
-                    gap: 10,
-                    maxHeight: 'min(320px, 36vh)',
-                    overflowY: 'auto',
-                    paddingRight: 4,
-                  }}
-                >
-                  {editFunctionalTraceRows.map(({ ref, rowIndex, row }) => {
-                    const title = row
-                      ? `${row.fromFunction || 'Function'}${row.controlAction ? ` - ${row.controlAction}` : ''}${row.toFunction ? ` - ${row.toFunction}` : ''}`
-                      : `Functional row ${ref}`;
-                    const files = Array.from(new Set([row?.fromFile, row?.toFile, ...(editModal.codeEvidence?.files || [])].filter(Boolean))).slice(0, 6);
-                    const sourceFunctions = Array.from(new Map([
-                      ...(row?.codeEvidence?.sourceFunctions || []),
-                      ...(row?.sourceEvidence?.functions || []),
-                      ...(editModal.codeEvidence?.sourceFunctions || []),
-                    ].filter(Boolean).map((fn, index) => [sourceFunctionKey(fn) || `${fn.functionName || 'source'}:${index}`, fn])).values()).slice(0, 8);
-                    return (
-                      <div
-                        key={`${ref}-${rowIndex}`}
-                        style={{
-                          border: '1px solid rgba(45,125,254,0.18)',
-                          borderRadius: 8,
-                          background: "var(--panel)",
-                          overflow: 'hidden',
-                        }}
-                      >
-                        <div
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            gap: 10,
-                            padding: '8px 10px',
-                            background: "var(--info-bg)",
-                            color: "var(--info-text)",
-                            fontSize: 12,
-                            fontWeight: 700,
+            <NodeDetailsHazards
+              key={`${editModal.type}:${editModal.id ?? editModal.rowRef ?? ''}`}
+              target={editLinkTarget}
+              summary={hazardSummary}
+              run={hazardRunDescriptor}
+              associationIndex={safety.index}
+              preparingIndex={safety.preparingIndex}
+              onOpenHazardRow={onOpenHazardRow}
+            />
+            {(editModal.type === 'node' || editModal.type === 'edge' || editModal.type === 'architectureBox') && (editModal.architecture?.csci || editModal.architecture?.subsystem || editModal.codeEvidence || editModal.rowRefs?.length || editModal.rowRef) && (
+              <NodeDetailSection label="Architecture Trace" count={editFunctionalTraceRows.length} countLabel="row">
+                {() => editFunctionalTraceRows.length === 0 ? (
+                  <div style={{fontSize: 13, color: 'var(--muted)'}}>
+                    No functional decomposition rows are linked to this {editModal.type === 'architectureBox' ? 'architecture box' : editModal.type}.
+                  </div>
+                ) : (
+                  <NodeDetailList>
+                    {editFunctionalTraceRows.map(({ref, rowIndex, row}) => {
+                      const title = row
+                        ? [row.fromFunction || 'Function', row.controlAction, row.toFunction].filter(Boolean).join(' - ')
+                        : `Functional row ${ref}`;
+                      const openRow = typeof onOpenFunctionalRow === 'function' && rowIndex >= 0
+                        ? () => onOpenFunctionalRow({
+                          type: 'functional-row', intent: 'open-table', rowIndex,
+                          rowRef: row?.rowRef || ref, traceId: row?.traceId || ref, ref,
+                        })
+                        : undefined;
+                      return (
+                        <NodeDetailCard key={`${ref}-${rowIndex}`} title={`Row ${ref}: ${title}`} onOpenRow={openRow}>
+                          {() => {
+                            const files = [...new Set([row?.fromFile, row?.toFile, ...(editModal.codeEvidence?.files || [])].filter(Boolean))].slice(0, 6);
+                            return (
+                              <NodeDetailFields fields={[
+                                ['Subsystem', row?.architecture?.subsystem || editModal.architecture?.subsystem],
+                                ['CSCI', row?.architecture?.csci || editModal.architecture?.csci],
+                                ['CSC', row?.architecture?.csc || editModal.architecture?.csc],
+                                ['CSU', row?.architecture?.csu || editModal.architecture?.csu],
+                                ['Files', files.join(', ')],
+                              ]}>
+                                <ArchitectureSourceLinks repository={repoMeta} sources={[
+                                  ...(row?.codeEvidence?.sourceFunctions || []),
+                                  ...(row?.sourceEvidence?.functions || []),
+                                  ...(editModal.codeEvidence?.sourceFunctions || []),
+                                ]} />
+                              </NodeDetailFields>
+                            );
                           }}
-                        >
-                          <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            Row {ref}: {title}
-                          </span>
-                          {typeof onOpenFunctionalRow === 'function' && rowIndex >= 0 && (
-                            <button
-                              type="button"
-                              onClick={() => onOpenFunctionalRow({
-                                type: 'functional-row',
-                                intent: 'open-table',
-                                rowIndex,
-                                rowRef: row?.rowRef || ref,
-                                traceId: row?.traceId || ref,
-                                ref,
-                              })}
-                              style={{
-                                flex: '0 0 auto',
-                                border: 'none',
-                                background: 'transparent',
-                                color: "var(--link)",
-                                fontSize: 12,
-                                fontWeight: 700,
-                                textDecoration: 'underline',
-                                cursor: 'pointer',
-                                padding: 0,
-                              }}
-                            >
-                              Open in table
-                            </button>
-                          )}
-                        </div>
-                        <details style={{ borderTop: '1px solid rgba(45,125,254,0.12)' }}>
-                          <summary
-                            style={{
-                              cursor: 'pointer',
-                              padding: '7px 10px',
-                              fontSize: 12,
-                              fontWeight: 700,
-                              color: "var(--link)",
-                              listStylePosition: 'inside',
-                            }}
-                          >
-                            Details
-                          </summary>
-                          <div style={{ display: 'grid', gap: 4, padding: '0 10px 10px', fontSize: 12, color: "var(--muted)" }}>
-                            {[
-                              ['Subsystem', row?.architecture?.subsystem || editModal.architecture?.subsystem],
-                              ['CSCI', row?.architecture?.csci || editModal.architecture?.csci],
-                              ['CSC', row?.architecture?.csc || editModal.architecture?.csc],
-                              ['CSU', row?.architecture?.csu || editModal.architecture?.csu],
-                              ['Files', files.join(', ')],
-                            ].filter(([, value]) => value).map(([label, value]) => (
-                              <div key={`${ref}-${label}`} style={{ display: 'grid', gridTemplateColumns: '130px minmax(0, 1fr)', gap: 8 }}>
-                                <span style={{ fontWeight: 700, color: "var(--text)" }}>{label}</span>
-                                <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{String(value)}</span>
-                              </div>
-                            ))}
-                            {sourceFunctions.length > 0 && (
-                              <div style={{ marginTop: 6 }}>
-                                <div style={{ fontWeight: 700, color: "var(--text)", marginBottom: 4 }}>Source Links</div>
-                                <div style={{ display: 'grid', gap: 4 }}>
-                                  {sourceFunctions.map((fn, index) => {
-                                    const lineLabel = fn.startLine
-                                      ? `L${fn.startLine}${fn.endLine && fn.endLine !== fn.startLine ? `-L${fn.endLine}` : ''}`
-                                      : 'source';
-                                    const label = `${fn.functionName || 'source'} (${fn.filePath || 'unknown file'}${fn.startLine ? `:${fn.startLine}` : ''})`;
-                                    const isSelectedSource = sourceFunctionKey(selectedTrace?.sourceFn) === sourceFunctionKey(fn);
-                                    const sourceItemStyle = {
-                                      color: "var(--link)",
-                                      textDecoration: fn.sourceUrl ? 'underline' : 'none',
-                                      overflow: 'hidden',
-                                      textOverflow: 'ellipsis',
-                                      whiteSpace: 'nowrap',
-                                      borderRadius: 6,
-                                      padding: '2px 4px',
-                                      background: isSelectedSource ? 'rgba(20,184,166,0.14)' : 'transparent',
-                                      boxShadow: isSelectedSource ? 'inset 0 0 0 1px rgba(20,184,166,0.35)' : 'none',
-                                    };
-                                    return fn.sourceUrl ? (
-                                      <a
-                                        key={`${ref}:${fn.filePath}:${fn.functionName}:${fn.startLine || index}`}
-                                        href={fn.sourceUrl}
-                                        target="_blank"
-                                        rel="noreferrer"
-                                        onClick={() => selectSourceTrace(fn, editModal.id)}
-                                        title={label}
-                                        style={sourceItemStyle}
-                                      >
-                                        {fn.functionName || 'source'} - {lineLabel}
-                                      </a>
-                                    ) : fn.sourceType === 'local' ? (
-                                      <details key={`${ref}:${fn.filePath}:${fn.functionName}:${fn.startLine || index}`}>
-                                        <summary style={{ ...sourceItemStyle, cursor: 'pointer' }} title={label}>
-                                          {fn.functionName || 'source'} - {lineLabel} · View saved source
-                                        </summary>
-                                        <pre style={{ maxHeight: 320, overflow: 'auto', whiteSpace: 'pre', textAlign: 'left', padding: 8, background: "var(--panel)" }}>{fn.content || 'Source excerpt is unavailable. Reconnect this folder and analyze again to restore source evidence.'}</pre>
-                                      </details>
-                                    ) : (
-                                      <button
-                                        key={`${ref}:${fn.filePath}:${fn.functionName}:${fn.startLine || index}`}
-                                        type="button"
-                                        onClick={() => selectSourceTrace(fn, editModal.id)}
-                                        title={label}
-                                        style={{
-                                          border: 'none',
-                                          background: 'transparent',
-                                          ...sourceItemStyle,
-                                          textAlign: 'left',
-                                          cursor: 'pointer',
-                                        }}
-                                      >
-                                        {fn.functionName || 'source'} - {lineLabel}
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        </details>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </details>
-          )}
-          {editAssuranceArtifactGroups.map((group) => (
-            <details
-              key={group.key}
-              style={{
-                marginTop: 14,
-                borderTop: "1px solid rgb(var(--x-text) / 0.1)",
-                paddingTop: 12,
-              }}
-            >
-              <summary
-                style={{
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 12,
-                  marginBottom: 10,
-                  listStylePosition: 'inside',
-                }}
-              >
-                <span style={{ fontSize: 14, fontWeight: 700, color: "var(--text)" }}>
-                  {group.label}
-                </span>
-                <span style={{ fontSize: 12, color: "var(--muted)" }}>
-                  {group.rows.length} result{group.rows.length === 1 ? '' : 's'}
-                </span>
-              </summary>
-              {group.rows.length === 0 ? (
-                <div style={{ fontSize: 13, color: "var(--muted)" }}>
-                  No {group.label.toLowerCase()} are linked to this {editModal.type === 'architectureBox' ? 'architecture box' : editModal.type}.
-                </div>
-              ) : (
-                <div style={{ display: 'grid', gap: 8 }}>
-                  {group.rows.map((row, rowIndex) => {
-                    const rowId = assuranceText(row.id || row.internalId || `${group.key}-${rowIndex + 1}`);
-                    const refs = (row.resolvedSourceArchitectureRefs || row.sourceArchitectureRefs || []).map(assuranceArchitectureLabel).filter(Boolean).join(', ');
-                    return (
-                      <div
-                        key={`${group.key}-${rowId}-${rowIndex}`}
-                        style={{
-                          border: '1px solid rgba(45,125,254,0.18)',
-                          borderRadius: 8,
-                          background: "var(--panel)",
-                          overflow: 'hidden',
-                        }}
-                      >
-                        <div
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            gap: 10,
-                            padding: '8px 10px',
-                            background: "var(--info-bg)",
-                            color: "var(--info-text)",
-                            fontSize: 12,
-                            fontWeight: 700,
-                          }}
-                        >
-                          <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {rowId}: {assuranceArtifactTitle(row, group.label)}
-                          </span>
-                          {typeof onOpenAssuranceArtifactRow === 'function' && rowId && (
-                            <button
-                              type="button"
-                              onClick={() => onOpenAssuranceArtifactRow(group.key, rowId)}
-                              style={{
-                                flex: '0 0 auto',
-                                border: 'none',
-                                background: 'transparent',
-                                color: "var(--link)",
-                                fontSize: 12,
-                                fontWeight: 700,
-                                textDecoration: 'underline',
-                                cursor: 'pointer',
-                                padding: 0,
-                              }}
-                            >
-                              Open in table
-                            </button>
-                          )}
-                        </div>
-                        <details style={{ borderTop: '1px solid rgba(45,125,254,0.12)' }}>
-                          <summary
-                            style={{
-                              cursor: 'pointer',
-                              padding: '7px 10px',
-                              fontSize: 12,
-                              fontWeight: 700,
-                              color: "var(--link)",
-                              listStylePosition: 'inside',
-                            }}
-                          >
-                            Details
-                          </summary>
-                          <div style={{ display: 'grid', gap: 4, padding: '0 10px 10px', fontSize: 12, color: "var(--muted)" }}>
-                            {[
-                              ['Architecture Source', refs],
-                              ...group.fields.map(([label, key]) => [label, row?.[key]]),
-                              ['Last Updated', row.updatedAt],
-                            ].filter(([, value]) => assuranceText(value)).map(([label, value]) => (
-                              <div key={`${group.key}-${rowId}-${label}`} style={{ display: 'grid', gridTemplateColumns: '170px minmax(0, 1fr)', gap: 8 }}>
-                                <span style={{ fontWeight: 700, color: "var(--text)" }}>{label}</span>
-                                <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{assuranceText(value)}</span>
-                              </div>
-                            ))}
-                          </div>
-                        </details>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </details>
-          ))}
+                        </NodeDetailCard>
+                      );
+                    })}
+                  </NodeDetailList>
+                )}
+              </NodeDetailSection>
+            )}
+            {editAssuranceArtifactGroups.map(group => (
+              <NodeDetailSection key={group.key} label={group.label} count={group.rows.length}>
+                {() => group.rows.length === 0 ? (
+                  <div style={{fontSize: 13, color: 'var(--muted)'}}>
+                    No {group.label.toLowerCase()} are linked to this {editModal.type === 'architectureBox' ? 'architecture box' : editModal.type}.
+                  </div>
+                ) : (
+                  <NodeDetailList>
+                    {group.rows.map((row, rowIndex) => {
+                      const rowId = assuranceText(row.id || row.internalId || `${group.key}-${rowIndex + 1}`);
+                      const openRow = typeof onOpenAssuranceArtifactRow === 'function' && rowId
+                        ? () => onOpenAssuranceArtifactRow(group.key, rowId)
+                        : undefined;
+                      return (
+                        <NodeDetailCard key={`${rowId}-${rowIndex}`} title={`${rowId}: ${assuranceArtifactTitle(row, group.label)}`} onOpenRow={openRow}>
+                          {() => <NodeDetailFields fields={[
+                            ['Architecture Source', (row.resolvedSourceArchitectureRefs || row.sourceArchitectureRefs || []).map(assuranceArchitectureLabel).filter(Boolean).join(', ')],
+                            ...group.fields.map(([label, key]) => [label, assuranceText(row[key])]),
+                            ['Last Updated', assuranceText(row.updatedAt)],
+                          ]} />}
+                        </NodeDetailCard>
+                      );
+                    })}
+                  </NodeDetailList>
+                )}
+              </NodeDetailSection>
+            ))}
           </div>
           <div style={{ flex: '0 0 auto', borderTop: "1px solid rgb(var(--x-text) / 0.1)", padding: '12px 20px', display: 'flex', justifyContent: 'space-between', background: "var(--card)" }}>
             <button onClick={() => setEditModal(null)} style={{ padding: '6px 12px', borderRadius: 8 }}>

@@ -1,87 +1,104 @@
 const normalizeAssociationText=value=>String(value || '').trim().toLowerCase().replace(/\s+/g,' ');
 const splitTraceCell=value=>String(value || '').split(/[,;|\n]+/).map(item=>item.trim()).filter(Boolean);
-export function createHazardAssociationMatcher(headers,target){
- if(!target)return ()=>false;
- const indexes=new Map(headers.map((header,index)=>[String(header).trim().toLowerCase(),index]));
- const getHazardCell=(cells,name)=>String(cells[indexes.get(name.toLowerCase())] ?? '').trim();
-    // Project analyses qualify each stable ID with the connection ID. Compare
-    // the complete serialized pair, including commas inside either component.
-    const traces = new Set(target.traceIds || []);
-    if (target.hazardSourceId) {
-      for (const id of target.traceIds || []) traces.add(JSON.stringify([target.hazardSourceId, String(id)]));
+const associationHeaders = new Set([
+  'trace id', 'source trace ids', 'uca / sd id', 'architecture row ref', 'architecture element id',
+  'function (from)', 'control action', 'function (to)', 'source symbols', 'csu', 'csc', 'csci',
+  'subsystem', 'safety significance', 'safety classification',
+]);
+
+export function isHazardAssociationHeader(header) {
+  return associationHeaders.has(normalizeAssociationText(header));
+}
+
+export function createHazardAnalysisGroupReader(headers) {
+  const find = name => headers.findIndex(header => normalizeAssociationText(header) === name);
+  const significance = find('safety significance');
+  const classification = find('safety classification');
+  const scenario = find('uca / sd id');
+  return cells => {
+    const category = (String(cells[significance] ?? '').trim() || String(cells[classification] ?? '').trim())
+      .toLowerCase().replace(/\s+/g, '');
+    if (category === 'mission/reliability') return 'mission-reliability';
+    if (String(cells[scenario] ?? '').trim() || /^safety[—–-](direct|related)$/.test(category)) return 'hazards';
+    return null;
+  };
+}
+
+const associationKey = (kind, ...values) => JSON.stringify([kind, ...values]);
+const architectureFields = ['CSU', 'CSC', 'CSCI', 'Subsystem'];
+
+export function hazardTargetAssociationKeys(target) {
+  if (!target) return [];
+  const keys = new Set();
+  for (const id of target.traceIds || []) {
+    keys.add(associationKey('trace', id));
+    if (target.hazardSourceId) keys.add(associationKey('trace', JSON.stringify([target.hazardSourceId, String(id)])));
+  }
+  for (const ref of [...(target.codeEvidence?.rowRefs || []), ...(target.rowRefs || []), target.rowRef]) {
+    if (ref === undefined || ref === null || ref === '') continue;
+    const value = String(ref).trim();
+    keys.add(associationKey('row', value));
+    keys.add(associationKey('element', `cba-row-${value}`));
+  }
+  if (target.id) keys.add(associationKey('element', String(target.id)));
+
+  const label = normalizeAssociationText(target.label);
+  if (target.type === 'node' && label) {
+    keys.add(associationKey('endpoint', label));
+    keys.add(associationKey('symbol', label));
+    for (const fn of target.codeEvidence?.sourceFunctions || []) {
+      const name = normalizeAssociationText(fn?.functionName);
+      if (name) keys.add(associationKey('symbol', name));
     }
-    const targetLabel = normalizeAssociationText(target.label);
-    const targetRowRefs = new Set(
-      [
-        ...(target.codeEvidence?.rowRefs || []),
-        ...(target.rowRefs || []),
-        target.rowRef,
-      ]
-        .filter((ref) => ref !== undefined && ref !== null && ref !== '')
-        .map((ref) => String(ref).trim())
-    );
-    const targetElementIds = new Set(Array.from(targetRowRefs).map((ref) => `cba-row-${ref}`));
-    if (target.id) targetElementIds.add(String(target.id));
+  }
+  if (target.type === 'edge') {
+    const from = normalizeAssociationText(target.fromFunction);
+    const to = normalizeAssociationText(target.toFunction);
+    const action = normalizeAssociationText(target.controlAction || target.label);
+    if (from && to) keys.add(action ? associationKey('action', from, to, action) : associationKey('edge', from, to));
+  }
+  if (target.type === 'architectureBox') {
+    const field = architectureFields.find(name => normalizeAssociationText(target.architecture?.[name.toLowerCase()]));
+    if (field) keys.add(associationKey(field, normalizeAssociationText(target.architecture[field.toLowerCase()])));
+  }
+  return [...keys];
+}
 
-    const sourceSymbols = new Set(
-      (target.codeEvidence?.sourceFunctions || [])
-        .map((fn) => normalizeAssociationText(fn?.functionName))
-        .filter(Boolean)
-    );
-    if (targetLabel) sourceSymbols.add(targetLabel);
-
-    return cells => {
-      const trace = getHazardCell(cells, 'Trace ID');
-      if (trace && traces.has(trace)) return true;
-      if (getHazardCell(cells, 'UCA / SD ID')) {
-        // Scenario-first labels are abstractions. Only the actual cited
-        // relationships link a finding to a diagram, including multi-source rows.
-        return getHazardCell(cells, 'Source Trace IDs').split(/;\s*/).some(id => traces.has(id));
+export function createHazardRowAssociationKeys(headers) {
+  const columns = new Map(headers.map((header, index) => [String(header).trim().toLowerCase(), index]));
+  const read = (cells, name) => String(cells[columns.get(name)] ?? '').trim();
+  return cells => {
+    const trace = read(cells, 'trace id');
+    const keys = trace ? [associationKey('trace', trace)] : [];
+    if (read(cells, 'uca / sd id')) {
+      // Scenario findings link through saved citations, including multi-source rows.
+      for (const citation of read(cells, 'source trace ids').split(/;\s*/)) {
+        if (citation) keys.push(associationKey('trace', citation));
       }
-      const architectureRowRef = getHazardCell(cells, 'Architecture Row Ref');
-      const architectureElementId = getHazardCell(cells, 'Architecture Element ID');
-      const functionFrom = normalizeAssociationText(getHazardCell(cells, 'Function (From)'));
-      const controlAction = normalizeAssociationText(getHazardCell(cells, 'Control Action'));
-      const functionTo = normalizeAssociationText(getHazardCell(cells, 'Function (To)'));
-      const rowSymbols = splitTraceCell(getHazardCell(cells, 'Source Symbols')).map(normalizeAssociationText);
+      return keys;
+    }
+    for (const ref of splitTraceCell(read(cells, 'architecture row ref'))) keys.push(associationKey('row', ref));
+    for (const id of splitTraceCell(read(cells, 'architecture element id'))) keys.push(associationKey('element', id));
+    for (const name of splitTraceCell(read(cells, 'source symbols'))) keys.push(associationKey('symbol', normalizeAssociationText(name)));
+    const from = normalizeAssociationText(read(cells, 'function (from)'));
+    const to = normalizeAssociationText(read(cells, 'function (to)'));
+    if (from) keys.push(associationKey('endpoint', from));
+    if (to) keys.push(associationKey('endpoint', to));
+    if (from && to) {
+      keys.push(associationKey('edge', from, to));
+      keys.push(associationKey('action', from, to, normalizeAssociationText(read(cells, 'control action'))));
+    }
+    for (const field of architectureFields) {
+      const value = normalizeAssociationText(read(cells, field.toLowerCase()));
+      if (value) keys.push(associationKey(field, value));
+    }
+    return keys;
+  };
+}
 
-      const architectureRowRefs = splitTraceCell(architectureRowRef).map((ref) => String(ref || '').trim());
-      if (architectureRowRefs.some((ref) => targetRowRefs.has(ref))) {
-        return true;
-      }
-      const architectureElementIds = splitTraceCell(architectureElementId).map((ref) => String(ref || '').trim());
-      if (architectureElementIds.some((ref) => targetElementIds.has(ref))) {
-        return true;
-      }
-
-      if (target.type === 'edge') {
-        const edgeFrom = normalizeAssociationText(target.fromFunction);
-        const edgeAction = normalizeAssociationText(target.controlAction || target.label);
-        const edgeTo = normalizeAssociationText(target.toFunction);
-        if (edgeFrom && edgeTo && functionFrom === edgeFrom && functionTo === edgeTo && (!edgeAction || controlAction === edgeAction)) {
-          return true;
-        }
-      }
-
-      if (target.type === 'node' && targetLabel) {
-        if (functionFrom === targetLabel || functionTo === targetLabel || rowSymbols.some((symbol) => sourceSymbols.has(symbol))) {
-          return true;
-        }
-      }
-
-      if (target.type === 'architectureBox') {
-        const arch = target.architecture || {};
-        const deepestArchPair = [
-          ['CSU', arch.csu],
-          ['CSC', arch.csc],
-          ['CSCI', arch.csci],
-          ['Subsystem', arch.subsystem],
-        ].find(([, value]) => normalizeAssociationText(value));
-        if (deepestArchPair && normalizeAssociationText(getHazardCell(cells, deepestArchPair[0])) === normalizeAssociationText(deepestArchPair[1])) {
-          return true;
-        }
-      }
-      return false;
-    };
-
+export function createHazardAssociationMatcher(headers, target) {
+  if (!target) return () => false;
+  const wanted = new Set(hazardTargetAssociationKeys(target));
+  const readKeys = createHazardRowAssociationKeys(headers);
+  return cells => readKeys(cells).some(key => wanted.has(key));
 }

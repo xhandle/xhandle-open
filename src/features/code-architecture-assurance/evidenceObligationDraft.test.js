@@ -485,6 +485,66 @@ test('resumes a subdivided request from its unfinished branch without resending 
   expect(rows.map(row => row.obligationEvidence[0].sourceId)).toEqual(cbaRows.map(row => row.traceId));
 });
 
+test.each(['owner', 'shall'])('repairs an isolated software target with an invalid %s and checkpoints the correction', async violation => {
+  const args = {
+    cbaRows: [architecture[0]],
+    onProgress: Object.assign(jest.fn(), {
+      requestCheckpoint: createRequirementCheckpoint(`synthetic-corrected-${violation}`, 'repo', ARTIFACT_KINDS.SOFTWARE),
+    }),
+  };
+  const text = 'The Intake shall validate newly received records.';
+  global.fetch.mockImplementation(async (_url, options) => {
+    const payload = request(options);
+    const [exchange] = payload.sources;
+    const owner = !payload.correction && violation === 'owner' ? exchange.to : exchange.from;
+    const statement = !payload.correction && violation === 'shall'
+      ? 'The Intake shall accept records and shall reject malformed requests.' : text;
+    return answer({ obligations: [catalogDraft(owner, [exchange.id], statement)] });
+  });
+  const first = await deriveSoftwareRequirements(args);
+  expect(calls().map(payload => [payload.rowCount, Boolean(payload.correction)])).toEqual([
+    [2, false], [1, false], [1, true], [1, false], [1, true],
+  ]);
+  expect(calls()[2].correction.issue).toContain(violation === 'owner' ? 'eligible software owner' : 'exactly one shall');
+  expect(first.map(row => row.requirementText)).toEqual([text]);
+  expect(first.derivationReport).toMatchObject({ failedBatches: 0, partialRows: 0 });
+
+  global.fetch.mockClear();
+  const resumed = await deriveSoftwareRequirements(args);
+  expect(global.fetch).not.toHaveBeenCalled();
+  expect(resumed.map(row => row.engineeringObligation.identity)).toEqual(first.map(row => row.engineeringObligation.identity));
+});
+
+test('persistent invalid software ownership gets one correction attempt and remains partial', async () => {
+  const cbaRows = [{ ...architecture[0], functionalModel: {internal: true} }];
+  global.fetch.mockImplementation(async (_url, options) => {
+    const [exchange] = request(options).sources;
+    return answer({ obligations: [catalogDraft(exchange.to, [exchange.id], 'The validator shall check records.')] });
+  });
+  const rows = await deriveSoftwareRequirements({ cbaRows });
+  expect(calls().map(payload => Boolean(payload.correction))).toEqual([false, true]);
+  expect(rows[0]).toMatchObject({ derivationStatus: 'partial' });
+  expect(rows.derivationReport).toMatchObject({ failedBatches: 1, partialRows: 1 });
+  expect(rows.derivationReport.failures[0]).toContain('did not use an eligible software owner');
+});
+
+test.each([true, false])('handles an exchange with no eligible software owner locally (external endpoints = %s)', async bothExternal => {
+  const external = { subsystem: 'External', csci: 'External Interfaces' };
+  const cbaRows = [{
+    traceId: 'FD-BOUNDARY', from: 'Remote sender', to: 'Receiver', action: 'Send observations',
+    fromArchitecture: external, ...(bothExternal ? { toArchitecture: external } : {}),
+  }];
+  const rows = await deriveSoftwareRequirements({ cbaRows });
+  expect(global.fetch).not.toHaveBeenCalled();
+  if (bothExternal) {
+    expect(rows).toHaveLength(0);
+    expect(rows.derivationReport.failedBatches).toBe(0);
+  } else {
+    expect(rows[0]).toMatchObject({ derivationStatus: 'partial' });
+    expect(rows.derivationReport.failures[0]).toContain('no eligible software owner');
+  }
+});
+
 test('system derivation completes 195 parents with an explicit output budget and no generated rationale', async () => {
   const softwareRequirements = Array.from({ length: 195 }, (_, index) => ({
     id: `SW-${index + 1}`,
@@ -534,7 +594,9 @@ test('system validation isolates an incomplete parent in a two-source response',
       })) });
   });
   const rows = await deriveSystemRequirements({ softwareRequirements });
-  expect(calls().map(payload => payload.rowCount)).toEqual([2, 1, 1]);
+  expect(calls().map(payload => [payload.sources.length, Boolean(payload.correction)])).toEqual([
+    [2, false], [1, false], [1, false], [1, true],
+  ]);
   expect(rows[0]).toMatchObject({ parentSwRequirement: 'SW-A', derivationStatus: '', rationale: '' });
   expect(rows[1]).toMatchObject({
     parentSwRequirement: 'SW-B', derivationStatus: 'partial', linkedHazards: 'HZ-B',
@@ -543,4 +605,142 @@ test('system validation isolates an incomplete parent in a two-source response',
   });
   expect(rows.derivationReport).toMatchObject({ failedBatches: 1, partialRows: 1 });
   expect(rows.derivationReport.failures[0]).toContain('missing an observable verification objective');
+});
+
+test.each([
+  ['actor', {actor:'', text:'When storage is full the system shall signal an alarm.'}, 'did not identify a responsible actor'],
+  ['statement', {text:''}, 'did not contain a valid shall statement'],
+])('resumes System Requirements and repairs only the source missing its %s', async (missingField, incompleteDraft, issue) => {
+  const softwareRequirements = [
+    {id:'SW-A', requirementText:'The intake shall reject stale observations.'},
+    {id:'SW-B', requirementText:'The intake shall signal an alarm when storage is full.'},
+  ];
+  const args = {
+    softwareRequirements,
+    onProgress: Object.assign(jest.fn(), {
+      requestCheckpoint: createRequirementCheckpoint(`synthetic-system-repair-${missingField}`, 'repo', ARTIFACT_KINDS.SYSTEM),
+    }),
+  };
+  let canCorrect = false;
+  global.fetch.mockImplementation(async (_url, options) => {
+    const payload = request(options);
+    return answer({ obligations: payload.sources.map(source => {
+      const text = source.statement.replace('The intake', 'The system');
+      return draft([source.id], text, source.sourceId === 'SW-B' && !(canCorrect && payload.correction)
+        ? incompleteDraft : {});
+    }) });
+  });
+
+  const partial = await deriveSystemRequirements(args);
+  expect(partial.derivationReport).toMatchObject({failedBatches:1, partialRows:1});
+  expect(partial.find(row => row.parentSwRequirement === 'SW-A').derivationStatus).toBe('');
+
+  canCorrect = true;
+  global.fetch.mockClear();
+  const repaired = await deriveSystemRequirements(args);
+  expect(calls().map(payload => [payload.sources.map(source => source.sourceId), Boolean(payload.correction)])).toEqual([
+    [['SW-B'], false], [['SW-B'], true],
+  ]);
+  expect(calls()[1]).toMatchObject({task:'repair_system_requirement_from_source_v1', correction:{issue:expect.stringContaining(issue)}});
+  expect(repaired.derivationReport).toMatchObject({failedBatches:0, partialRows:0});
+  expect(repaired.map(row => row.parentSwRequirement)).toEqual(['SW-A', 'SW-B']);
+
+  global.fetch.mockClear();
+  await deriveSystemRequirements(args);
+  expect(global.fetch).not.toHaveBeenCalled();
+});
+
+test('retains a complete comma-delimited shall statement and reuses its checkpoint while recovering a missing predicate', async () => {
+  const softwareRequirements = [
+    {id:'SW-LEFT', requirementText:'The intake shall discard stale readings.'},
+    {id:'SW-RIGHT', requirementText:'The recorder shall preserve a dropped-reading notice.'},
+  ];
+  const retained = 'The system shall, when a reading is stale, discard the reading.';
+  const corrected = 'The system shall, when a reading is dropped, preserve a notice.';
+  const args = {
+    softwareRequirements,
+    onProgress: Object.assign(jest.fn(), {
+      requestCheckpoint: createRequirementCheckpoint('synthetic-comma-condition', 'repo', ARTIFACT_KINDS.SYSTEM),
+    }),
+  };
+  const previousDesktop = window.xhandleDesktop;
+  const recordDiagnostic = jest.fn();
+  window.xhandleDesktop = { recordDiagnostic };
+  let allowCorrection = false;
+  global.fetch.mockImplementation(async (_url, options) => {
+    const payload = request(options);
+    const obligations = payload.sources.map(source => source.sourceId === 'SW-LEFT'
+      ? draft([source.id], retained, {actor:''})
+      : draft([source.id], allowCorrection ? corrected : 'The system shall, when a reading is dropped,'));
+    return {ok:true, json:async () => ({
+      choices:[{finish_reason:'stop', message:{content:JSON.stringify({obligations})}}],
+    })};
+  });
+  try {
+    const partial = await deriveSystemRequirements(args);
+    expect(partial.derivationReport).toMatchObject({failedBatches:1, partialRows:1});
+    expect(partial.find(row => row.parentSwRequirement === 'SW-LEFT')).toMatchObject({
+      requirementText:retained, derivationStatus:'', engineeringObligation:{actor:'The system'},
+    });
+    expect(partial.find(row => row.parentSwRequirement === 'SW-RIGHT')).toMatchObject({
+      requirementText:softwareRequirements[1].requirementText, derivationStatus:'partial',
+    });
+    expect(recordDiagnostic).toHaveBeenCalledWith(expect.objectContaining({
+      operation:'requirements.system.initial-draft.miss.correction.stop',
+      stage:'error', counts:{batchStart:2, batchEnd:2, sourceRows:1},
+      error:[expect.objectContaining({code:'INVALID_SHALL_STATEMENT'})],
+    }));
+    expect(JSON.stringify(recordDiagnostic.mock.calls)).not.toContain('when a reading');
+
+    allowCorrection = true;
+    global.fetch.mockClear();
+    const completed = await deriveSystemRequirements(args);
+    expect(calls().map(payload => payload.sources.map(source => source.sourceId))).toEqual([['SW-RIGHT']]);
+    expect(completed.map(row => row.requirementText)).toEqual([retained, corrected]);
+    expect(completed.derivationReport).toMatchObject({failedBatches:0, partialRows:0});
+
+    global.fetch.mockClear();
+    await deriveSystemRequirements(args);
+    expect(global.fetch).not.toHaveBeenCalled();
+  } finally {
+    if (previousDesktop === undefined) delete window.xhandleDesktop;
+    else window.xhandleDesktop = previousDesktop;
+  }
+});
+
+test.each([
+  [
+    {actor:'', text:'', requirementText:'When an observation is stale, the system shall reject it at the intake interface.'},
+    'When an observation is stale, the system shall reject it at the intake interface.',
+    'the system',
+  ],
+  [
+    {actor:'The system', text:'shall reject stale observations.'},
+    'The system shall reject stale observations.',
+    'The system',
+  ],
+])('normalizes system obligations using the explicit actor and text already in the response', async (shape, statement, actor) => {
+  const softwareRequirements = [{id:'SW-A', requirementText:'The intake shall reject stale observations.'}];
+  const args = {
+    softwareRequirements,
+    onProgress: Object.assign(jest.fn(), {
+      requestCheckpoint: createRequirementCheckpoint(`synthetic-system-normalized-${actor}`, 'repo', ARTIFACT_KINDS.SYSTEM),
+    }),
+  };
+  global.fetch.mockImplementation(async (_url, options) => {
+    const [source] = request(options).sources;
+    return answer({obligations:[draft([source.id], '', shape)]});
+  });
+
+  const generated = await deriveSystemRequirements(args);
+  expect(generated.derivationReport).toMatchObject({failedBatches:0, partialRows:0});
+  expect(generated[0]).toMatchObject({
+    parentSwRequirement:'SW-A', requirementText:statement, engineeringObligation:{actor},
+  });
+  expect(global.fetch).toHaveBeenCalledTimes(1);
+
+  global.fetch.mockClear();
+  const resumed = await deriveSystemRequirements(args);
+  expect(resumed[0].engineeringObligation.identity).toBe(generated[0].engineeringObligation.identity);
+  expect(global.fetch).not.toHaveBeenCalled();
 });

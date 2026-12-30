@@ -77,14 +77,19 @@ const outcomes=[];
 }
 {
   let activeTab='software-requirements', safetyTab='remediation';
+  let requestKey, rowIndex;
+  const hazardRowFocusRun = {current:null};
   const handler=vm.runInNewContext(`(${sourceFunction('src/App.js','handleOpenCodeArchitectureHazardSummaryRow')})`,{
     codeArchitectureRowFocusScopeRef:{current:{}},codeArchitectureScopeRef:{current:"test"},
+    hazardRowFocusRun,
     setSection:()=>{},setCodeArchitectureWorkspaceTab:v=>activeTab=v,
-    setHazardRemediationTab:v=>safetyTab=v,setCodeArchitectureHazardSummaryOpenKey:()=>{},
-    setHighlightedCodeArchitectureHazardRowIndex:()=>{},
+    setHazardRemediationTab:v=>safetyTab=v,setCodeArchitectureHazardSummaryOpenKey:v=>requestKey=v,
+    setHighlightedCodeArchitectureHazardRowIndex:v=>rowIndex=v,
   });
-  handler(3); assert.equal(activeTab,'safety');assert.equal(safetyTab,'hazard-analysis');
-  outcomes.push('Hazard links choose hazard analysis even from remediation');
+  handler(3, 'linked-run'); assert.equal(activeTab,'safety');assert.equal(safetyTab,'hazard-analysis');
+  assert.equal(rowIndex,3);assert.equal(hazardRowFocusRun.current.runId,'linked-run');assert.equal(hazardRowFocusRun.current.key,requestKey);
+  handler(1);assert.equal(hazardRowFocusRun.current,null);
+  outcomes.push('Hazard links choose hazard analysis and carry the saved run identity');
 }
 (async () => {
   let nodes=[{id:'target',selected:false,type:'function',position:{x:0,y:0},data:{}}];
@@ -94,8 +99,8 @@ const outcomes=[];
   const scope={
     nodes:snapshot,edges:[],rows:[],isGroupBox:()=>false,runElkLayoutOnce:()=>layoutResult,
     layoutEpochRef:{current:0},preserveLayoutOnMount:false,cleanOnceKey:'test',
-    architectureMode:true,colorSystemElements:false,systemElementColorOverrides:new Map(),
-    buildArchitectureLayout:ns=>({groupedNodes:ns,absoluteNodes:ns}),
+    architectureMode:false,computeGroupBounds:()=>new Map(),computeBoxGroupBounds:()=>new Map(),
+    buildGroupBoxNodes:()=>[],attachNodesToBoxes:ns=>ns,attachBoxesToBoxes:()=>[],
     setNodes:update=>nodes=typeof update==='function'?update(nodes):update,
     posRef:{current:new Map()},persistSoon:()=>{},
     rowsToRawEdges:()=>[],buildEdgesFromRaw:()=>[],setEdges:()=>{},fitAfterClean:false,

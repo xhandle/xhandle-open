@@ -52,6 +52,7 @@ import CopyTableButton from './CopyTableButton';
 
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import {buildGitHubSourceUrl} from "../features/code-architecture-context/githubSourceUrl";
 import LiteSummaryDiagramReactFlowGitHub from "./LiteSummaryDiagramReactFlowGitHub";
 import FunctionalArchitectureDiagram from './FunctionalArchitectureDiagram';
 import ArchitectureReportViewer from "./ArchitectureReportViewer";
@@ -176,13 +177,6 @@ function findMatchingBraceIndex(source, openIndex) {
   return -1;
 }
 
-function githubSourceUrl({ owner, repo, path, branch, commitSha, startLine, endLine }) {
-  if (!owner || !repo || !path || !startLine) return "";
-  const ref = commitSha || branch || "main";
-  const linePart = endLine && endLine !== startLine ? `#L${startLine}-L${endLine}` : `#L${startLine}`;
-  return `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/blob/${encodeURIComponent(ref)}/${encodeURI(path)}${linePart}`;
-}
-
 function makeSourceFunction({ owner, repo, path, branch, commitSha, functionName, startLine, endLine, ...source }) {
   return {
     functionName,
@@ -195,7 +189,7 @@ function makeSourceFunction({ owner, repo, path, branch, commitSha, functionName
     branch,
     commitSha,
     ...codeSourceProvenance(source),
-    sourceUrl: isLocalCodeSource(source) ? "" : githubSourceUrl({ owner, repo, path, branch, commitSha, startLine, endLine }),
+    sourceUrl: isLocalCodeSource(source) ? "" : buildGitHubSourceUrl({ owner, repo, path, branch, commitSha, startLine, endLine }),
   };
 }
 
@@ -4742,6 +4736,7 @@ React.useEffect(() => {
             onFocusTargetHandled={onFocusTargetHandled}
             viewMode={view}
             onViewModeChange={setView}
+            repoMeta={repoMeta}
             repoName={repoName}
             rows={rowsWithTraceIds}
             ready={functionalModelIsReady(rowsWithTraceIds)}
@@ -4825,6 +4820,7 @@ React.useEffect(() => {
             if (onDataChange) onDataChange(retainedRows);
             else setManualData(retainedRows);
           }}
+          repoMeta={repoMeta}
           repoName={repoName}
           storageKey={storageKey}
           canvasToolsTarget={canvasToolsTarget}
